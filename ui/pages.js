@@ -860,12 +860,20 @@ function renderSettingsPage(data) {
           <span class="switch"><input id="sAutoHideTop" type="checkbox" ${s.auto_hide_top_bar !== false ? "checked" : ""}/><span class="slider"></span></span>
         </div>
         <div class="row-item">
+          <div><label for="sAutoPip" class="row-title">${esc(t("autoPipLabel"))}</label><div class="row-meta">${esc(t("autoPipDesc"))}</div></div>
+          <span class="switch"><input id="sAutoPip" type="checkbox" ${s.auto_pip !== false ? "checked" : ""}/><span class="slider"></span></span>
+        </div>
+        <div class="row-item">
           <label for="sAb" class="row-title">${esc(t("abEnableLabel"))}</label>
           <span class="switch"><input id="sAb" type="checkbox" ${s.adblock_enabled ? "checked" : ""}/><span class="slider"></span></span>
         </div>
         <div class="row-item">
           <label for="sCosmetic" class="row-title">${esc(t("cosmeticLabel"))}</label>
           <span class="switch"><input id="sCosmetic" type="checkbox" ${s.cosmetic_filtering ? "checked" : ""}/><span class="slider"></span></span>
+        </div>
+        <div class="row-item">
+          <div><label for="sCookieBanner" class="row-title">${esc(t("cookieBannerLabel"))}</label><div class="row-meta">${esc(t("cookieBannerDesc"))}</div></div>
+          <span class="switch"><input id="sCookieBanner" type="checkbox" ${s.block_cookie_banners !== false ? "checked" : ""}/><span class="slider"></span></span>
         </div>
         <div class="row-item">
           <label for="sAutoUpd" class="row-title">${esc(t("autoUpdateLabel"))}</label>
@@ -1024,8 +1032,10 @@ function renderSettingsPage(data) {
       restore_session: document.getElementById("sRestore").checked,
       show_bookmarks_bar: document.getElementById("sBmBar").checked,
       auto_hide_top_bar: document.getElementById("sAutoHideTop").checked,
+      auto_pip: document.getElementById("sAutoPip").checked,
       adblock_enabled: document.getElementById("sAb").checked,
       cosmetic_filtering: document.getElementById("sCosmetic").checked,
+      block_cookie_banners: document.getElementById("sCookieBanner").checked,
       auto_update_lists: document.getElementById("sAutoUpd").checked,
     };
     send("SaveSettings", { settings: updated });

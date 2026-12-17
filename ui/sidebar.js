@@ -259,9 +259,11 @@ function renderWorkspaceChrome(s) {
   workspaces.forEach((ws) => {
     const btn = document.createElement("button");
     btn.type = "button";
+    const wsLabel = ws.isolated ? `${ws.name} (Container)` : ws.name;
     btn.className = `ws-pill ${ws.id === s.active_workspace_id ? "active" : ""}`;
-    btn.title = ws.name;
-    btn.setAttribute("aria-label", ws.name);
+    btn.title = wsLabel;
+    btn.setAttribute("aria-label", wsLabel);
+    btn.dataset.isolated = ws.isolated ? "1" : "0";
     if (ws.id === s.active_workspace_id) {
       btn.setAttribute("aria-current", "true");
     }
@@ -604,7 +606,7 @@ function render(s) {
   const sig =
     (s.active_workspace_id || "default") + "::" +
     (s.split_left_id || 0) + ":" + (s.split_right_id || 0) + "::" +
-    (s.workspaces || []).map((w) => `${w.id}|${w.name}|${w.icon}|${w.color}`).join(",") + "::" +
+    (s.workspaces || []).map((w) => `${w.id}|${w.name}|${w.icon}|${w.color}|${w.isolated ? 1 : 0}`).join(",") + "::" +
     s.tabs.map((tab) => [
       tab.id,
       tab.id === s.active_tab_id ? 1 : 0,

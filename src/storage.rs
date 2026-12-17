@@ -153,6 +153,10 @@ impl Storage {
             "ALTER TABLE session_tabs ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'",
             [],
         );
+        let _ = self.conn.execute(
+            "ALTER TABLE workspaces ADD COLUMN isolated INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         let ws_count: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM workspaces", [], |row| row.get(0))
@@ -641,7 +645,7 @@ impl Storage {
     pub fn list_workspaces(&self) -> Vec<WorkspaceInfo> {
         let mut stmt = match self
             .conn
-            .prepare("SELECT id, name, icon, color FROM workspaces ORDER BY position ASC, rowid ASC")
+            .prepare("SELECT id, name, icon, color, isolated FROM workspaces ORDER BY position ASC, rowid ASC")
         {
             Ok(s) => s,
             Err(_) => return Vec::new(),
@@ -652,6 +656,7 @@ impl Storage {
                 name: row.get(1)?,
                 icon: row.get(2)?,
                 color: row.get(3)?,
+                isolated: row.get::<_, i64>(4).unwrap_or(0) != 0,
             })
         }) {
             Ok(r) => r,
@@ -662,14 +667,22 @@ impl Storage {
 
     pub fn upsert_workspace(&self, ws: &WorkspaceInfo, position: i64) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO workspaces(id, name, icon, color, position)
-             VALUES(?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO workspaces(id, name, icon, color, position, isolated)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO UPDATE SET
                name = excluded.name,
                icon = excluded.icon,
                color = excluded.color,
-               position = excluded.position",
-            params![ws.id, ws.name, ws.icon, ws.color, position],
+               position = excluded.position,
+               isolated = excluded.isolated",
+            params![
+                ws.id,
+                ws.name,
+                ws.icon,
+                ws.color,
+                position,
+                ws.isolated as i64
+            ],
         )?;
         Ok(())
     }
@@ -940,11 +953,15 @@ mod tests {
                 name: "Work".into(),
                 icon: "briefcase".into(),
                 color: "#22c55e".into(),
+                isolated: true,
             },
             1,
         )
         .unwrap();
-        assert_eq!(db.list_workspaces().len(), 2);
+        let ws_after = db.list_workspaces();
+        assert_eq!(ws_after.len(), 2);
+        assert!(ws_after.iter().find(|w| w.id == "work").unwrap().isolated);
+        assert!(!ws_after.iter().find(|w| w.id == "default").unwrap().isolated);
         db.delete_workspace("work").unwrap();
         assert_eq!(db.list_workspaces().len(), 1);
 

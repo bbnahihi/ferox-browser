@@ -132,3 +132,25 @@ youtube.com##.ytp-ad-overlay-container
 youtube.com##.ytp-ad-text-overlay
 youtube.com##.ytp-ad-player-overlay
 music.youtube.com##ytmusic-mealbar-promo-renderer
+
+! Cookie Banner / CMP blocking (network & cosmetic rules)
+||cdn.cookielaw.org^
+||consent.cookiebot.com^
+||consentcdn.cookiebot.com^
+||sdk.privacy-center.org^
+||cmp.osano.com^
+||app.usercentrics.eu^
+||cdn-cookieyes.com^
+||quantcast.mgr.consensu.org^
+###onetrust-consent-sdk
+###CybotCookiebotDialog
+###CybotCookiebotDialogBodyUnderlay
+###didomi-host
+##.qc-cmp2-container
+###truste-consent-track
+##.cky-consent-container
+##.osano-cm-window
+###usercentrics-root
+###cookie-notice
+###cookie-law-info-bar
+##.cc-window
