@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use chrono::Utc;
@@ -9,17 +9,20 @@ use crate::security::{
     decrypt_secret_dpapi, decrypt_vault_payload, encrypt_secret_dpapi, encrypt_vault_payload,
     normalize_password_origin, PortablePasswordRecord,
 };
-use crate::storage::{Storage, StoredWebPanel};
+use crate::storage::{password_tombstone_key, Storage, StoredWebPanel, SyncTombstone};
 use crate::util::write_atomic;
 
 const SYNC_FILENAME: &str = "ferox-sync-v1.feroxsync";
 const SYNC_SCHEMA_VERSION: u32 = 1;
+const TOMBSTONE_RETENTION_SECS: i64 = 90 * 86_400;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncBookmark {
     pub title: String,
     pub url: String,
     pub folder: String,
+    #[serde(default)]
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -125,7 +128,8 @@ impl PortableSettings {
         if !self.doh_provider.is_empty() {
             dst.doh_provider = self.doh_provider.clone();
         }
-        dst.doh_custom_url = self.doh_custom_url.clone();
+        dst.doh_custom_url =
+            crate::security::sanitize_doh_url(&self.doh_custom_url).unwrap_or_default();
         dst.https_only_mode = self.https_only_mode;
         dst.phishing_protection = self.phishing_protection;
         dst.download_guard_enabled = self.download_guard_enabled;
@@ -156,6 +160,8 @@ struct SyncPayload {
     adblock_custom_rules: Vec<String>,
     passwords: Vec<PortablePasswordRecord>,
     settings: Option<PortableSettings>,
+    #[serde(default)]
+    tombstones: Vec<SyncTombstone>,
 }
 
 impl Default for SyncPayload {
@@ -170,6 +176,7 @@ impl Default for SyncPayload {
             adblock_custom_rules: Vec::new(),
             passwords: Vec::new(),
             settings: None,
+            tombstones: Vec::new(),
         }
     }
 }
@@ -199,6 +206,14 @@ pub fn sync_with_folder(
     let mut merged_passwords = 0usize;
     let mut merged_workspaces = 0usize;
 
+    let now = Utc::now().timestamp();
+    let _ = storage.prune_old_tombstones(now - TOMBSTONE_RETENTION_SECS);
+    let mut tomb_map: HashMap<(String, String), i64> = storage
+        .list_tombstones()
+        .into_iter()
+        .map(|t| ((t.entity, t.item_key), t.deleted_at))
+        .collect();
+
     if sync_file.exists() {
         let raw = std::fs::read_to_string(&sync_file)
             .map_err(|e| format!("Không đọc được tệp đồng bộ: {}", e))?;
@@ -206,13 +221,64 @@ pub fn sync_with_folder(
         let remote: SyncPayload = serde_json::from_slice(&plain)
             .map_err(|e| format!("Dữ liệu đồng bộ không hợp lệ: {}", e))?;
 
+        for rt in &remote.tombstones {
+            if rt.entity.trim().is_empty() || rt.item_key.is_empty() {
+                continue;
+            }
+            let key = (rt.entity.clone(), rt.item_key.clone());
+            let merged_ts = tomb_map.get(&key).copied().unwrap_or(0).max(rt.deleted_at);
+            tomb_map.insert(key, merged_ts);
+            let _ = storage.record_tombstone(&rt.entity, &rt.item_key, merged_ts);
+
+            match rt.entity.as_str() {
+                "bookmark" => {
+                    let _ = storage.delete_bookmark_if_older(&rt.item_key, merged_ts);
+                }
+                "workspace" => {
+                    if merged_ts >= settings.last_sync_at || settings.last_sync_at == 0 {
+                        let _ = storage.delete_workspace_silent(&rt.item_key);
+                    }
+                }
+                "web_panel" => {
+                    let _ = storage.delete_web_panel_if_older(&rt.item_key, merged_ts);
+                }
+                "whitelist" => {
+                    if merged_ts >= settings.last_sync_at || settings.last_sync_at == 0 {
+                        let _ = storage.remove_whitelist_silent(&rt.item_key);
+                    }
+                }
+                "custom_rule" => {
+                    if merged_ts >= settings.last_sync_at || settings.last_sync_at == 0 {
+                        let _ = storage.delete_custom_rule_by_text(&rt.item_key);
+                    }
+                }
+                "password" => {
+                    if let Some((origin, username)) = rt.item_key.split_once('\0') {
+                        let _ = storage.delete_saved_password_if_older(origin, username, merged_ts);
+                    }
+                }
+                _ => {}
+            }
+        }
+
         let existing_bm_urls: HashSet<String> =
             storage.list_bookmarks().into_iter().map(|b| b.url).collect();
         for bm in remote.bookmarks {
             let url = bm.url.trim().to_string();
+            let bm_ts = if bm.created_at > 0 {
+                bm.created_at
+            } else {
+                remote.synced_at
+            };
+            let tomb_ts = tomb_map.get(&("bookmark".to_string(), url.clone())).copied();
+            if tomb_ts.is_some_and(|dt| dt >= bm_ts) {
+                continue;
+            }
             if !url.is_empty()
                 && !existing_bm_urls.contains(&url)
-                && storage.add_bookmark_with_folder(&bm.title, &url, &bm.folder).is_ok()
+                && storage
+                    .add_bookmark_with_folder_and_timestamp(&bm.title, &url, &bm.folder, bm_ts)
+                    .is_ok()
             {
                 merged_bookmarks += 1;
             }
@@ -222,6 +288,9 @@ pub fn sync_with_folder(
         let existing_ws_ids: HashSet<String> = local_ws.iter().map(|w| w.id.clone()).collect();
         let mut next_pos = local_ws.len() as i64;
         for ws in remote.workspaces {
+            if tomb_map.contains_key(&("workspace".to_string(), ws.id.clone())) {
+                continue;
+            }
             if !ws.id.trim().is_empty()
                 && !existing_ws_ids.contains(&ws.id)
                 && storage.upsert_workspace(&ws, next_pos).is_ok()
@@ -238,7 +307,14 @@ pub fn sync_with_folder(
             .map(|p| p.url)
             .collect();
         for p in remote.web_panels {
-            if !p.url.trim().is_empty() && !existing_panels.contains(&p.url) {
+            let clean_url = p.url.trim();
+            let tomb_ts = tomb_map
+                .get(&("web_panel".to_string(), clean_url.to_string()))
+                .copied();
+            if tomb_ts.is_some_and(|dt| dt >= remote.synced_at) {
+                continue;
+            }
+            if !clean_url.is_empty() && !existing_panels.contains(clean_url) {
                 let _ = storage.upsert_web_panel(&p);
             }
         }
@@ -246,6 +322,9 @@ pub fn sync_with_folder(
         let existing_wl: HashSet<String> = storage.list_whitelist().into_iter().collect();
         for host in remote.adblock_whitelist {
             let clean = host.trim().to_ascii_lowercase();
+            if tomb_map.contains_key(&("whitelist".to_string(), clean.clone())) {
+                continue;
+            }
             if !clean.is_empty() && !existing_wl.contains(&clean) {
                 let _ = storage.set_whitelisted(&clean, true);
             }
@@ -258,6 +337,9 @@ pub fn sync_with_folder(
             .collect();
         for rule in remote.adblock_custom_rules {
             let trimmed = rule.trim().to_string();
+            if tomb_map.contains_key(&("custom_rule".to_string(), trimmed.clone())) {
+                continue;
+            }
             if !trimmed.is_empty() && !existing_rules.contains(&trimmed) {
                 let _ = storage.add_custom_rule(&trimmed);
             }
@@ -267,17 +349,20 @@ pub fn sync_with_folder(
             let Some(origin) = normalize_password_origin(&pw.origin) else {
                 continue;
             };
+            let user = pw.username.trim();
             if pw.password.is_empty() {
+                continue;
+            }
+            let pw_key = password_tombstone_key(&origin, user);
+            if tomb_map
+                .get(&("password".to_string(), pw_key))
+                .is_some_and(|&dt| dt >= pw.updated_at)
+            {
                 continue;
             }
             if let Ok(enc) = encrypt_secret_dpapi(&pw.password) {
                 if storage
-                    .upsert_saved_password_with_timestamp(
-                        &origin,
-                        pw.username.trim(),
-                        &enc,
-                        pw.updated_at,
-                    )
+                    .upsert_saved_password_with_timestamp(&origin, user, &enc, pw.updated_at)
                     .is_ok()
                 {
                     merged_passwords += 1;
@@ -291,8 +376,6 @@ pub fn sync_with_folder(
             }
         }
     }
-
-    let now = Utc::now().timestamp();
     let local_passwords: Vec<PortablePasswordRecord> = storage
         .list_saved_passwords()
         .into_iter()
@@ -317,6 +400,7 @@ pub fn sync_with_folder(
                 title: b.title,
                 url: b.url,
                 folder: b.folder,
+                created_at: b.created_at,
             })
             .collect(),
         workspaces: storage.list_workspaces(),
@@ -329,6 +413,7 @@ pub fn sync_with_folder(
             .collect(),
         passwords: local_passwords,
         settings: Some(PortableSettings::from(&*settings)),
+        tombstones: storage.list_tombstones(),
     };
 
     let json_bytes = serde_json::to_vec(&payload)
@@ -391,6 +476,80 @@ mod tests {
             decrypt_secret_dpapi(&pws1[0].password_enc).unwrap(),
             "newer-pass-2"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_propagates_deletions_via_tombstones() {
+        let dir =
+            std::env::temp_dir().join(format!("ferox_sync_tomb_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let db1 = Storage::open_in_memory().unwrap();
+        let mut s1 = BrowserSettings::default();
+        db1.add_bookmark_with_folder_and_timestamp(
+            "Keep",
+            "https://keep.example.com",
+            "Dev",
+            1_700_000_000,
+        )
+        .unwrap();
+        db1.add_bookmark_with_folder_and_timestamp(
+            "Drop",
+            "https://drop.example.com",
+            "Dev",
+            1_700_000_000,
+        )
+        .unwrap();
+        let enc = encrypt_secret_dpapi("pw12345").unwrap();
+        db1.upsert_saved_password_with_timestamp("https://drop.example.com", "bob", &enc, 1_700_000_000)
+            .unwrap();
+        db1.upsert_workspace(
+            &WorkspaceInfo {
+                id: "ws-temp".to_string(),
+                name: "Temp".to_string(),
+                icon: "compass".to_string(),
+                color: "#3b82f6".to_string(),
+                isolated: false,
+            },
+            1,
+        )
+        .unwrap();
+        sync_with_folder(&db1, &mut s1, &dir, "syncSecret!123").unwrap();
+
+        let db2 = Storage::open_in_memory().unwrap();
+        let mut s2 = BrowserSettings::default();
+        sync_with_folder(&db2, &mut s2, &dir, "syncSecret!123").unwrap();
+        assert_eq!(db2.list_bookmarks().len(), 2);
+        assert_eq!(db2.list_saved_passwords().len(), 1);
+        assert!(db2.list_workspaces().iter().any(|w| w.id == "ws-temp"));
+
+        // Delete bookmark, password, and workspace on db1
+        let drop_id = db1
+            .list_bookmarks()
+            .into_iter()
+            .find(|b| b.url == "https://drop.example.com")
+            .unwrap()
+            .id;
+        db1.delete_bookmark(drop_id).unwrap();
+        let pw_id = db1.list_saved_passwords()[0].id;
+        db1.delete_saved_password(pw_id).unwrap();
+        db1.delete_workspace("ws-temp").unwrap();
+        sync_with_folder(&db1, &mut s1, &dir, "syncSecret!123").unwrap();
+
+        // Sync db2: deletions must propagate and stay deleted
+        sync_with_folder(&db2, &mut s2, &dir, "syncSecret!123").unwrap();
+        let bms2 = db2.list_bookmarks();
+        assert_eq!(bms2.len(), 1);
+        assert_eq!(bms2[0].url, "https://keep.example.com");
+        assert!(db2.list_saved_passwords().is_empty());
+        assert!(!db2.list_workspaces().iter().any(|w| w.id == "ws-temp"));
+
+        // Re-sync db1 to ensure db2 didn't resurrect anything
+        sync_with_folder(&db1, &mut s1, &dir, "syncSecret!123").unwrap();
+        assert_eq!(db1.list_bookmarks().len(), 1);
+        assert!(db1.list_saved_passwords().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

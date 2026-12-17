@@ -1,14 +1,16 @@
 use std::path::PathBuf;
 
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation,
@@ -130,6 +132,39 @@ pub fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> bool {
         }
         let _ = CloseClipboard();
         ok
+    }
+}
+
+pub fn clear_clipboard_if_matches(hwnd: HWND, expected: &str) -> bool {
+    if expected.is_empty() {
+        return false;
+    }
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return false;
+        }
+        let mut matched = false;
+        if let Ok(handle) = GetClipboardData(CF_UNICODETEXT.0 as u32) {
+            if !handle.0.is_null() {
+                let hmem = HGLOBAL(handle.0);
+                let size_bytes = GlobalSize(hmem);
+                let ptr = GlobalLock(hmem);
+                if !ptr.is_null() && size_bytes >= std::mem::size_of::<u16>() {
+                    let max_u16 = size_bytes / std::mem::size_of::<u16>();
+                    let slice = std::slice::from_raw_parts(ptr as *const u16, max_u16);
+                    let len = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+                    if String::from_utf16_lossy(&slice[..len]) == expected {
+                        matched = true;
+                    }
+                    let _ = GlobalUnlock(hmem);
+                }
+            }
+        }
+        if matched {
+            let _ = EmptyClipboard();
+        }
+        let _ = CloseClipboard();
+        matched
     }
 }
 

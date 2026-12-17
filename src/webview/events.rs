@@ -4,10 +4,12 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2Controller, ICoreWebView2DownloadOperation,
-    ICoreWebView2Environment, ICoreWebView2_14, ICoreWebView2_15, ICoreWebView2_2,
-    ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+    ICoreWebView2Environment, ICoreWebView2NavigationStartingEventArgs3,
+    ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2_14, ICoreWebView2_15,
+    ICoreWebView2_2, ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
     COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PERMISSION_KIND,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_NAVIGATION_KIND_BACK_OR_FORWARD,
+    COREWEBVIEW2_NAVIGATION_KIND_RELOAD, COREWEBVIEW2_PERMISSION_KIND,
     COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
     COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
     COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
@@ -47,7 +49,9 @@ use crate::adblock_engine::AdblockEngine;
 use crate::events::{AppEvent, EventSender};
 use crate::security::should_upgrade_to_https;
 use crate::shortcuts::is_browser_shortcut;
-use crate::util::{extract_host, is_internal_scheme_url, is_virtual_host_url};
+use crate::util::{
+    extract_host, is_allowed_tab_virtual_host_url, is_internal_scheme_url, is_virtual_host_url,
+};
 use crate::youtube_adblock::is_youtube_host;
 
 fn modifier_state() -> (bool, bool, bool) {
@@ -98,6 +102,7 @@ pub struct TabEventContext {
     pub miniplayer_pending: Arc<Mutex<Option<(u64, u64)>>>,
     pub adblock: AdblockEventRefs,
     pub security_state: Arc<RwLock<RuntimeSecurityState>>,
+    pub bridge_token: Arc<str>,
     pub site_permissions: Arc<RwLock<HashMap<(String, String), String>>>,
     pub esc_intercept_active: Arc<AtomicBool>,
     pub tx: EventSender,
@@ -112,12 +117,14 @@ struct MiniplayerBridgeMsg {
 #[derive(serde::Deserialize)]
 struct GlanceBridgeMsg {
     ferox_glance_url: String,
+    ferox_token: String,
 }
 
 #[derive(serde::Deserialize)]
 struct ReaderModeBridgeMsg {
     #[serde(rename = "__feroxReader")]
     ferox_reader: bool,
+    ferox_token: String,
     active: bool,
 }
 
@@ -125,6 +132,7 @@ struct ReaderModeBridgeMsg {
 struct PasswordSaveBridgeMsg {
     #[serde(rename = "__feroxPasswordSave")]
     ferox_pw_save: bool,
+    ferox_token: String,
     #[serde(default)]
     username: String,
     password: String,
@@ -134,6 +142,29 @@ struct PasswordSaveBridgeMsg {
 struct OpenMiniplayerBridgeMsg {
     #[serde(rename = "__feroxOpenMiniplayer")]
     ferox_open_mp: bool,
+    ferox_token: String,
+}
+
+unsafe fn get_web_message_source(args: &ICoreWebView2WebMessageReceivedEventArgs) -> String {
+    let mut pw = PWSTR::null();
+    if args.Source(&mut pw).is_ok() {
+        take_pwstr(pw)
+    } else {
+        String::new()
+    }
+}
+
+fn constant_time_token_eq(expected: &str, candidate: &str) -> bool {
+    let a = expected.as_bytes();
+    let b = candidate.as_bytes();
+    if a.is_empty() || a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 pub fn attach_accelerator_handler(
@@ -187,16 +218,18 @@ fn attach_tab_message_handler(
     tab_id: u64,
     webview: &ICoreWebView2,
     tx: EventSender,
+    bridge_token: Arc<str>,
 ) {
     let handler = WebMessageReceivedEventHandler::create(Box::new(move |sender, args| {
         let Some(args) = args else { return Ok(()) };
         let Some(wv) = sender else { return Ok(()) };
-        let src = get_source_url(&wv);
+        let top_src = get_source_url(&wv);
         unsafe {
+            let msg_src = get_web_message_source(&args);
             let mut pw = PWSTR::null();
             if args.WebMessageAsJson(&mut pw).is_ok() {
                 let json = take_pwstr(pw);
-                if is_virtual_host_url(&src) {
+                if is_virtual_host_url(&msg_src) && is_virtual_host_url(&top_src) {
                     tx.emit(AppEvent::WebMessage {
                         source_tag: "tab",
                         json,
@@ -210,16 +243,18 @@ fn attach_tab_message_handler(
                         });
                     }
                 } else if let Ok(msg) = serde_json::from_str::<GlanceBridgeMsg>(&json) {
-                    let clean = msg.ferox_glance_url.trim();
-                    if (clean.starts_with("http://") || clean.starts_with("https://"))
-                        && clean.len() <= 4096
-                    {
-                        tx.emit(AppEvent::OpenGlance {
-                            url: clean.to_string(),
-                        });
+                    if constant_time_token_eq(&bridge_token, &msg.ferox_token) {
+                        let clean = msg.ferox_glance_url.trim();
+                        if (clean.starts_with("http://") || clean.starts_with("https://"))
+                            && clean.len() <= 4096
+                        {
+                            tx.emit(AppEvent::OpenGlance {
+                                url: clean.to_string(),
+                            });
+                        }
                     }
                 } else if let Ok(msg) = serde_json::from_str::<ReaderModeBridgeMsg>(&json) {
-                    if msg.ferox_reader {
+                    if msg.ferox_reader && constant_time_token_eq(&bridge_token, &msg.ferox_token) {
                         tx.emit(AppEvent::ReaderModeState {
                             tab_id,
                             active: msg.active,
@@ -227,11 +262,12 @@ fn attach_tab_message_handler(
                     }
                 } else if let Ok(msg) = serde_json::from_str::<PasswordSaveBridgeMsg>(&json) {
                     if msg.ferox_pw_save
+                        && constant_time_token_eq(&bridge_token, &msg.ferox_token)
                         && !msg.password.is_empty()
                         && msg.password.len() <= 2048
                         && msg.username.len() <= 512
                     {
-                        let origin = url_origin(&src);
+                        let origin = url_origin(&msg_src);
                         if !origin.is_empty() && origin.len() <= 512 {
                             tx.emit(AppEvent::PasswordCaptureCandidate {
                                 tab_id,
@@ -242,7 +278,8 @@ fn attach_tab_message_handler(
                         }
                     }
                 } else if let Ok(msg) = serde_json::from_str::<OpenMiniplayerBridgeMsg>(&json) {
-                    if msg.ferox_open_mp {
+                    if msg.ferox_open_mp && constant_time_token_eq(&bridge_token, &msg.ferox_token)
+                    {
                         tx.emit(AppEvent::OpenTabMiniplayer { tab_id });
                     }
                 }
@@ -264,11 +301,12 @@ pub fn attach_internal_message_handler(
     let handler = WebMessageReceivedEventHandler::create(Box::new(move |sender, args| {
         let Some(args) = args else { return Ok(()) };
         let Some(wv) = sender else { return Ok(()) };
-        let src = get_source_url(&wv);
-        if !is_virtual_host_url(&src) {
-            return Ok(());
-        }
+        let top_src = get_source_url(&wv);
         unsafe {
+            let msg_src = get_web_message_source(&args);
+            if !is_virtual_host_url(&msg_src) || !is_virtual_host_url(&top_src) {
+                return Ok(());
+            }
             let mut pw = PWSTR::null();
             if args.WebMessageAsJson(&mut pw).is_ok() {
                 let json = take_pwstr(pw);
@@ -340,16 +378,18 @@ fn attach_adblock_handlers(
                 return Ok(());
             }
 
-            let matched_filter = {
-                let guard = ab_req.read().unwrap();
-                guard.check_request_readonly(&uri, &source_url, res_type)
+            let matched = {
+                let guard = ab_req.read().unwrap_or_else(|e| e.into_inner());
+                let matched_filter = guard.check_request_readonly(&uri, &source_url, res_type);
+                if let Some(filter_str) = matched_filter {
+                    guard.record_blocked(tab_id, &uri, &source_url, res_type, filter_str);
+                    true
+                } else {
+                    false
+                }
             };
 
-            if let Some(filter_str) = matched_filter {
-                {
-                    let mut guard = ab_req.write().unwrap();
-                    guard.record_blocked(tab_id, &uri, &source_url, res_type, filter_str);
-                }
+            if matched {
                 let src_host = extract_host(&source_url);
                 let resp_res = if is_youtube_host(&src_host) {
                     let headers = match res_type {
@@ -383,7 +423,7 @@ fn attach_adblock_handlers(
             let Some(wv) = sender else { return Ok(()) };
             let url = get_source_url(&wv);
             let css = {
-                let guard = ab_dom.read().unwrap();
+                let guard = ab_dom.read().unwrap_or_else(|e| e.into_inner());
                 guard.cosmetic_css(&url)
             };
             if let Some(css_str) = css {
@@ -464,7 +504,12 @@ pub fn wire_tab_events(
         ctx.tx.clone(),
         Some(Arc::clone(&ctx.esc_intercept_active)),
     );
-    attach_tab_message_handler(ctx.tab_id, webview, ctx.tx.clone());
+    attach_tab_message_handler(
+        ctx.tab_id,
+        webview,
+        ctx.tx.clone(),
+        Arc::clone(&ctx.bridge_token),
+    );
     attach_adblock_handlers(ctx.tab_id, webview, env, &ctx.adblock, ctx.tx.clone());
 
     unsafe {
@@ -502,7 +547,7 @@ unsafe fn attach_focus_and_permissions(
             if a.PermissionKind(&mut kind).is_ok() {
                 if let Some(kind_key) = map_permission_kind(kind) {
                     let decision = {
-                        let guard = perms_req.read().unwrap();
+                        let guard = perms_req.read().unwrap_or_else(|e| e.into_inner());
                         guard.get(&(origin, kind_key.to_string())).cloned()
                     };
                     if let Some(state_str) = decision {
@@ -524,7 +569,7 @@ unsafe fn attach_focus_and_permissions(
         let _ = s.SetAreDefaultContextMenusEnabled(true);
         let _ = s.SetAreDevToolsEnabled(true);
         let _ = s.SetIsStatusBarEnabled(true);
-        let sec = ctx.security_state.read().unwrap();
+        let sec = ctx.security_state.read().unwrap_or_else(|e| e.into_inner());
         apply_autofill_settings(&s, sec.autofill_enabled && !ctx.is_private, false);
     }
 }
@@ -545,12 +590,53 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
             String::new()
         };
 
+        if is_virtual_host_url(&uri) {
+            if !is_allowed_tab_virtual_host_url(&uri) {
+                let _ = a.SetCancel(true);
+                return Ok(());
+            }
+            let current_src = sender.as_ref().map(get_source_url).unwrap_or_default();
+            let is_back_fwd_or_reload = a
+                .cast::<ICoreWebView2NavigationStartingEventArgs3>()
+                .ok()
+                .and_then(|a3| {
+                    let mut kind = Default::default();
+                    a3.NavigationKind(&mut kind).ok().map(|()| {
+                        kind == COREWEBVIEW2_NAVIGATION_KIND_BACK_OR_FORWARD
+                            || kind == COREWEBVIEW2_NAVIGATION_KIND_RELOAD
+                    })
+                })
+                .unwrap_or(false);
+            let explicitly_allowed = {
+                let mut sec = sec_ns.write().unwrap_or_else(|e| e.into_inner());
+                if sec
+                    .allowed_internal_nav
+                    .get(&tab_id)
+                    .is_some_and(|allowed| allowed == &uri)
+                {
+                    sec.allowed_internal_nav.remove(&tab_id);
+                    true
+                } else {
+                    false
+                }
+            };
+            let trusted_initiator = explicitly_allowed
+                || is_back_fwd_or_reload
+                || current_src.is_empty()
+                || current_src == "about:blank"
+                || is_virtual_host_url(&current_src);
+            if !trusted_initiator {
+                let _ = a.SetCancel(true);
+                return Ok(());
+            }
+        }
+
         if !uri.is_empty() && !is_internal_scheme_url(&uri) {
             let origin = url_origin(&uri);
             let host = extract_host(&uri);
 
             let js_enabled = if !origin.is_empty() {
-                let guard = perms_ns.read().unwrap();
+                let guard = perms_ns.read().unwrap_or_else(|e| e.into_inner());
                 guard
                     .get(&(origin, "javascript".to_string()))
                     .map(|v| v != "deny")
@@ -565,7 +651,7 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
             }
 
             let (check_threat, upgrade_target) = {
-                let sec = sec_ns.read().unwrap();
+                let sec = sec_ns.read().unwrap_or_else(|e| e.into_inner());
                 let threat = sec.phishing_protection && !sec.threat_bypass_hosts.contains(&host);
                 let upgrade =
                     should_upgrade_to_https(&uri, sec.https_only_mode, &sec.https_exceptions);
@@ -573,7 +659,10 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
             };
 
             if check_threat {
-                let threat_match = ab_ns.read().unwrap().check_navigation_threat(&uri);
+                let threat_match = ab_ns
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .check_navigation_threat(&uri);
                 if let Some(reason) = threat_match {
                     let _ = a.SetCancel(true);
                     tx_ns.emit(AppEvent::SecurityWarningTriggered {
@@ -589,7 +678,7 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
 
             if let Some(https_url) = upgrade_target {
                 {
-                    let mut sec = sec_ns.write().unwrap();
+                    let mut sec = sec_ns.write().unwrap_or_else(|e| e.into_inner());
                     sec.pending_https_upgrades.insert(tab_id, uri);
                 }
                 let _ = a.SetCancel(true);
@@ -689,7 +778,7 @@ unsafe fn attach_new_window_handler(
             if a.Uri(&mut pw).is_ok() {
                 let uri = take_pwstr(pw);
                 let pending_nonce = if uri.is_empty() || uri.starts_with("about:blank") {
-                    let mut guard = pending_nw.lock().unwrap();
+                    let mut guard = pending_nw.lock().unwrap_or_else(|e| e.into_inner());
                     match *guard {
                         Some((pending_tab, nonce)) if pending_tab == tab_id => {
                             *guard = None;
@@ -749,15 +838,16 @@ unsafe fn attach_new_window_handler(
                     return Ok(());
                 }
 
+                let source_url = sender.as_ref().map(get_source_url).unwrap_or_default();
+                if is_virtual_host_url(&uri) && !is_virtual_host_url(&source_url) {
+                    let _ = a.SetHandled(true);
+                    return Ok(());
+                }
                 let mut user_init = windows_core::BOOL(1);
                 let _ = a.IsUserInitiated(&mut user_init);
-                let source_host = sender
-                    .as_ref()
-                    .map(get_source_url)
-                    .map(|u| extract_host(&u))
-                    .unwrap_or_default();
-                let block_popup = if !user_init.as_bool() && !uri.starts_with("about:blank") {
-                    let sec = sec_nw.read().unwrap();
+                let source_host = extract_host(&source_url);
+                let block_popup = if !user_init.as_bool() {
+                    let sec = sec_nw.read().unwrap_or_else(|e| e.into_inner());
                     sec.popup_blocker_enabled && !sec.popup_allowed_hosts.contains(&source_host)
                 } else {
                     false
@@ -814,7 +904,7 @@ unsafe fn attach_cert_error_handler(webview: &ICoreWebView2, ctx: &TabEventConte
         };
         let host = extract_host(&req_uri);
         let allow = {
-            let sec = sec_cert.read().unwrap();
+            let sec = sec_cert.read().unwrap_or_else(|e| e.into_inner());
             sec.cert_bypass_hosts.contains(&host)
         };
         if allow {

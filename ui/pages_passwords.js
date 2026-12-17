@@ -108,15 +108,20 @@ function renderPasswordsPage(data) {
   const searchInput = document.getElementById("pwSearchInput");
   const listWrap = document.getElementById("pwListWrap");
   let vaultMode = "export";
+  if (window.__feroxPwRevealTimers) {
+    window.__feroxPwRevealTimers.forEach((tm) => clearTimeout(tm));
+  }
+  const revealTimers = new Map();
+  window.__feroxPwRevealTimers = revealTimers;
 
-  const openEditor = (item = null) => {
+  const openEditor = (item = null, revealedPassword = "") => {
     importCard.hidden = true;
     vaultCard.hidden = true;
     editorCard.hidden = false;
     editIdEl.value = item ? String(item.id) : "";
     editSiteEl.value = item ? item.origin : "";
     editUserEl.value = item ? item.username : "";
-    editPassEl.value = item ? item.password : "";
+    editPassEl.value = item ? revealedPassword : "";
     editPassEl.type = item ? "password" : "text";
     editSiteEl.focus();
   };
@@ -159,6 +164,7 @@ function renderPasswordsPage(data) {
   armConfirm(document.getElementById("btnPwExportCsv"), t("pwExportCsvConfirm"), () => send("ExportPasswordsCsv"));
 
   document.getElementById("btnPwCancel")?.addEventListener("click", () => {
+    editPassEl.value = "";
     editorCard.hidden = true;
   });
   document.getElementById("btnPwGen")?.addEventListener("click", () => {
@@ -177,6 +183,7 @@ function renderPasswordsPage(data) {
     } else {
       send("SavePassword", { origin, username, password });
     }
+    editPassEl.value = "";
     editorCard.hidden = true;
   });
 
@@ -218,13 +225,18 @@ function renderPasswordsPage(data) {
     listWrap.querySelectorAll("[data-pw-rev]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const id = Number(btn.dataset.pwRev);
-        const item = list.find((p) => p.id === id);
         const maskEl = listWrap.querySelector(`[data-pw-mask="${id}"]`);
-        if (!item || !maskEl) return;
+        if (!maskEl) return;
         const revealed = btn.dataset.revealed === "1";
-        btn.dataset.revealed = revealed ? "0" : "1";
-        maskEl.textContent = revealed ? "••••••••••••" : item.password;
-        btn.textContent = revealed ? t("pwShowPass") : t("pwHidePass");
+        if (revealed) {
+          clearTimeout(revealTimers.get(id));
+          revealTimers.delete(id);
+          btn.dataset.revealed = "0";
+          maskEl.textContent = "••••••••••••";
+          btn.textContent = t("pwShowPass");
+        } else {
+          send("RevealSavedPassword", { id, purpose: "reveal" });
+        }
       });
     });
     listWrap.querySelectorAll("[data-pw-cpy-u]").forEach((btn) => {
@@ -241,13 +253,37 @@ function renderPasswordsPage(data) {
     });
     listWrap.querySelectorAll("[data-pw-edit]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const item = list.find((p) => p.id === Number(btn.dataset.pwEdit));
-        if (item) openEditor(item);
+        const id = Number(btn.dataset.pwEdit);
+        send("RevealSavedPassword", { id, purpose: "edit" });
       });
     });
     listWrap.querySelectorAll("[data-pw-del]").forEach((btn) => {
       armConfirm(btn, t("pwDeleteConfirm"), () => send("DeletePassword", { id: Number(btn.dataset.pwDel) }));
     });
+
+    window.__feroxOnPasswordRevealed = ({ id, password, purpose }) => {
+      if (purpose === "edit") {
+        const item = list.find((p) => p.id === id);
+        if (item) openEditor(item, password);
+        return;
+      }
+      const maskEl = listWrap.querySelector(`[data-pw-mask="${id}"]`);
+      const btn = listWrap.querySelector(`[data-pw-rev="${id}"]`);
+      if (!maskEl || !btn) return;
+      maskEl.textContent = password;
+      btn.dataset.revealed = "1";
+      btn.textContent = t("pwHidePass");
+      clearTimeout(revealTimers.get(id));
+      revealTimers.set(
+        id,
+        setTimeout(() => {
+          maskEl.textContent = "••••••••••••";
+          btn.dataset.revealed = "0";
+          btn.textContent = t("pwShowPass");
+          revealTimers.delete(id);
+        }, 30000),
+      );
+    };
   };
 
   renderRows();

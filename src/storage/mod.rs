@@ -50,6 +50,17 @@ pub struct StoredPassword {
     pub updated_at: i64,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct SyncTombstone {
+    pub entity: String,
+    pub item_key: String,
+    pub deleted_at: i64,
+}
+
+pub fn password_tombstone_key(origin: &str, username: &str) -> String {
+    format!("{}\0{}", origin.trim(), username.trim())
+}
+
 pub struct Storage {
     pub(super) conn: Connection,
 }

@@ -4,6 +4,10 @@
     if (location && location.hostname === 'ferox.app') return;
   } catch(_) { return; }
   window.__feroxMediaInstalled = true;
+  const FEROX_BRIDGE_TOKEN = '__FEROX_BRIDGE_TOKEN__';
+  const feroxPostMsg = (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
+    ? window.chrome.webview.postMessage.bind(window.chrome.webview)
+    : null;
   const nativeWindowOpen = typeof window.open === 'function' ? window.open.bind(window) : null;
 
   let lastActiveEl = null;
@@ -392,8 +396,8 @@
 
   function postMp(act) {
     try {
-      if (mpNonce && window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-        window.chrome.webview.postMessage({ ferox_mp_nonce: mpNonce, act: String(act) });
+      if (mpNonce && feroxPostMsg) {
+        feroxPostMsg({ ferox_mp_nonce: mpNonce, act: String(act) });
       }
     } catch(_) {}
   }
@@ -1830,7 +1834,9 @@
       }
       hideHoverPipButton();
       try {
-        window.chrome?.webview?.postMessage?.({ __feroxOpenMiniplayer: true });
+        if (feroxPostMsg) {
+          feroxPostMsg({ __feroxOpenMiniplayer: true, ferox_token: FEROX_BRIDGE_TOKEN });
+        }
       } catch(_) {}
     });
 

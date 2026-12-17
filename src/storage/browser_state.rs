@@ -4,7 +4,10 @@ use chrono::Utc;
 use rusqlite::{params, Result};
 
 use super::Storage;
-use super::{ExtensionMeta, FilterListPref, StoredPassword, StoredSessionTab, StoredWebPanel};
+use super::{
+    password_tombstone_key, ExtensionMeta, FilterListPref, StoredPassword, StoredSessionTab,
+    StoredWebPanel, SyncTombstone,
+};
 #[cfg(test)]
 use crate::ipc::SitePermissionItem;
 use crate::ipc::{CustomRuleItem, WorkspaceInfo};
@@ -105,12 +108,26 @@ impl Storage {
                 "INSERT OR IGNORE INTO adblock_whitelist(host) VALUES(?1)",
                 params![clean],
             )?;
+            let _ = self.clear_tombstone("whitelist", &clean);
         } else {
             self.conn.execute(
                 "DELETE FROM adblock_whitelist WHERE host = ?1",
                 params![clean],
             )?;
+            let _ = self.record_tombstone("whitelist", &clean, Utc::now().timestamp());
         }
+        Ok(())
+    }
+
+    pub fn remove_whitelist_silent(&self, host: &str) -> Result<()> {
+        let clean = host.trim().to_ascii_lowercase();
+        if clean.is_empty() {
+            return Ok(());
+        }
+        self.conn.execute(
+            "DELETE FROM adblock_whitelist WHERE host = ?1",
+            params![clean],
+        )?;
         Ok(())
     }
 
@@ -143,13 +160,37 @@ impl Storage {
             "INSERT OR IGNORE INTO adblock_custom_rules(rule) VALUES(?1)",
             params![trimmed],
         )?;
+        let _ = self.clear_tombstone("custom_rule", trimmed);
         Ok(())
     }
 
     pub fn remove_custom_rule(&self, id: i64) -> Result<()> {
+        let rule_opt: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT rule FROM adblock_custom_rules WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .ok();
         self.conn.execute(
             "DELETE FROM adblock_custom_rules WHERE id = ?1",
             params![id],
+        )?;
+        if let Some(rule) = rule_opt {
+            let _ = self.record_tombstone("custom_rule", rule.trim(), Utc::now().timestamp());
+        }
+        Ok(())
+    }
+
+    pub fn delete_custom_rule_by_text(&self, rule: &str) -> Result<()> {
+        let trimmed = rule.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        self.conn.execute(
+            "DELETE FROM adblock_custom_rules WHERE rule = ?1",
+            params![trimmed],
         )?;
         Ok(())
     }
@@ -275,12 +316,25 @@ impl Storage {
                 ws.isolated as i64
             ],
         )?;
+        let _ = self.clear_tombstone("workspace", &ws.id);
         Ok(())
     }
 
     pub fn delete_workspace(&self, id: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM workspaces WHERE id = ?1", params![id])?;
+        if id != DEFAULT_WORKSPACE_ID && !id.trim().is_empty() {
+            let _ = self.record_tombstone("workspace", id.trim(), Utc::now().timestamp());
+        }
+        Ok(())
+    }
+
+    pub fn delete_workspace_silent(&self, id: &str) -> Result<()> {
+        if id.trim().is_empty() || id == DEFAULT_WORKSPACE_ID {
+            return Ok(());
+        }
+        self.conn
+            .execute("DELETE FROM workspaces WHERE id = ?1", params![id.trim()])?;
         Ok(())
     }
 
@@ -394,6 +448,7 @@ impl Storage {
                sort_order = excluded.sort_order",
             params![clean_id, clean_title, clean_url, panel.sort_order, now],
         )?;
+        let _ = self.clear_tombstone("web_panel", clean_url);
         Ok(())
     }
 
@@ -402,8 +457,27 @@ impl Storage {
         if clean_id.is_empty() {
             return Ok(());
         }
+        let url_opt: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT url FROM web_panels WHERE id = ?1",
+                params![clean_id],
+                |row| row.get(0),
+            )
+            .ok();
         self.conn
             .execute("DELETE FROM web_panels WHERE id = ?1", params![clean_id])?;
+        if let Some(url) = url_opt {
+            let _ = self.record_tombstone("web_panel", url.trim(), Utc::now().timestamp());
+        }
+        Ok(())
+    }
+
+    pub fn delete_web_panel_if_older(&self, url: &str, deleted_at: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM web_panels WHERE url = ?1 AND created_at <= ?2",
+            params![url.trim(), deleted_at],
+        )?;
         Ok(())
     }
 
@@ -422,6 +496,7 @@ impl Storage {
                updated_at = excluded.updated_at",
             params![origin, username, password_enc, now],
         )?;
+        let _ = self.clear_tombstone("password", &password_tombstone_key(origin, username));
         Ok(())
     }
 
@@ -509,8 +584,36 @@ impl Storage {
     }
 
     pub fn delete_saved_password(&self, id: i64) -> Result<()> {
+        let row_opt: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT origin, username FROM saved_passwords WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok();
         self.conn
             .execute("DELETE FROM saved_passwords WHERE id = ?1", params![id])?;
+        if let Some((origin, username)) = row_opt {
+            let _ = self.record_tombstone(
+                "password",
+                &password_tombstone_key(&origin, &username),
+                Utc::now().timestamp(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn delete_saved_password_if_older(
+        &self,
+        origin: &str,
+        username: &str,
+        deleted_at: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM saved_passwords WHERE origin = ?1 AND username = ?2 AND updated_at <= ?3",
+            params![origin.trim(), username.trim(), deleted_at],
+        )?;
         Ok(())
     }
 
@@ -536,6 +639,57 @@ impl Storage {
                END,
                updated_at = MAX(saved_passwords.updated_at, excluded.updated_at)",
             params![origin, username, password_enc, ts],
+        )?;
+        let _ = self.clear_tombstone("password", &password_tombstone_key(origin, username));
+        Ok(())
+    }
+
+    pub fn record_tombstone(&self, entity: &str, item_key: &str, deleted_at: i64) -> Result<()> {
+        if entity.trim().is_empty() || item_key.is_empty() {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO sync_tombstones(entity, item_key, deleted_at)
+             VALUES(?1, ?2, ?3)
+             ON CONFLICT(entity, item_key) DO UPDATE SET
+               deleted_at = MAX(sync_tombstones.deleted_at, excluded.deleted_at)",
+            params![entity, item_key, deleted_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_tombstone(&self, entity: &str, item_key: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM sync_tombstones WHERE entity = ?1 AND item_key = ?2",
+            params![entity, item_key],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_tombstones(&self) -> Vec<SyncTombstone> {
+        let mut stmt = match self.conn.prepare(
+            "SELECT entity, item_key, deleted_at FROM sync_tombstones ORDER BY deleted_at DESC",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = match stmt.query_map([], |row| {
+            Ok(SyncTombstone {
+                entity: row.get(0)?,
+                item_key: row.get(1)?,
+                deleted_at: row.get(2)?,
+            })
+        }) {
+            Ok(r) => r,
+            Err(_) => return Vec::new(),
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn prune_old_tombstones(&self, min_keep_ts: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM sync_tombstones WHERE deleted_at < ?1",
+            params![min_keep_ts],
         )?;
         Ok(())
     }

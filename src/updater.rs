@@ -3,11 +3,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use crate::util::{sha256_hex, USER_AGENT_BROWSER};
+use crate::util::{sha256_hex, write_atomic, USER_AGENT_BROWSER};
 
 const GITHUB_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/bbnahihi/ferox-browser/releases/latest";
 const MAX_INSTALLER_BYTES: u64 = 256 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct VerifiedInstaller {
+    pub version: String,
+    pub path: PathBuf,
+    pub sha256: String,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UpdateReleaseInfo {
@@ -130,28 +137,17 @@ pub fn check_latest_release(_current_version: &str) -> Result<UpdateReleaseInfo,
     let tag_name = release.tag_name.trim().to_string();
     let latest_version = tag_name.trim_start_matches(['v', 'V']).to_string();
 
-    let mut setup_asset: Option<&GitHubAsset> = None;
-    let mut fallback_exe: Option<&GitHubAsset> = None;
-    let mut checksums_url: Option<String> = None;
+    let setup_asset = select_setup_asset(&release.assets);
+    let checksums_url = release
+        .assets
+        .iter()
+        .find(|a| {
+            a.name.eq_ignore_ascii_case("sha256sums.txt") && !a.browser_download_url.is_empty()
+        })
+        .map(|a| a.browser_download_url.clone());
 
-    for asset in &release.assets {
-        let lower = asset.name.to_ascii_lowercase();
-        if lower == "sha256sums.txt" && !asset.browser_download_url.is_empty() {
-            checksums_url = Some(asset.browser_download_url.clone());
-            continue;
-        }
-        if lower.ends_with(".exe") && !asset.browser_download_url.is_empty() {
-            if lower.contains("setup") && setup_asset.is_none() {
-                setup_asset = Some(asset);
-            } else if fallback_exe.is_none() {
-                fallback_exe = Some(asset);
-            }
-        }
-    }
-
-    let chosen_asset = setup_asset.or(fallback_exe);
-    let asset_name = chosen_asset.map(|a| a.name.clone());
-    let download_url = chosen_asset.map(|a| a.browser_download_url.clone());
+    let asset_name = setup_asset.map(|a| a.name.clone());
+    let download_url = setup_asset.map(|a| a.browser_download_url.clone());
     let update_available = is_newer_version(_current_version, &tag_name);
 
     Ok(UpdateReleaseInfo {
@@ -166,14 +162,54 @@ pub fn check_latest_release(_current_version: &str) -> Result<UpdateReleaseInfo,
     })
 }
 
-/// Downloads the installer asset to `%TEMP%\FeroxBrowser-Update.exe` and verifies its SHA-256
-/// digest against `SHA256SUMS.txt` when `checksums_url` is present.
-pub fn download_and_verify_installer(info: &UpdateReleaseInfo) -> Result<PathBuf, String> {
+fn select_setup_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
+    assets.iter().find(|asset| {
+        let lower = asset.name.to_ascii_lowercase();
+        lower.ends_with(".exe")
+            && lower.contains("setup")
+            && !asset.browser_download_url.is_empty()
+    })
+}
+
+fn sanitize_version_component(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+        .take(32)
+        .collect();
+    if cleaned.is_empty() {
+        "latest".to_string()
+    } else {
+        cleaned
+    }
+}
+
+pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("Failed to read installer for verification: {}", e))?;
+    let actual_hash = sha256_hex(&bytes);
+    if !actual_hash.eq_ignore_ascii_case(expected_hex.trim()) {
+        return Err(format!(
+            "Installer SHA-256 verification failed on disk: expected {}, got {}",
+            expected_hex, actual_hash
+        ));
+    }
+    Ok(())
+}
+
+/// Downloads the verified Inno Setup installer into the private `updates_dir` and checks its
+/// SHA-256 digest against `SHA256SUMS.txt`.
+pub fn download_and_verify_installer(
+    info: &UpdateReleaseInfo,
+    updates_dir: &Path,
+) -> Result<VerifiedInstaller, String> {
     let download_url = info
         .download_url
         .as_deref()
         .filter(|u| !u.trim().is_empty())
-        .ok_or_else(|| "No installer download URL found in release".to_string())?;
+        .ok_or_else(|| "No setup installer download URL found in release".to_string())?;
     let checksums_url = info
         .checksums_url
         .as_deref()
@@ -227,15 +263,39 @@ pub fn download_and_verify_installer(info: &UpdateReleaseInfo) -> Result<PathBuf
         ));
     }
 
-    let dest_path = std::env::temp_dir().join("FeroxBrowser-Update.exe");
-    std::fs::write(&dest_path, &bytes)
+    std::fs::create_dir_all(updates_dir)
+        .map_err(|e| format!("Failed to create updates directory {:?}: {}", updates_dir, e))?;
+    if let Ok(entries) = std::fs::read_dir(updates_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+
+    let safe_ver = sanitize_version_component(&info.latest_version);
+    let dest_path = updates_dir.join(format!("FeroxBrowser-Setup-{}.exe", safe_ver));
+    write_atomic(&dest_path, &bytes)
         .map_err(|e| format!("Failed to write installer to {:?}: {}", dest_path, e))?;
 
-    Ok(dest_path)
+    Ok(VerifiedInstaller {
+        version: info.latest_version.clone(),
+        path: dest_path,
+        sha256: expected_hash,
+    })
 }
 
-/// Spawns the verified Inno Setup installer silently (`/VERYSILENT`) with optional relaunch.
-pub fn launch_silent_installer(path: &Path, relaunch: bool) -> Result<(), String> {
+/// Re-verifies the on-disk SHA-256 digest and spawns the Inno Setup installer silently (`/VERYSILENT`).
+pub fn launch_silent_installer(
+    path: &Path,
+    expected_sha256: &str,
+    relaunch: bool,
+) -> Result<(), String> {
+    verify_file_sha256(path, expected_sha256)?;
     let mut cmd = Command::new(path);
     cmd.args([
         "/VERYSILENT",
@@ -299,5 +359,40 @@ ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789 *dist/FeroxBrow
         assert!(!is_newer_version("1.2.0", "1.1.9"));
         assert!(!is_newer_version("1.1.0", "1.1.0-rc.1"));
         assert!(!is_newer_version("invalid", "1.0.0"));
+    }
+
+    #[test]
+    fn select_setup_asset_rejects_non_setup_exe_and_verify_detects_tamper() {
+        let assets = vec![GitHubAsset {
+            name: "FeroxBrowser-Portable.exe".to_string(),
+            browser_download_url: "https://example.com/portable.exe".to_string(),
+        }];
+        assert!(select_setup_asset(&assets).is_none());
+
+        let setup_assets = vec![
+            GitHubAsset {
+                name: "FeroxBrowser-Portable.exe".to_string(),
+                browser_download_url: "https://example.com/portable.exe".to_string(),
+            },
+            GitHubAsset {
+                name: "FeroxBrowser-Setup-1.0.1-windows-x64.exe".to_string(),
+                browser_download_url: "https://example.com/setup.exe".to_string(),
+            },
+        ];
+        assert_eq!(
+            select_setup_asset(&setup_assets).map(|a| a.name.as_str()),
+            Some("FeroxBrowser-Setup-1.0.1-windows-x64.exe")
+        );
+
+        let dir = std::env::temp_dir().join(format!("ferox_upd_verify_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("setup.exe");
+        std::fs::write(&file, b"abc").unwrap();
+        let abc_hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verify_file_sha256(&file, abc_hash).is_ok());
+
+        std::fs::write(&file, b"tampered").unwrap();
+        assert!(verify_file_sha256(&file, abc_hash).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

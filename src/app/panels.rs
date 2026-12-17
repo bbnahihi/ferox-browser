@@ -11,10 +11,9 @@ use crate::updater;
 use crate::url_cleaner::clean_tracking_url;
 use crate::util::extract_host;
 use crate::webview::{
-    capture_screenshot_cdp, close_controller, configure_virtual_host, create_controller_sync,
-    execute_reader_mode_script, navigate, resume_webview, set_controller_bounds,
-    set_controller_visible, set_memory_target_low, try_suspend_webview, wire_auxiliary_events,
-    AuxWebViewTarget,
+    capture_screenshot_cdp, close_controller, create_controller_sync, execute_reader_mode_script,
+    navigate, resume_webview, set_controller_bounds, set_controller_visible, set_memory_target_low,
+    try_suspend_webview, wire_auxiliary_events, AuxWebViewTarget,
 };
 use crate::window::copy_text_to_clipboard;
 
@@ -50,7 +49,7 @@ impl BrowserApp {
             return;
         }
         let tab_id = tab.id;
-        let script = build_reader_mode_script(self.is_en());
+        let script = build_reader_mode_script(self.is_en(), &self.bridge_token);
         if let Some(wv) = &tab.webview {
             execute_reader_mode_script(wv, &script, tab_id, self.tx.clone());
         }
@@ -86,7 +85,6 @@ impl BrowserApp {
         else {
             return false;
         };
-        configure_virtual_host(&wv, &self.ui_dir);
         wire_auxiliary_events(
             AuxWebViewTarget::SidePanel,
             &wv,
@@ -284,7 +282,7 @@ impl BrowserApp {
         if self
             .pending_update_installer
             .as_ref()
-            .is_some_and(|(v, p)| v == &info.latest_version && p.exists())
+            .is_some_and(|pending| pending.version == info.latest_version && pending.path.exists())
         {
             self.update_status.state = "ready".to_string();
             if !is_auto {
@@ -303,9 +301,10 @@ impl BrowserApp {
             .to_string();
         self.refresh_open_internal_pages("settings");
 
+        let updates_dir = self.data_dir.join("updates");
         let tx = self.bg_tx.clone();
         std::thread::spawn(move || {
-            let res = updater::download_and_verify_installer(&info);
+            let res = updater::download_and_verify_installer(&info, &updates_dir);
             tx.emit(BgEvent::UpdateDownloadCompleted(res));
         });
     }
@@ -314,15 +313,15 @@ impl BrowserApp {
         if self.update_installer_launched {
             return;
         }
-        let Some((_ver, path)) = self.pending_update_installer.clone() else {
+        let Some(pending) = self.pending_update_installer.clone() else {
             return;
         };
-        if !path.exists() {
+        if !pending.path.exists() {
             self.pending_update_installer = None;
             self.mark_shell_dirty();
             return;
         }
-        match updater::launch_silent_installer(&path, relaunch) {
+        match updater::launch_silent_installer(&pending.path, &pending.sha256, relaunch) {
             Ok(()) => {
                 self.update_installer_launched = true;
                 if relaunch {
@@ -330,6 +329,11 @@ impl BrowserApp {
                 }
             }
             Err(err) => {
+                let _ = std::fs::remove_file(&pending.path);
+                self.pending_update_installer = None;
+                self.update_status.state = "error".to_string();
+                self.update_status.message = err.clone();
+                self.mark_shell_dirty();
                 if relaunch {
                     self.send_toast(&err, "error");
                 }
@@ -383,7 +387,6 @@ impl BrowserApp {
         ) else {
             return false;
         };
-        configure_virtual_host(&wv, &self.ui_dir);
         wire_auxiliary_events(
             AuxWebViewTarget::Glance,
             &wv,

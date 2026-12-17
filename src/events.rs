@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use crate::adblock_engine::CompiledEngine;
 use crate::media_bridge::RawMediaSnapshot;
-use crate::updater::UpdateReleaseInfo;
+use crate::updater::{UpdateReleaseInfo, VerifiedInstaller};
 
 const WM_APP_EVENT: u32 = WM_APP + 1;
 
@@ -122,7 +122,7 @@ pub enum AppEvent {
         compiled: Box<CompiledEngine>,
     },
     UpdateCheckCompleted(Result<UpdateReleaseInfo, String>),
-    UpdateDownloadCompleted(Result<PathBuf, String>),
+    UpdateDownloadCompleted(Result<VerifiedInstaller, String>),
     WebstoreExtensionDownloaded(Result<PathBuf, String>),
     ExtensionAdded(Result<(String, String, String), String>),
     ExtensionsRefreshed(Vec<ExtensionRuntime>),
@@ -220,6 +220,7 @@ pub enum AppEvent {
     OpenTabMiniplayer {
         tab_id: u64,
     },
+    ClearPasswordClipboard(u64),
 }
 
 pub enum BgEvent {
@@ -229,8 +230,9 @@ pub enum BgEvent {
         compiled: Box<CompiledEngine>,
     },
     UpdateCheckCompleted(Result<UpdateReleaseInfo, String>),
-    UpdateDownloadCompleted(Result<PathBuf, String>),
+    UpdateDownloadCompleted(Result<VerifiedInstaller, String>),
     WebstoreExtensionDownloaded(Result<PathBuf, String>),
+    ClearPasswordClipboard(u64),
 }
 
 impl From<BgEvent> for AppEvent {
@@ -247,6 +249,7 @@ impl From<BgEvent> for AppEvent {
             BgEvent::UpdateCheckCompleted(res) => Self::UpdateCheckCompleted(res),
             BgEvent::UpdateDownloadCompleted(res) => Self::UpdateDownloadCompleted(res),
             BgEvent::WebstoreExtensionDownloaded(res) => Self::WebstoreExtensionDownloaded(res),
+            BgEvent::ClearPasswordClipboard(seq) => Self::ClearPasswordClipboard(seq),
         }
     }
 }

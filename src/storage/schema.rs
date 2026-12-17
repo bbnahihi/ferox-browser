@@ -109,6 +109,13 @@ impl Storage {
                 UNIQUE(origin, username)
             );
             CREATE INDEX IF NOT EXISTS idx_saved_passwords_origin ON saved_passwords(origin);
+
+            CREATE TABLE IF NOT EXISTS sync_tombstones (
+                entity TEXT NOT NULL,
+                item_key TEXT NOT NULL,
+                deleted_at INTEGER NOT NULL,
+                PRIMARY KEY(entity, item_key)
+            );
             "
         );
         self.conn.execute_batch(&schema_sql)?;

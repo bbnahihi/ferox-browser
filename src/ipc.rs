@@ -365,7 +365,6 @@ pub struct SavedPasswordItem {
     pub origin: String,
     pub host: String,
     pub username: String,
-    pub password: String,
     pub updated_at: i64,
 }
 
@@ -705,6 +704,7 @@ pub enum UiCommand {
         password: String,
     },
     DeletePassword { id: i64 },
+    RevealSavedPassword { id: i64, purpose: String },
     CopySavedPassword { id: i64 },
     FillSavedPassword { id: i64 },
     ConfirmPendingPasswordSave { save: bool },
@@ -793,6 +793,11 @@ pub enum HostEvent {
     OpenFindBar,
     Toast { message: String, level: String },
     UnlockResult { ok: bool, message: String },
+    PasswordRevealed {
+        id: i64,
+        password: String,
+        purpose: String,
+    },
 }
 
 #[cfg(test)]

@@ -61,7 +61,8 @@ use crate::os_integration::COPYDATA_OPEN_URLS;
 use crate::util::{MAIN_WINDOW_CLASS, MAIN_WINDOW_CLASS_DEV};
 
 pub use self::dialogs::{
-    copy_text_to_clipboard, open_shell_path, set_process_eco_qos, show_in_explorer,
+    clear_clipboard_if_matches, copy_text_to_clipboard, open_shell_path, set_process_eco_qos,
+    show_in_explorer,
 };
 pub use self::overlays::{clear_miniplayer_resize_callback, set_miniplayer_resize_callback};
 

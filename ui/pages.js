@@ -66,7 +66,14 @@ function capturePageFocus() {
 
 window.chrome.webview.addEventListener("message", (ev) => {
   const msg = ev.data;
-  if (!msg || msg.type !== "PageData") return;
+  if (!msg) return;
+  if (msg.type === "PasswordRevealed") {
+    if (PAGE === "passwords" && typeof window.__feroxOnPasswordRevealed === "function") {
+      window.__feroxOnPasswordRevealed(msg.payload);
+    }
+    return;
+  }
+  if (msg.type !== "PageData") return;
   const focusSel = capturePageFocus();
   const data = msg.payload;
   window.__feroxFaviconCache = data.favicon_cache || {};

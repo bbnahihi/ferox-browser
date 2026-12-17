@@ -122,6 +122,12 @@ pub struct CompiledEngine {
 
 const COSMETIC_CACHE_CAP: usize = 64;
 
+struct BlockedStats {
+    total_blocked: u64,
+    tab_blocked: HashMap<u64, u64>,
+    recent_blocked: VecDeque<BlockedLogEntry>,
+}
+
 pub struct AdblockEngine {
     engine: Engine,
     threat_engine: Engine,
@@ -132,9 +138,7 @@ pub struct AdblockEngine {
     custom_rules: Vec<CustomRuleItem>,
     filter_lists: Vec<FilterListInfo>,
     compiled_rules_count: usize,
-    total_blocked: u64,
-    tab_blocked: HashMap<u64, u64>,
-    recent_blocked: VecDeque<BlockedLogEntry>,
+    stats: Mutex<BlockedStats>,
     cosmetic_cache: Mutex<HashMap<String, Option<String>>>,
     pub is_updating: bool,
 }
@@ -226,9 +230,11 @@ impl AdblockEngine {
             custom_rules,
             filter_lists,
             compiled_rules_count: compiled.compiled_rules_count,
-            total_blocked,
-            tab_blocked: HashMap::new(),
-            recent_blocked: VecDeque::with_capacity(MAX_BLOCKED_LOG),
+            stats: Mutex::new(BlockedStats {
+                total_blocked,
+                tab_blocked: HashMap::new(),
+                recent_blocked: VecDeque::with_capacity(MAX_BLOCKED_LOG),
+            }),
             cosmetic_cache: Mutex::new(HashMap::new()),
             is_updating: false,
         }
@@ -431,7 +437,7 @@ impl AdblockEngine {
     }
 
     pub fn record_blocked(
-        &mut self,
+        &self,
         tab_id: u64,
         url: &str,
         source_url: &str,
@@ -439,13 +445,14 @@ impl AdblockEngine {
         filter_str: String,
     ) {
         let source_host = extract_host(source_url);
-        self.total_blocked += 1;
-        *self.tab_blocked.entry(tab_id).or_insert(0) += 1;
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
+        stats.total_blocked += 1;
+        *stats.tab_blocked.entry(tab_id).or_insert(0) += 1;
 
-        if self.recent_blocked.len() >= MAX_BLOCKED_LOG {
-            self.recent_blocked.pop_back();
+        if stats.recent_blocked.len() >= MAX_BLOCKED_LOG {
+            stats.recent_blocked.pop_back();
         }
-        self.recent_blocked.push_front(BlockedLogEntry {
+        stats.recent_blocked.push_front(BlockedLogEntry {
             timestamp: Utc::now().timestamp(),
             tab_id,
             url: url.to_string(),
@@ -521,40 +528,62 @@ impl AdblockEngine {
     }
 
     pub fn reset_tab_count(&mut self, tab_id: u64) {
-        self.tab_blocked.insert(tab_id, 0);
+        self.stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tab_blocked
+            .insert(tab_id, 0);
     }
 
     pub fn remove_tab_count(&mut self, tab_id: u64) {
-        self.tab_blocked.remove(&tab_id);
+        self.stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tab_blocked
+            .remove(&tab_id);
     }
 
     pub fn tab_blocked_count(&self, tab_id: u64) -> u64 {
-        self.tab_blocked.get(&tab_id).copied().unwrap_or(0)
+        self.stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tab_blocked
+            .get(&tab_id)
+            .copied()
+            .unwrap_or(0)
     }
 
     pub fn total_blocked_count(&self) -> u64 {
-        self.total_blocked
+        self.stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .total_blocked
     }
 
     pub fn clear_log(&mut self) {
-        self.recent_blocked.clear();
+        self.stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .recent_blocked
+            .clear();
     }
 
     pub fn snapshot(&self, tab_id: u64, current_host: &str) -> crate::ipc::AdblockStatePayload {
         let mut whitelist: Vec<String> = self.whitelist.iter().cloned().collect();
         whitelist.sort();
+        let stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         crate::ipc::AdblockStatePayload {
             enabled: self.enabled,
             current_host: current_host.to_string(),
             site_whitelisted: self.is_host_whitelisted(current_host),
-            tab_blocked_count: self.tab_blocked_count(tab_id),
-            total_blocked_count: self.total_blocked,
+            tab_blocked_count: stats.tab_blocked.get(&tab_id).copied().unwrap_or(0),
+            total_blocked_count: stats.total_blocked,
             compiled_rules_count: self.compiled_rules_count,
             is_updating: self.is_updating,
             whitelist,
             custom_rules: self.custom_rules.clone(),
             filter_lists: self.filter_lists.clone(),
-            recent_blocked: self.recent_blocked.iter().cloned().collect(),
+            recent_blocked: stats.recent_blocked.iter().cloned().collect(),
         }
     }
 

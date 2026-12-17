@@ -5,17 +5,19 @@ use std::time::Instant;
 use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2Controller};
 
 use crate::events::AppEvent;
-use crate::media_bridge::{RawMediaSnapshot, MEDIA_BRIDGE_SCRIPT};
-use crate::security::{build_privacy_shield_script, check_homograph_host, PASSWORD_BRIDGE_SCRIPT};
+use crate::media_bridge::{build_media_bridge_script, RawMediaSnapshot};
+use crate::security::{
+    build_password_bridge_script, build_privacy_shield_script, check_homograph_host,
+};
 use crate::storage::StoredSessionTab;
 use crate::urls::{to_display_url, to_real_url};
 use crate::webview::{
-    add_document_created_script, add_document_created_script_fire_and_forget, close_controller,
-    configure_virtual_host, create_controller_async, create_controller_sync,
-    move_focus_programmatic, navigate, resume_webview, set_controller_bounds,
-    set_controller_bounds_rect, set_controller_parent, set_controller_visible,
-    set_memory_target_low, set_muted, set_zoom_factor, try_suspend_webview, wire_tab_events,
-    TabEventContext, TabScriptKind,
+    add_document_created_script, add_document_created_script_fire_and_forget,
+    allow_tab_internal_nav, close_controller, configure_virtual_host, create_controller_async,
+    create_controller_sync, move_focus_programmatic, navigate, resume_webview,
+    set_controller_bounds, set_controller_bounds_rect, set_controller_parent,
+    set_controller_visible, set_memory_target_low, set_muted, set_zoom_factor, try_suspend_webview,
+    wire_tab_events, TabEventContext, TabScriptKind,
 };
 use crate::youtube_adblock::YOUTUBE_ADBLOCK_SCRIPT;
 
@@ -335,6 +337,7 @@ impl BrowserApp {
                 miniplayer_pending: Arc::clone(&self.miniplayer_pending),
                 adblock: self.adblock_event_refs(),
                 security_state: self.security_state.clone(),
+                bridge_token: Arc::clone(&self.bridge_token),
                 site_permissions: self.site_permissions.clone(),
                 esc_intercept_active: Arc::clone(&self.esc_intercept_active),
                 tx: self.tx.clone(),
@@ -349,9 +352,11 @@ impl BrowserApp {
         if !self.settings.hover_miniplayer_btn {
             add_document_created_script_fire_and_forget(wv, "window.__feroxHoverPipEnabled = false;");
         }
-        add_document_created_script_fire_and_forget(wv, MEDIA_BRIDGE_SCRIPT);
+        let media_script = build_media_bridge_script(&self.bridge_token);
+        add_document_created_script_fire_and_forget(wv, &media_script);
         if !private {
-            add_document_created_script_fire_and_forget(wv, PASSWORD_BRIDGE_SCRIPT);
+            let pw_script = build_password_bridge_script(&self.bridge_token);
+            add_document_created_script_fire_and_forget(wv, &pw_script);
         }
         if self.should_enable_youtube_adblock() {
             add_document_created_script(
@@ -440,6 +445,7 @@ impl BrowserApp {
         self.attach_controller_to_tab(tab_id, &ctrl, &wv, private, profile_name, zoom, muted);
         set_controller_visible(&ctrl, false);
         let real_url = to_real_url(&url);
+        allow_tab_internal_nav(&self.security_state, tab_id, &real_url);
         navigate(&wv, &real_url);
 
         let is_visible = self.is_tab_visible_in_main(tab_id);
@@ -698,6 +704,7 @@ impl BrowserApp {
         };
         self.attach_controller_to_tab(tab_id, &ctrl, &wv, private, profile_name, zoom, muted);
         let real_url = to_real_url(&url);
+        allow_tab_internal_nav(&self.security_state, tab_id, &real_url);
         navigate(&wv, &real_url);
 
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {

@@ -17,10 +17,11 @@ use crate::storage::ExtensionMeta;
 use crate::urls::{build_blocked_url, internal_page_name, to_display_url, to_real_url};
 use crate::util::extract_host;
 use crate::webview::{
-    add_browser_extension, clear_browsing_data, close_controller, configure_virtual_host,
-    download_pause, execute_media_script, execute_script, move_focus_programmatic, navigate,
-    refresh_extensions, remove_document_created_script, set_controller_bounds,
-    set_controller_parent, set_controller_visible, set_memory_target_low, url_origin,
+    add_browser_extension, allow_tab_internal_nav, clear_browsing_data, close_controller,
+    configure_virtual_host, download_pause, execute_media_script, execute_script,
+    move_focus_programmatic, navigate, refresh_extensions, remove_document_created_script,
+    set_controller_bounds, set_controller_parent, set_controller_visible, set_memory_target_low,
+    url_origin,
 };
 use crate::window::{
     set_process_eco_qos, TIMER_AUTO_UPDATE, TIMER_MEDIA_POLL, TIMER_SESSION_SAVE,
@@ -44,6 +45,15 @@ impl BrowserApp {
             AppEvent::WindowMoved => self.on_window_moved(),
             AppEvent::SidebarHoverEnter => self.open_floating_sidebar(),
             AppEvent::TopChromeHoverEnter => self.open_floating_top_chrome(),
+            AppEvent::ClearPasswordClipboard(seq) => {
+                if self
+                    .clipboard_clear_secret
+                    .as_ref()
+                    .is_some_and(|(s, _)| *s == seq)
+                {
+                    self.clear_saved_password_clipboard();
+                }
+            }
             AppEvent::WindowClosing => self.on_window_closing(),
             AppEvent::TimerTick(id) => self.on_timer_tick(id),
             AppEvent::PopupLostFocus => self.clear_popup_state(),
@@ -263,6 +273,20 @@ impl BrowserApp {
                 self.send_chrome_event(&HostEvent::FindResult { query, found });
             }
             AppEvent::ExternalOpenUrls(urls) => {
+                if self.is_locked {
+                    if urls.is_empty() {
+                        if self.pending_external_urls.len() < 20 {
+                            self.pending_external_urls.push(self.settings.home_url.clone());
+                        }
+                    } else {
+                        for url in urls {
+                            if self.pending_external_urls.len() < 20 {
+                                self.pending_external_urls.push(url);
+                            }
+                        }
+                    }
+                    return;
+                }
                 if urls.is_empty() {
                     let home = self.settings.home_url.clone();
                     self.create_tab(&home, false, true, false);
@@ -510,6 +534,7 @@ impl BrowserApp {
             t.url = blocked;
             t.is_loading = false;
             if let Some(wv) = &t.webview {
+                allow_tab_internal_nav(&self.security_state, tab_id, &real);
                 navigate(wv, &real);
             }
         }
@@ -566,6 +591,7 @@ impl BrowserApp {
     }
 
     fn on_window_closing(&mut self) {
+        self.clear_saved_password_clipboard();
         if self.miniplayer_tab_id.is_some() {
             self.exit_miniplayer(true, false);
         }
@@ -985,7 +1011,7 @@ impl BrowserApp {
                 let ready_same = self
                     .pending_update_installer
                     .as_ref()
-                    .is_some_and(|(v, p)| v == &info.latest_version && p.exists());
+                    .is_some_and(|p| p.version == info.latest_version && p.path.exists());
                 self.update_status = UpdateStatusInfo {
                     state: if ready_same {
                         "ready".to_string()
@@ -1022,18 +1048,24 @@ impl BrowserApp {
         self.refresh_open_internal_pages("settings");
     }
 
-    fn on_update_download_completed(&mut self, res: Result<PathBuf, String>) {
+    fn on_update_download_completed(
+        &mut self,
+        res: Result<crate::updater::VerifiedInstaller, String>,
+    ) {
         let is_auto = self.update_download_is_auto;
         self.update_download_is_auto = false;
         match res {
-            Ok(path) => {
-                let ver = self
-                    .last_release_info
-                    .as_ref()
-                    .map(|i| i.latest_version.clone())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "latest".to_string());
-                self.pending_update_installer = Some((ver.clone(), path.clone()));
+            Ok(verified) => {
+                let ver = if !verified.version.is_empty() {
+                    verified.version.clone()
+                } else {
+                    self.last_release_info
+                        .as_ref()
+                        .map(|i| i.latest_version.clone())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "latest".to_string())
+                };
+                self.pending_update_installer = Some(verified);
                 self.update_status.state = "ready".to_string();
                 self.update_status.message = if self.is_en() {
                     format!(

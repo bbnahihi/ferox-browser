@@ -13,10 +13,11 @@ use crate::os_integration::{open_default_apps_settings, register_default_browser
 use crate::security::{
     build_fill_password_script, decrypt_secret_dpapi, decrypt_vault_payload, encrypt_secret_dpapi,
     encrypt_vault_payload, format_passwords_csv, generate_salt, hash_pin,
-    normalize_password_origin, parse_passwords_universal, verify_pin, PortablePasswordRecord,
+    normalize_password_origin, parse_passwords_universal, pin_hash_needs_upgrade, verify_pin,
+    PortablePasswordRecord,
 };
 use crate::storage::ExtensionMeta;
-use crate::urls::{looks_like_url, INTERNAL_PAGES};
+use crate::urls::{internal_page_name, looks_like_url, INTERNAL_PAGES};
 use crate::util::{extract_host, write_atomic};
 use crate::webview::{
     add_browser_extension, apply_tracking_prevention, clear_browsing_data,
@@ -201,13 +202,14 @@ impl BrowserApp {
             | UiCommand::SavePassword { .. }
             | UiCommand::UpdatePassword { .. }
             | UiCommand::DeletePassword { .. }
+            | UiCommand::RevealSavedPassword { .. }
             | UiCommand::CopySavedPassword { .. }
             | UiCommand::FillSavedPassword { .. }
             | UiCommand::ConfirmPendingPasswordSave { .. }
             | UiCommand::ExportPasswordsEncrypted { .. }
             | UiCommand::ImportPasswordsEncrypted { .. }
             | UiCommand::ImportPasswordsCsv
-            | UiCommand::ExportPasswordsCsv => self.cmd_privacy_and_security(cmd),
+            | UiCommand::ExportPasswordsCsv => self.cmd_privacy_and_security(source_tag, cmd),
 
             UiCommand::ImportBrowserData { .. }
             | UiCommand::RescanBrowsers
@@ -695,9 +697,14 @@ impl BrowserApp {
                     "info",
                 );
                 let ext_root = self.data_dir.join("extensions");
+                let browser_ver = crate::webview::get_browser_version(&self.env);
                 let tx = self.bg_tx.clone();
                 std::thread::spawn(move || {
-                    let res = download_and_unpack_webstore_crx(&ext_id, &ext_root);
+                    let res = download_and_unpack_webstore_crx(
+                        &ext_id,
+                        &ext_root,
+                        browser_ver.as_deref(),
+                    );
                     tx.emit(BgEvent::WebstoreExtensionDownloaded(res));
                 });
             }
@@ -1020,7 +1027,7 @@ impl BrowserApp {
         }
     }
 
-    fn cmd_privacy_and_security(&mut self, cmd: UiCommand) {
+    fn cmd_privacy_and_security(&mut self, source_tag: &'static str, cmd: UiCommand) {
         match cmd {
             UiCommand::SetSitePermission {
                 origin,
@@ -1238,6 +1245,16 @@ impl BrowserApp {
                     .map(|h| verify_pin(pin.trim(), h))
                     .unwrap_or(true);
                 if ok {
+                    if self
+                        .pin_hash
+                        .as_deref()
+                        .is_some_and(pin_hash_needs_upgrade)
+                    {
+                        let upgraded = hash_pin(pin.trim(), &generate_salt());
+                        if self.storage.set_pin_hash(Some(&upgraded)).is_ok() {
+                            self.pin_hash = Some(upgraded);
+                        }
+                    }
                     self.unlock_browser();
                     self.send_chrome_event(&HostEvent::UnlockResult {
                         ok: true,
@@ -1331,12 +1348,51 @@ impl BrowserApp {
                 self.refresh_open_internal_pages("passwords");
                 self.send_toast(self.tr("Đã xóa mật khẩu đã lưu", "Deleted saved password"), "info");
             }
+            UiCommand::RevealSavedPassword { id, purpose } => {
+                if source_tag != "tab" {
+                    return;
+                }
+                if let Some(item) = self.storage.get_saved_password_by_id(id) {
+                    if let Ok(pw) = decrypt_secret_dpapi(&item.password_enc) {
+                        let ev = HostEvent::PasswordRevealed {
+                            id,
+                            password: pw,
+                            purpose,
+                        };
+                        if let Ok(json) = serde_json::to_string(&ev) {
+                            for tab in &self.tabs {
+                                if internal_page_name(&tab.url).as_deref() == Some("passwords") {
+                                    if let Some(wv) = &tab.webview {
+                                        post_json(wv, &json);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        self.send_toast(
+                            self.tr("Không thể giải mã mật khẩu", "Failed to decrypt password"),
+                            "error",
+                        );
+                    }
+                }
+            }
             UiCommand::CopySavedPassword { id } => {
                 if let Some(item) = self.storage.get_saved_password_by_id(id) {
                     if let Ok(pw) = decrypt_secret_dpapi(&item.password_enc) {
                         if copy_text_to_clipboard(self.window.hwnd_main, &pw) {
+                            self.clipboard_clear_seq = self.clipboard_clear_seq.wrapping_add(1);
+                            let seq = self.clipboard_clear_seq;
+                            self.clipboard_clear_secret = Some((seq, pw));
+                            let tx = self.bg_tx.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_secs(30));
+                                tx.emit(BgEvent::ClearPasswordClipboard(seq));
+                            });
                             self.send_toast(
-                                self.tr("Đã chép mật khẩu vào bộ nhớ tạm", "Copied password to clipboard"),
+                                self.tr(
+                                    "Đã chép mật khẩu vào bộ nhớ tạm (tự xóa sau 30 giây)",
+                                    "Copied password to clipboard (auto-clears in 30s)",
+                                ),
                                 "success",
                             );
                         }

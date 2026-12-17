@@ -41,7 +41,7 @@ fn compute_ui_stamp() -> String {
         hash ^= 0xfe;
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    format!("{:016x}-{}", hash, UI_FILES.len())
+    format!("v2-{:016x}-{}", hash, UI_FILES.len())
 }
 
 pub fn ensure_ui_dir(data_dir: &Path) -> std::io::Result<PathBuf> {
@@ -64,6 +64,21 @@ pub fn ensure_ui_dir(data_dir: &Path) -> std::io::Result<PathBuf> {
         };
         if needs_write {
             std::fs::write(dest, contents)?;
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(&ui_dir) {
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
+            let is_known = name == STAMP_FILE || UI_FILES.iter().any(|(f, _)| *f == name.as_ref());
+            if !is_known {
+                let path = entry.path();
+                if path.is_dir() {
+                    let _ = std::fs::remove_dir_all(path);
+                } else {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
         }
     }
     let _ = std::fs::write(stamp_path, expected_stamp);
@@ -89,8 +104,12 @@ mod tests {
 
         // Removing a UI file triggers automatic recovery
         std::fs::remove_file(ui_dir.join("shell.html")).unwrap();
+        std::fs::write(ui_dir.join("chrome.html"), "<p>stale</p>").unwrap();
+        std::fs::write(ui_dir.join("sidebar.js"), "console.log('stale')").unwrap();
         ensure_ui_dir(&temp_root).unwrap();
         assert!(ui_dir.join("shell.html").exists());
+        assert!(!ui_dir.join("chrome.html").exists());
+        assert!(!ui_dir.join("sidebar.js").exists());
 
         let _ = std::fs::remove_dir_all(&temp_root);
     }

@@ -34,11 +34,15 @@ fn default_rate() -> f64 {
     1.0
 }
 
-pub const MEDIA_BRIDGE_SCRIPT: &str = concat!(
+pub const MEDIA_BRIDGE_SCRIPT_TEMPLATE: &str = concat!(
     include_str!("scripts/media_bridge.js"),
     "\n",
     include_str!("scripts/glance_link.js"),
 );
+
+pub fn build_media_bridge_script(bridge_token: &str) -> String {
+    MEDIA_BRIDGE_SCRIPT_TEMPLATE.replace("__FEROX_BRIDGE_TOKEN__", bridge_token)
+}
 
 pub const MEDIA_SNAPSHOT_SCRIPT: &str =
     "(() => window.__feroxMedia ? window.__feroxMedia.snapshot() : null)()";
@@ -90,16 +94,18 @@ mod tests {
         assert!(enter.contains("enterMiniplayer(42, true, false)"));
         let pin = build_set_pinned_script(false);
         assert!(pin.contains("setPinned(false)"));
-        assert!(MEDIA_BRIDGE_SCRIPT.contains("ferox-page-mp-placeholder"));
-        assert!(MEDIA_BRIDGE_SCRIPT.contains("captureStream"));
-        assert!(MEDIA_BRIDGE_SCRIPT.contains("fallback_reparent"));
-        assert!(MEDIA_BRIDGE_SCRIPT.contains("suppressClickUntil"));
-        assert!(MEDIA_BRIDGE_SCRIPT.contains("ferox_glance_url"));
-        assert!(MEDIA_BRIDGE_SCRIPT.contains("fmp-captions"));
-        assert!(MEDIA_BRIDGE_SCRIPT.contains("ytp-caption-window-container"));
-        assert!(!MEDIA_BRIDGE_SCRIPT.contains("innerHTML"));
-        assert!(MEDIA_BRIDGE_SCRIPT.contains("ferox-pip-hover-btn"));
-        assert!(MEDIA_BRIDGE_SCRIPT.contains("__feroxOpenMiniplayer"));
+        let script = build_media_bridge_script("test-token");
+        assert!(script.contains("ferox-page-mp-placeholder"));
+        assert!(script.contains("captureStream"));
+        assert!(script.contains("fallback_reparent"));
+        assert!(script.contains("suppressClickUntil"));
+        assert!(script.contains("ferox_glance_url"));
+        assert!(script.contains("fmp-captions"));
+        assert!(script.contains("ytp-caption-window-container"));
+        assert!(!script.contains("innerHTML"));
+        assert!(script.contains("ferox-pip-hover-btn"));
+        assert!(script.contains("__feroxOpenMiniplayer"));
+        assert!(script.contains("test-token"));
     }
 
     #[test]

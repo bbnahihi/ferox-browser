@@ -364,13 +364,31 @@ pub fn parse_chrome_webstore_id(input: &str) -> Option<String> {
     None
 }
 
-pub fn download_and_unpack_webstore_crx(ext_id: &str, extensions_root: &Path) -> Result<PathBuf, String> {
+pub fn resolve_webstore_prodversion(raw: Option<&str>) -> String {
+    if let Some(ver) = raw.map(str::trim) {
+        if !ver.is_empty()
+            && ver.len() <= 32
+            && ver.contains('.')
+            && ver.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        {
+            return ver.to_string();
+        }
+    }
+    "136.0.0.0".to_string()
+}
+
+pub fn download_and_unpack_webstore_crx(
+    ext_id: &str,
+    extensions_root: &Path,
+    browser_version: Option<&str>,
+) -> Result<PathBuf, String> {
     if !is_valid_chrome_ext_id(ext_id) {
         return Err("ID extension Chrome Web Store không hợp lệ".into());
     }
+    let prodversion = resolve_webstore_prodversion(browser_version);
     let url = format!(
-        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=134.0.0.0&acceptformat=crx2,crx3&x=id%3D{}%26uc",
-        ext_id
+        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion={}&acceptformat=crx2,crx3&x=id%3D{}%26uc",
+        prodversion, ext_id
     );
     let resp = ureq::get(&url)
         .set("User-Agent", USER_AGENT_BROWSER)
@@ -568,5 +586,19 @@ mod tests {
         );
         assert!(parse_chrome_webstore_id("https://example.com/eimadpbcbfnmbkopoojfekhnkhdbieeh").is_none());
         assert!(parse_chrome_webstore_id("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz").is_none());
+    }
+
+    #[test]
+    fn test_resolve_webstore_prodversion() {
+        assert_eq!(
+            resolve_webstore_prodversion(Some("137.0.3296.62")),
+            "137.0.3296.62"
+        );
+        assert_eq!(resolve_webstore_prodversion(None), "136.0.0.0");
+        assert_eq!(
+            resolve_webstore_prodversion(Some("137.0.0.0 --bad")),
+            "136.0.0.0"
+        );
+        assert_eq!(resolve_webstore_prodversion(Some("not-a-ver")), "136.0.0.0");
     }
 }

@@ -3,14 +3,14 @@ mod extensions_privacy;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, RwLock};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
     ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, ICoreWebView2DownloadOperation,
     ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
     ICoreWebView2_19, ICoreWebView2_3, ICoreWebView2_8,
-    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
 };
 use webview2_com::{
@@ -24,7 +24,7 @@ use windows_core::{HSTRING, Interface, PCWSTR, PWSTR};
 use crate::events::{AppEvent, EventSender};
 use crate::ipc::BrowserSettings;
 use crate::security::{apply_doh_to_local_state, build_browser_security_args};
-use crate::util::VIRTUAL_HOST;
+use crate::util::{is_virtual_host_url, VIRTUAL_HOST};
 
 pub use self::events::{
     attach_accelerator_handler, attach_internal_message_handler, wire_auxiliary_events,
@@ -52,6 +52,7 @@ pub struct RuntimeSecurityState {
     pub cert_bypass_hosts: HashSet<String>,
     pub popup_allowed_hosts: HashSet<String>,
     pub pending_https_upgrades: HashMap<u64, String>,
+    pub allowed_internal_nav: HashMap<u64, String>,
 }
 
 impl RuntimeSecurityState {
@@ -68,6 +69,7 @@ impl RuntimeSecurityState {
             cert_bypass_hosts: HashSet::new(),
             popup_allowed_hosts: HashSet::new(),
             pending_https_upgrades: HashMap::new(),
+            allowed_internal_nav: HashMap::new(),
         }
     }
 
@@ -78,6 +80,35 @@ impl RuntimeSecurityState {
         self.gpc_enabled = s.gpc_enabled;
         self.autofill_enabled = s.autofill_enabled;
         self.password_autosave_enabled = s.password_autosave_enabled;
+    }
+}
+
+pub fn allow_tab_internal_nav(
+    security_state: &Arc<RwLock<RuntimeSecurityState>>,
+    tab_id: u64,
+    real_url: &str,
+) {
+    if is_virtual_host_url(real_url) {
+        let mut sec = security_state.write().unwrap_or_else(|e| e.into_inner());
+        sec.allowed_internal_nav
+            .insert(tab_id, real_url.to_string());
+    }
+}
+
+pub fn get_browser_version(env: &ICoreWebView2Environment) -> Option<String> {
+    unsafe {
+        let mut pw = PWSTR::null();
+        if env.BrowserVersionString(&mut pw).is_ok() {
+            let raw = take_pwstr(pw);
+            let token = raw.split_whitespace().next().unwrap_or("").trim();
+            if !token.is_empty()
+                && token.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                && token.contains('.')
+            {
+                return Some(token.to_string());
+            }
+        }
+        None
     }
 }
 
@@ -225,7 +256,7 @@ pub fn configure_virtual_host(webview: &ICoreWebView2, ui_dir: &Path) {
             let _ = wv3.SetVirtualHostNameToFolderMapping(
                 PCWSTR(host.as_ptr()),
                 PCWSTR(folder.as_ptr()),
-                COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+                COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS,
             );
         }
     }

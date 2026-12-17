@@ -180,6 +180,7 @@ impl Storage {
         if self.is_bookmarked(url) {
             self.conn
                 .execute("DELETE FROM bookmarks WHERE url = ?1", params![url])?;
+            let _ = self.record_tombstone("bookmark", url, Utc::now().timestamp());
             Ok(false)
         } else {
             self.add_bookmark(title, url)?;
@@ -192,11 +193,30 @@ impl Storage {
     }
 
     pub fn add_bookmark_with_folder(&self, title: &str, url: &str, folder: &str) -> Result<()> {
-        if url.is_empty() {
+        self.add_bookmark_with_folder_and_timestamp(title, url, folder, Utc::now().timestamp())
+    }
+
+    pub fn add_bookmark_with_folder_and_timestamp(
+        &self,
+        title: &str,
+        url: &str,
+        folder: &str,
+        created_at: i64,
+    ) -> Result<()> {
+        let clean_url = url.trim();
+        if clean_url.is_empty() {
             return Ok(());
         }
-        let now = Utc::now().timestamp();
-        let clean_title = if title.trim().is_empty() { url } else { title };
+        let now = if created_at > 0 {
+            created_at
+        } else {
+            Utc::now().timestamp()
+        };
+        let clean_title = if title.trim().is_empty() {
+            clean_url
+        } else {
+            title
+        };
         let clean_folder = if folder.trim().is_empty() {
             DEFAULT_BOOKMARK_FOLDER
         } else {
@@ -205,15 +225,38 @@ impl Storage {
         self.conn.execute(
             "INSERT INTO bookmarks(title, url, folder, created_at)
              VALUES(?1, ?2, ?3, ?4)
-             ON CONFLICT(url) DO UPDATE SET title = excluded.title, folder = excluded.folder",
-            params![clean_title, url, clean_folder, now],
+             ON CONFLICT(url) DO UPDATE SET
+               title = excluded.title,
+               folder = excluded.folder,
+               created_at = MAX(bookmarks.created_at, excluded.created_at)",
+            params![clean_title, clean_url, clean_folder, now],
         )?;
+        let _ = self.clear_tombstone("bookmark", clean_url);
         Ok(())
     }
 
     pub fn delete_bookmark(&self, id: i64) -> Result<()> {
+        let url_opt: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT url FROM bookmarks WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .ok();
         self.conn
             .execute("DELETE FROM bookmarks WHERE id = ?1", params![id])?;
+        if let Some(url) = url_opt {
+            let _ = self.record_tombstone("bookmark", &url, Utc::now().timestamp());
+        }
+        Ok(())
+    }
+
+    pub fn delete_bookmark_if_older(&self, url: &str, deleted_at: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM bookmarks WHERE url = ?1 AND created_at <= ?2",
+            params![url.trim(), deleted_at],
+        )?;
         Ok(())
     }
 
@@ -257,15 +300,39 @@ impl Storage {
         if clean.is_empty() {
             return Ok(0);
         }
+        let mut urls = Vec::new();
+        if let Ok(mut stmt) = self
+            .conn
+            .prepare("SELECT url FROM bookmarks WHERE folder = ?1")
+        {
+            if let Ok(rows) = stmt.query_map(params![clean], |row| row.get::<_, String>(0)) {
+                urls.extend(rows.filter_map(|r| r.ok()));
+            }
+        }
         let n = self
             .conn
             .execute("DELETE FROM bookmarks WHERE folder = ?1", params![clean])?;
+        let now = Utc::now().timestamp();
+        for url in urls {
+            let _ = self.record_tombstone("bookmark", &url, now);
+        }
         Ok(n)
     }
 
     pub fn delete_bookmarks_batch(&self, ids: &[i64]) -> Result<usize> {
         if ids.is_empty() {
             return Ok(0);
+        }
+        let mut urls = Vec::new();
+        {
+            let mut q = self
+                .conn
+                .prepare("SELECT url FROM bookmarks WHERE id = ?1")?;
+            for &id in ids {
+                if let Ok(url) = q.query_row(params![id], |row| row.get::<_, String>(0)) {
+                    urls.push(url);
+                }
+            }
         }
         let tx = self.conn.unchecked_transaction()?;
         let mut total = 0usize;
@@ -276,6 +343,10 @@ impl Storage {
             }
         }
         tx.commit()?;
+        let now = Utc::now().timestamp();
+        for url in urls {
+            let _ = self.record_tombstone("bookmark", &url, now);
+        }
         Ok(total)
     }
 

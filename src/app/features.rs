@@ -13,12 +13,12 @@ use crate::sync::sync_with_folder;
 use crate::urls::{internal_page_name, to_display_url, to_real_url, INTERNAL_PAGES};
 use crate::util::{extract_host, PERMISSION_KINDS};
 use crate::webview::{
-    add_document_created_script, apply_tab_security_settings, clear_browsing_data,
-    close_controller, execute_script, go_back, go_forward, hard_reload, navigate, open_devtools,
-    post_json, reload, remove_document_created_script, set_muted, set_zoom_factor, stop,
-    url_origin, TabScriptKind,
+    add_document_created_script, allow_tab_internal_nav, apply_tab_security_settings,
+    clear_browsing_data, close_controller, execute_script, go_back, go_forward, hard_reload,
+    navigate, open_devtools, post_json, reload, remove_document_created_script, set_muted,
+    set_zoom_factor, stop, url_origin, TabScriptKind,
 };
-use crate::window::copy_text_to_clipboard;
+use crate::window::{clear_clipboard_if_matches, copy_text_to_clipboard};
 use crate::youtube_adblock::YOUTUBE_ADBLOCK_SCRIPT;
 
 use super::BrowserApp;
@@ -110,10 +110,17 @@ impl BrowserApp {
         }
     }
 
+    pub(super) fn clear_saved_password_clipboard(&mut self) {
+        if let Some((_seq, secret)) = self.clipboard_clear_secret.take() {
+            clear_clipboard_if_matches(self.window.hwnd_main, &secret);
+        }
+    }
+
     pub(super) fn lock_browser(&mut self) {
         if self.is_locked {
             return;
         }
+        self.clear_saved_password_clipboard();
         self.close_popup();
         self.close_glance();
         if self.miniplayer_tab_id.is_some() {
@@ -134,6 +141,10 @@ impl BrowserApp {
         self.update_layout();
         self.mark_shell_dirty();
         self.flush_ui_updates();
+        let queued = std::mem::take(&mut self.pending_external_urls);
+        for url in queued {
+            self.create_tab(&url, false, true, false);
+        }
     }
 
     pub(super) fn burn_session(&mut self) {
@@ -348,8 +359,10 @@ impl BrowserApp {
         let display = to_display_url(&cleaned);
         let real = to_real_url(&display);
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == self.active_tab_id) {
+            let tid = t.id;
             t.url = display;
             if let Some(wv) = &t.webview {
+                allow_tab_internal_nav(&self.security_state, tid, &real);
                 navigate(wv, &real);
             }
         }
@@ -719,7 +732,7 @@ impl BrowserApp {
             pending_update_version: self
                 .pending_update_installer
                 .as_ref()
-                .map(|(v, _)| v.clone()),
+                .map(|p| p.version.clone()),
             active_site_passwords,
             pending_password_prompt,
             has_sync_passphrase: self.has_sync_passphrase,
@@ -824,17 +837,15 @@ impl BrowserApp {
                 self.storage
                     .list_saved_passwords()
                     .into_iter()
-                    .filter_map(|p| {
-                        let password = decrypt_secret_dpapi(&p.password_enc).ok()?;
+                    .map(|p| {
                         let host = extract_host(&p.origin);
-                        Some(SavedPasswordItem {
+                        SavedPasswordItem {
                             id: p.id,
                             origin: p.origin,
                             host,
                             username: p.username,
-                            password,
                             updated_at: p.updated_at,
-                        })
+                        }
                     })
                     .collect()
             }),

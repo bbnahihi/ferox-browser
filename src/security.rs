@@ -31,29 +31,60 @@ pub struct DownloadRisk {
     pub reason_en: String,
 }
 
+pub fn sanitize_doh_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return None;
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\'' || c == '\\')
+    {
+        return None;
+    }
+    let for_parse = trimmed.strip_suffix("{?dns}").unwrap_or(trimmed);
+    if for_parse.contains('{') || for_parse.contains('}') {
+        return None;
+    }
+    let parsed = Url::parse(for_parse).ok()?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if host.is_empty() {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn is_nextdns_host(url_str: &str) -> bool {
+    let for_parse = url_str.strip_suffix("{?dns}").unwrap_or(url_str);
+    let Ok(parsed) = Url::parse(for_parse) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    lower == "nextdns.io" || lower.ends_with(".nextdns.io")
+}
+
 fn resolve_doh_template(provider: &str, custom_url: &str) -> String {
     match provider.trim().to_ascii_lowercase().as_str() {
         "cloudflare" => "https://cloudflare-dns.com/dns-query".to_string(),
         "quad9" => "https://dns.quad9.net/dns-query".to_string(),
-        "nextdns" => {
-            let trimmed = custom_url.trim();
-            if trimmed.starts_with("https://") && trimmed.contains("nextdns") {
-                trimmed.to_string()
-            } else {
-                "https://dns.nextdns.io".to_string()
-            }
-        }
+        "nextdns" => match sanitize_doh_url(custom_url) {
+            Some(clean) if is_nextdns_host(&clean) => clean,
+            _ => "https://dns.nextdns.io".to_string(),
+        },
         "adguard" => "https://dns.adguard-dns.com/dns-query".to_string(),
         "google" => "https://dns.google/dns-query".to_string(),
         "mullvad" => "https://dns.mullvad.net/dns-query".to_string(),
-        "custom" => {
-            let trimmed = custom_url.trim();
-            if trimmed.starts_with("https://") && trimmed.len() > 10 && !trimmed.contains(' ') {
-                trimmed.to_string()
-            } else {
-                "https://cloudflare-dns.com/dns-query".to_string()
-            }
-        }
+        "custom" => sanitize_doh_url(custom_url)
+            .unwrap_or_else(|| "https://cloudflare-dns.com/dns-query".to_string()),
         _ => "https://cloudflare-dns.com/dns-query".to_string(),
     }
 }
@@ -143,8 +174,9 @@ pub fn build_browser_security_args(settings: &BrowserSettings) -> String {
     ];
 
     if !doh_templates.is_empty() && doh_mode != "off" {
-        let safe_tpl = doh_templates.replace('"', "");
-        args.push(format!("--dns-over-https-templates={}", safe_tpl));
+        if let Some(safe_tpl) = sanitize_doh_url(&doh_templates) {
+            args.push(format!("--dns-over-https-templates={}", safe_tpl));
+        }
     }
     if settings.webrtc_ip_protection {
         args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string());
@@ -434,12 +466,19 @@ pub fn build_privacy_shield_script(gpc_enabled: bool, fp_level: &str, seed: u64)
 }
 
 pub fn generate_salt() -> String {
-    let seed = generate_session_seed();
-    let hex = sha256_hex(format!("ferox-salt-{}-{}", seed, std::process::id()).as_bytes());
-    hex.chars().take(16).collect()
+    let mut bytes = [0u8; 16];
+    let _ = getrandom::getrandom(&mut bytes);
+    let mut hex = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{:02x}", b);
+    }
+    hex
 }
 
-pub fn hash_pin(pin: &str, salt: &str) -> String {
+const PIN_PBKDF2_ITERS: u32 = 210_000;
+
+fn hash_pin_v1_legacy(pin: &str, salt: &str) -> String {
     let mut current = format!("{}:{}", salt, pin);
     for _ in 0..10_000 {
         current = sha256_hex(current.as_bytes());
@@ -447,9 +486,24 @@ pub fn hash_pin(pin: &str, salt: &str) -> String {
     format!("v1${}${}", salt, current)
 }
 
+pub fn hash_pin(pin: &str, salt: &str) -> String {
+    let mut dk = [0u8; 32];
+    pbkdf2_hmac::<Sha256>(pin.as_bytes(), salt.as_bytes(), PIN_PBKDF2_ITERS, &mut dk);
+    let mut hex = String::with_capacity(64);
+    for b in dk {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{:02x}", b);
+    }
+    format!("v2${}${}", salt, hex)
+}
+
+pub fn pin_hash_needs_upgrade(stored: &str) -> bool {
+    stored.starts_with("v1$")
+}
+
 pub fn verify_pin(pin: &str, stored: &str) -> bool {
     let mut parts = stored.splitn(3, '$');
-    let Some("v1") = parts.next() else {
+    let Some(version) = parts.next() else {
         return false;
     };
     let Some(salt) = parts.next() else {
@@ -458,7 +512,11 @@ pub fn verify_pin(pin: &str, stored: &str) -> bool {
     let Some(expected_hash) = parts.next() else {
         return false;
     };
-    let candidate = hash_pin(pin, salt);
+    let candidate = match version {
+        "v2" => hash_pin(pin, salt),
+        "v1" => hash_pin_v1_legacy(pin, salt),
+        _ => return false,
+    };
     let cand_bytes = candidate.as_bytes();
     let exp_bytes = stored.as_bytes();
     if expected_hash.is_empty() || cand_bytes.len() != exp_bytes.len() {
@@ -569,7 +627,22 @@ pub fn decrypt_secret_dpapi(encoded: &str) -> Result<String, String> {
     }
 }
 
-pub const PASSWORD_BRIDGE_SCRIPT: &str = include_str!("scripts/password_bridge.js");
+pub const PASSWORD_BRIDGE_SCRIPT_TEMPLATE: &str = include_str!("scripts/password_bridge.js");
+
+pub fn build_password_bridge_script(bridge_token: &str) -> String {
+    PASSWORD_BRIDGE_SCRIPT_TEMPLATE.replace("__FEROX_BRIDGE_TOKEN__", bridge_token)
+}
+
+pub fn generate_bridge_token() -> String {
+    let mut bytes = [0u8; 16];
+    let _ = getrandom::getrandom(&mut bytes);
+    let mut hex = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{:02x}", b);
+    }
+    hex
+}
 
 const VAULT_FORMAT: &str = "ferox-vault-v1";
 const VAULT_PBKDF2_ITERS: u32 = 100_000;
@@ -1009,6 +1082,30 @@ mod tests {
     }
 
     #[test]
+    fn doh_rejects_argument_injection_and_non_https_urls() {
+        assert!(sanitize_doh_url("https://dns.nextdns.io/abc123").is_some());
+        assert!(sanitize_doh_url("https://doh.example.com/dns-query{?dns}").is_some());
+        assert!(sanitize_doh_url("https://dns.nextdns.io/abc --disable-web-security").is_none());
+        assert!(sanitize_doh_url("https://dns.nextdns.io/abc\t--foo").is_none());
+        assert!(sanitize_doh_url("https://dns.nextdns.io/abc\n--bar").is_none());
+        assert!(sanitize_doh_url("https://dns.nextdns.io/abc\"--baz").is_none());
+        assert!(sanitize_doh_url("http://dns.example.com/dns-query").is_none());
+        assert!(sanitize_doh_url("https://evil.com/nextdns").is_some());
+        assert_eq!(
+            resolve_doh_template("nextdns", "https://evil.com/nextdns"),
+            "https://dns.nextdns.io"
+        );
+        assert_eq!(
+            resolve_doh_template("nextdns", "https://dns.nextdns.io/a1b2c3 --disable-gpu"),
+            "https://dns.nextdns.io"
+        );
+        assert_eq!(
+            resolve_doh_template("custom", "https://doh.example.org/dns\t--disable-web-security"),
+            "https://cloudflare-dns.com/dns-query"
+        );
+    }
+
+    #[test]
     fn local_state_preserves_keys_and_writes_doh() {
         let dir = std::env::temp_dir().join(format!("ferox_doh_test_{}", std::process::id()));
         let eb = dir.join("EBWebView");
@@ -1084,10 +1181,22 @@ mod tests {
 
     #[test]
     fn pin_hash_and_verify_work() {
-        let hash = hash_pin("2580", "abcd1234");
+        let salt = generate_salt();
+        assert_eq!(salt.len(), 32);
+        assert_ne!(salt, generate_salt());
+
+        let hash = hash_pin("2580", &salt);
+        assert!(hash.starts_with("v2$"));
+        assert!(!pin_hash_needs_upgrade(&hash));
         assert!(verify_pin("2580", &hash));
         assert!(!verify_pin("9999", &hash));
         assert!(!verify_pin("2580", "invalid"));
+
+        let legacy = hash_pin_v1_legacy("2580", "abcd1234");
+        assert!(legacy.starts_with("v1$"));
+        assert!(pin_hash_needs_upgrade(&legacy));
+        assert!(verify_pin("2580", &legacy));
+        assert!(!verify_pin("9999", &legacy));
     }
 
     #[test]

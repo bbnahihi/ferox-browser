@@ -28,9 +28,9 @@ use crate::ipc::{
     BookmarkItem, BrowserSettings, DownloadItem, ExtensionInfo, OmniboxSuggestion,
     UpdateStatusInfo, WebPanelItem, WorkspaceInfo,
 };
-use crate::security::generate_session_seed;
+use crate::security::{generate_bridge_token, generate_session_seed};
 use crate::storage::{ExtensionMeta, Storage};
-use crate::updater::UpdateReleaseInfo;
+use crate::updater::{UpdateReleaseInfo, VerifiedInstaller};
 use crate::url_cleaner::clean_tracking_url;
 use crate::util::{DEFAULT_WORKSPACE_ID, VIRTUAL_HOST};
 use crate::webview::{
@@ -122,7 +122,7 @@ pub struct BrowserApp {
     pub(super) prewarm_in_flight: bool,
     pub(super) update_status: UpdateStatusInfo,
     pub(super) last_release_info: Option<UpdateReleaseInfo>,
-    pub(super) pending_update_installer: Option<(String, PathBuf)>,
+    pub(super) pending_update_installer: Option<VerifiedInstaller>,
     pub(super) update_check_is_auto: bool,
     pub(super) update_download_is_auto: bool,
     pub(super) update_installer_launched: bool,
@@ -149,10 +149,14 @@ pub struct BrowserApp {
     pub(super) bg_rx: Receiver<BgEvent>,
     pub(super) adblock_rebuild_gen: u64,
     pub(super) security_state: Arc<RwLock<RuntimeSecurityState>>,
+    pub(super) bridge_token: Arc<str>,
     pub(super) gpc_enabled_flag: Arc<AtomicBool>,
     pub(super) privacy_seed: u64,
     pub(super) pin_hash: Option<String>,
     pub(super) pending_password_save: Option<PendingPasswordSave>,
+    pub(super) pending_external_urls: Vec<String>,
+    pub(super) clipboard_clear_secret: Option<(u64, String)>,
+    pub(super) clipboard_clear_seq: u64,
     pub(super) has_sync_passphrase: bool,
     pub(super) is_locked: bool,
     pub(super) esc_intercept_active: Arc<AtomicBool>,
@@ -225,6 +229,7 @@ impl BrowserApp {
         let has_sync_passphrase = storage.get_sync_passphrase_enc().is_some();
         let initial_locked = !is_secondary_window && settings.pin_lock_on_startup && pin_hash.is_some();
         let security_state = Arc::new(RwLock::new(RuntimeSecurityState::from_settings(&settings)));
+        let bridge_token: Arc<str> = Arc::from(generate_bridge_token());
         let gpc_enabled_flag = Arc::new(AtomicBool::new(settings.gpc_enabled));
         let privacy_seed = generate_session_seed();
         let (bg_tx, bg_rx) = tx.background_channel();
@@ -322,10 +327,14 @@ impl BrowserApp {
             bg_rx,
             adblock_rebuild_gen: 0,
             security_state,
+            bridge_token,
             gpc_enabled_flag,
             privacy_seed,
             pin_hash,
             pending_password_save: None,
+            pending_external_urls: Vec::new(),
+            clipboard_clear_secret: None,
+            clipboard_clear_seq: 0,
             has_sync_passphrase,
             is_locked: initial_locked,
             esc_intercept_active: Arc::new(AtomicBool::new(false)),

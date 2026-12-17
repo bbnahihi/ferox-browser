@@ -1,10 +1,11 @@
-pub fn build_reader_mode_script(lang_en: bool) -> String {
+pub fn build_reader_mode_script(lang_en: bool, bridge_token: &str) -> String {
     let prefix = if lang_en {
         "window.__feroxReaderLang='en';"
     } else {
         "window.__feroxReaderLang='vi';"
     };
-    format!("{}{}", prefix, READER_MODE_TOGGLE_SCRIPT)
+    let body = READER_MODE_TOGGLE_SCRIPT.replace("__FEROX_BRIDGE_TOKEN__", bridge_token);
+    format!("{}{}", prefix, body)
 }
 
 const READER_MODE_TOGGLE_SCRIPT: &str = include_str!("scripts/reader_mode.js");

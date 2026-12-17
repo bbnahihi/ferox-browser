@@ -6,6 +6,10 @@
   }
   if (window.__feroxPwBridgeInstalled) return;
   window.__feroxPwBridgeInstalled = true;
+  const FEROX_BRIDGE_TOKEN = '__FEROX_BRIDGE_TOKEN__';
+  const feroxPostMsg = (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
+    ? window.chrome.webview.postMessage.bind(window.chrome.webview)
+    : null;
 
   const STEP_USER_KEY = '__ferox_last_user';
   const STEP_USER_TTL_MS = 300000;
@@ -125,11 +129,14 @@
       lastSentSig = sig;
       lastSentAt = now;
       try { sessionStorage.removeItem(STEP_USER_KEY); } catch (_) {}
-      window.chrome?.webview?.postMessage({
-        __feroxPasswordSave: true,
-        username,
-        password
-      });
+      if (feroxPostMsg) {
+        feroxPostMsg({
+          __feroxPasswordSave: true,
+          ferox_token: FEROX_BRIDGE_TOKEN,
+          username,
+          password
+        });
+      }
     } catch (_) {}
   }
 

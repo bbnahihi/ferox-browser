@@ -1,5 +1,9 @@
 (() => {
     const IS_EN = window.__feroxReaderLang !== 'vi';
+    const FEROX_BRIDGE_TOKEN = '__FEROX_BRIDGE_TOKEN__';
+    const feroxPostMsg = (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
+        ? window.chrome.webview.postMessage.bind(window.chrome.webview)
+        : null;
     const HOST_ID = 'ferox-reader-host';
     const PREFS_KEY = 'ferox_reader_prefs';
     const IGNORE_SELECTOR = 'nav, header, footer, aside, script, style, noscript, iframe, form, [role="navigation"], [role="banner"], [aria-hidden="true"]';
@@ -34,7 +38,7 @@
         }
         window.__feroxReaderMode = { active: false };
         try {
-            window.chrome?.webview?.postMessage({ __feroxReader: true, active: false });
+            if (feroxPostMsg) feroxPostMsg({ __feroxReader: true, ferox_token: FEROX_BRIDGE_TOKEN, active: false });
         } catch (_) {}
         return 'exited';
     }
