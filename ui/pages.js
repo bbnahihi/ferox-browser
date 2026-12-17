@@ -2,7 +2,7 @@ const PAGE = document.body.dataset.page || "newtab";
 const root = document.getElementById("app");
 const ICONS = window.FEROX_ICONS;
 
-let currentLang = "vi";
+let currentLang = "en";
 let historyQuery = "";
 let historyLimit = 60;
 let bmActiveFolder = "__all__";
@@ -70,7 +70,7 @@ window.chrome.webview.addEventListener("message", (ev) => {
   const focusSel = capturePageFocus();
   const data = msg.payload;
   window.__feroxFaviconCache = data.favicon_cache || {};
-  currentLang = data.settings.language || "vi";
+  currentLang = data.settings.language || "en";
   window.FEROX_APPLY_APPEARANCE(data.settings);
   const pageTitleMap = {
     newtab: "pageTitleNewtab",

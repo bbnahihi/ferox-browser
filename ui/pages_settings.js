@@ -379,8 +379,8 @@ function renderSettingsPage(data) {
               <div class="row-item" data-setting-item>
                 <div><label for="sLang" class="row-title">${esc(t("langLabel"))}</label><div class="row-meta">${esc(t("langDesc"))}</div></div>
                 <select id="sLang" class="select-input">
+                  <option value="en" ${s.language !== "vi" ? "selected" : ""}>English</option>
                   <option value="vi" ${s.language === "vi" ? "selected" : ""}>Tiếng Việt</option>
-                  <option value="en" ${s.language === "en" ? "selected" : ""}>English</option>
                 </select>
               </div>
               <div class="row-item" data-setting-item>

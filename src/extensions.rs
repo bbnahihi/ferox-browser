@@ -118,7 +118,7 @@ fn parse_manifest(ext_dir: &Path) -> Result<ParsedManifest, String> {
 
 fn resolve_i18n_message(ext_dir: &Path, key: &str) -> Option<String> {
     let trimmed = key.strip_prefix("__MSG_")?.strip_suffix("__")?;
-    for locale in ["vi", "en", "en_US"] {
+    for locale in ["en", "en_US", "vi"] {
         let p = ext_dir.join("_locales").join(locale).join("messages.json");
         if let Ok(txt) = std::fs::read_to_string(p) {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {

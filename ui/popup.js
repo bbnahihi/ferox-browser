@@ -7,9 +7,9 @@ let lastAdblock = null;
 let currentKind = null;
 let mediaRangeDragging = false;
 
-const t = (key, vars) => window.FEROX_T(lastState?.settings?.language || "vi", key, vars);
+const t = (key, vars) => window.FEROX_T(lastState?.settings?.language || "en", key, vars);
 
-const dlStateLabel = (st) => window.FEROX_DL_LABEL(lastState?.settings?.language || "vi", st);
+const dlStateLabel = (st) => window.FEROX_DL_LABEL(lastState?.settings?.language || "en", st);
 
 const esc = window.FEROX_ESC;
 

@@ -1334,7 +1334,7 @@
 
   window.FEROX_APPLY_APPEARANCE = (settings) => {
     const isLight = settings?.theme === "light";
-    const lang = settings?.language === "en" ? "en" : "vi";
+    const lang = settings?.language === "vi" ? "vi" : "en";
     const accentId = settings?.accent_color || "cobalt";
     const appearanceKey = `${isLight ? "light" : "dark"}|${accentId}|${lang}`;
     if (window.__feroxLastAppearanceKey === appearanceKey) {
@@ -1367,8 +1367,8 @@
   };
 
   window.FEROX_T = (lang, key, vars) => {
-    const table = DICT[lang === "en" ? "en" : "vi"] || DICT.vi;
-    let str = table[key] ?? DICT.vi[key] ?? key;
+    const table = DICT[lang === "vi" ? "vi" : "en"] || DICT.en;
+    let str = table[key] ?? DICT.en[key] ?? key;
     if (vars) {
       for (const [k, v] of Object.entries(vars)) {
         str = str.replaceAll(`{${k}}`, String(v));

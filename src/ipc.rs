@@ -138,7 +138,7 @@ pub struct BrowserSettings {
 impl Default for BrowserSettings {
     fn default() -> Self {
         Self {
-            language: "vi".to_string(),
+            language: "en".to_string(),
             theme: "dark".to_string(),
             accent_color: default_accent_color(),
             search_engine: "google".to_string(),
@@ -836,6 +836,7 @@ mod tests {
         }"#;
         let parsed: BrowserSettings = serde_json::from_str(json_default).unwrap();
         assert_eq!(parsed.accent_color, "cobalt");
+        assert_eq!(BrowserSettings::default().language, "en");
         assert!(!parsed.auto_pip_on_tab_switch);
         assert!(parsed.hover_miniplayer_btn);
         assert!(parsed.miniplayer_pause_on_close);

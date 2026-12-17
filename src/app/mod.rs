@@ -369,7 +369,7 @@ impl BrowserApp {
     }
 
     pub(super) fn is_en(&self) -> bool {
-        self.settings.language == "en"
+        self.settings.language != "vi"
     }
 
     pub(super) fn tr<'a>(&self, vi: &'a str, en: &'a str) -> &'a str {

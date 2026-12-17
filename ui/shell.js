@@ -2,7 +2,7 @@ const send = window.FEROX_SEND;
 const esc = window.FEROX_ESC;
 
 const ICONS = window.FEROX_ICONS;
-const t = (key, vars) => window.FEROX_T(state?.settings?.language || "vi", key, vars);
+const t = (key, vars) => window.FEROX_T(state?.settings?.language || "en", key, vars);
 
 let state = null;
 let omniboxFocused = false;
@@ -238,7 +238,7 @@ function render(s) {
   if (Array.isArray(s.bookmarks)) cachedBookmarks = s.bookmarks;
   if (Array.isArray(s.extensions)) cachedExtensions = s.extensions;
   if (Array.isArray(s.downloads)) cachedDownloads = s.downloads;
-  const lang = s.settings.language === "en" ? "en" : "vi";
+  const lang = s.settings.language === "vi" ? "vi" : "en";
   const langChanged = lang !== lastLang;
 
   window.FEROX_APPLY_APPEARANCE(s.settings);
