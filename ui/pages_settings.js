@@ -403,6 +403,19 @@ function renderSettingsPage(data) {
                   ${kwItems.map((k) => `<div class="kw-chip"><kbd class="kbd-pill">${esc(k.key)}</kbd><span>${esc(k.target)}</span></div>`).join("")}
                 </div>
               </div>
+              <div class="card" data-setting-item style="display:flex;flex-direction:column;gap:10px;margin-top:10px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                  <div>
+                    <div class="row-title" style="display:flex;align-items:center;gap:7px;">${ICONS.starFilled}<span>${esc(t("bmSettingsCardTitle"))}</span></div>
+                    <div class="row-meta">${esc(t("bmSettingsCardSub"))}</div>
+                  </div>
+                  <button id="btnManageBookmarksGeneral" type="button" class="btn btn-primary">${ICONS.star}<span>${esc(t("bmManageFromSettings"))}</span></button>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button id="btnSettingsImportBmHtml" type="button" class="btn-sm">${ICONS.importIcon}<span>${esc(t("importHtml"))}</span></button>
+                  <button id="btnSettingsExportBmHtml" type="button" class="btn-sm">${ICONS.exportIcon}<span>${esc(t("exportHtml"))}</span></button>
+                </div>
+              </div>
               <div class="row-item" data-setting-item style="margin-top:10px;">
                 <div>
                   <div class="row-title">${esc(t("defaultBrowserTitle"))}</div>
@@ -476,7 +489,10 @@ function renderSettingsPage(data) {
               </div>
               <div class="row-item" data-setting-item>
                 <label for="sBmBar" class="row-title">${esc(t("bmBarLabel"))}</label>
-                <span class="switch"><input id="sBmBar" type="checkbox" ${s.show_bookmarks_bar ? "checked" : ""}/><span class="slider"></span></span>
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <button id="btnManageBookmarks" type="button" class="btn-sm">${esc(t("bmManageFromSettings"))}</button>
+                  <span class="switch"><input id="sBmBar" type="checkbox" ${s.show_bookmarks_bar ? "checked" : ""}/><span class="slider"></span></span>
+                </div>
               </div>
               <div class="row-item" data-setting-item>
                 <div><label for="sAutoHideTop" class="row-title">${esc(t("autoHideTopLabel"))}</label><div class="row-meta">${esc(t("autoHideTopDesc"))}</div></div>
@@ -950,6 +966,10 @@ function renderSettingsPage(data) {
   document.getElementById("btnInstallUpdate")?.addEventListener("click", () => send("DownloadAndInstallUpdate"));
   document.getElementById("btnApplyUpdate")?.addEventListener("click", () => send("ApplyPendingUpdate"));
   document.getElementById("btnManagePasswords")?.addEventListener("click", () => send("OpenInternalPage", { page: "passwords" }));
+  document.getElementById("btnManageBookmarks")?.addEventListener("click", () => send("OpenInternalPage", { page: "bookmarks" }));
+  document.getElementById("btnManageBookmarksGeneral")?.addEventListener("click", () => send("OpenInternalPage", { page: "bookmarks" }));
+  document.getElementById("btnSettingsImportBmHtml")?.addEventListener("click", () => send("ImportBookmarksHtml"));
+  document.getElementById("btnSettingsExportBmHtml")?.addEventListener("click", () => send("ExportBookmarksHtml"));
   document.getElementById("btnMigratePasswords")?.addEventListener("click", () => send("ImportPasswordsCsv"));
   document.getElementById("btnPickSyncFolder")?.addEventListener("click", () => send("PickSyncFolder"));
   document.getElementById("btnSaveSyncPass")?.addEventListener("click", () => {
