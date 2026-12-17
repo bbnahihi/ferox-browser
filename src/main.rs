@@ -7,8 +7,10 @@ mod importer;
 mod ipc;
 mod media_bridge;
 mod os_integration;
+mod reader_mode;
 mod storage;
 mod ui_assets;
+mod updater;
 mod url_cleaner;
 mod webview;
 mod window;
@@ -31,19 +33,24 @@ use storage::Storage;
 use webview::create_environment;
 use window::BrowserWindow;
 
-fn resolve_data_dir() -> PathBuf {
-    if let Some(proj) = ProjectDirs::from("app", "Ferox", "FeroxBrowser") {
+fn resolve_data_dir(dev_mode: bool) -> PathBuf {
+    let base = if let Some(proj) = ProjectDirs::from("app", "Ferox", "FeroxBrowser") {
         proj.data_local_dir().to_path_buf()
     } else if let Ok(local) = std::env::var("LOCALAPPDATA") {
         PathBuf::from(local).join("FeroxBrowser")
     } else {
         PathBuf::from(".").join("FeroxData")
+    };
+    if dev_mode {
+        base.join("data-dev")
+    } else {
+        base
     }
 }
 
 fn main() {
-    let startup_urls = os_integration::parse_cli_targets(std::env::args().skip(1));
-    let _instance_guard = match os_integration::acquire_single_instance(&startup_urls) {
+    let cli = os_integration::parse_cli_args(std::env::args().skip(1));
+    let _instance_guard = match os_integration::acquire_single_instance(&cli.urls, cli.dev_mode) {
         os_integration::StartupInstance::Primary(guard) => guard,
         os_integration::StartupInstance::ForwardedToExisting => return,
     };
@@ -56,7 +63,7 @@ fn main() {
         }
     }
 
-    let data_dir = resolve_data_dir();
+    let data_dir = resolve_data_dir(cli.dev_mode);
     let _ = std::fs::create_dir_all(&data_dir);
     let ui_dir = match ui_assets::ensure_ui_dir(&data_dir) {
         Ok(dir) => dir,
@@ -104,7 +111,7 @@ fn main() {
     };
 
     let (tx, rx) = mpsc::channel::<AppEvent>();
-    let window = match BrowserWindow::create(tx.clone()) {
+    let window = match BrowserWindow::create(tx.clone(), cli.dev_mode) {
         Ok(w) => w,
         Err(err) => {
             eprintln!("Không tạo được cửa sổ chính: {:?}", err);
@@ -128,7 +135,7 @@ fn main() {
         storage,
         adblock,
         settings,
-        startup_urls,
+        cli.urls,
         tx,
     ) {
         Ok(a) => a,

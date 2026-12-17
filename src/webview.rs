@@ -33,7 +33,8 @@ use webview2_com::{
     take_pwstr, wait_with_pump, AcceleratorKeyPressedEventHandler,
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, BrowserExtensionEnableCompletedHandler,
     BrowserExtensionRemoveCompletedHandler, BytesReceivedChangedEventHandler,
-    ClearBrowsingDataCompletedHandler, ContainsFullScreenElementChangedEventHandler,
+    CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
@@ -63,6 +64,7 @@ pub fn create_environment(user_data_dir: &Path) -> Result<ICoreWebView2Environme
     let options_impl = CoreWebView2EnvironmentOptions::default();
     unsafe {
         options_impl.set_are_browser_extensions_enabled(true);
+        options_impl.set_enable_tracking_prevention(false);
         options_impl.set_additional_browser_arguments(
             "--disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disable-sync --disable-default-apps --no-pings --disable-features=MediaRouter,OptimizationHints,Translate,PreloadMediaEngagementData,CalculateNativeWinOcclusion --enable-features=BackForwardCache,UseEcoQoSForBackgroundProcess --renderer-process-limit=12".to_string(),
         );
@@ -401,6 +403,9 @@ fn is_browser_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> bool {
         (true, true, false, 0x53) => true,  // Ctrl+Shift+S (Split View)
         (true, false, true, 0x53) => true,  // Ctrl+Alt+S (Toggle sidebar)
         (true, false, true, 0x54) => true,  // Ctrl+Alt+T (Toggle auto-hide top bar)
+        (true, false, true, 0x52) => true,  // Ctrl+Alt+R (Toggle Reader Mode)
+        (true, true, false, 0x58) => true,  // Ctrl+Shift+X (Screenshot)
+        (true, false, true, 0x50) => true,  // Ctrl+Alt+P (Toggle Side Web Panel)
         (true, true, false, 0x4D) => true,  // Ctrl+Shift+M (Media Controls)
         (true, true, false, 0x43) => true,  // Ctrl+Shift+C (Copy Clean URL)
         (false, false, true, 0x50) => true, // Alt+P (Toggle Video Miniplayer)
@@ -717,6 +722,92 @@ pub fn wire_glance_events(
                         from_tab_id: 0,
                     });
                     let _ = PostMessageW(Some(hwnd_main), WM_APP_EVENT, Default::default(), Default::default());
+                }
+            }
+            Ok(())
+        }));
+        let _ = webview.add_NewWindowRequested(&nw_handler, &mut tok);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn wire_side_panel_events(
+    webview: &ICoreWebView2,
+    controller: &ICoreWebView2Controller,
+    env: &ICoreWebView2Environment,
+    adblock: Arc<RwLock<AdblockEngine>>,
+    adblock_enabled_flag: Arc<AtomicBool>,
+    adblock_event_pending: Arc<AtomicBool>,
+    tx: Sender<AppEvent>,
+    hwnd_main: HWND,
+) {
+    attach_accelerator_handler(controller, tx.clone(), hwnd_main);
+    attach_adblock_handlers(
+        0,
+        webview,
+        env,
+        adblock,
+        adblock_enabled_flag,
+        adblock_event_pending,
+        tx.clone(),
+        hwnd_main,
+    );
+
+    unsafe {
+        let mut tok = 0i64;
+        let tx_sc = tx.clone();
+        let sc_handler = SourceChangedEventHandler::create(Box::new(move |sender, _| {
+            if let Some(wv) = sender {
+                let _ = tx_sc.send(AppEvent::SidePanelNavUpdated {
+                    url: get_source_url(&wv),
+                    title: get_title(&wv),
+                });
+                let _ = PostMessageW(
+                    Some(hwnd_main),
+                    WM_APP_EVENT,
+                    Default::default(),
+                    Default::default(),
+                );
+            }
+            Ok(())
+        }));
+        let _ = webview.add_SourceChanged(&sc_handler, &mut tok);
+
+        let tx_tc = tx.clone();
+        let tc_handler = DocumentTitleChangedEventHandler::create(Box::new(move |sender, _| {
+            if let Some(wv) = sender {
+                let _ = tx_tc.send(AppEvent::SidePanelNavUpdated {
+                    url: get_source_url(&wv),
+                    title: get_title(&wv),
+                });
+                let _ = PostMessageW(
+                    Some(hwnd_main),
+                    WM_APP_EVENT,
+                    Default::default(),
+                    Default::default(),
+                );
+            }
+            Ok(())
+        }));
+        let _ = webview.add_DocumentTitleChanged(&tc_handler, &mut tok);
+
+        let tx_nw = tx;
+        let nw_handler = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+            if let Some(a) = args {
+                let mut pw = PWSTR::null();
+                if a.Uri(&mut pw).is_ok() {
+                    let uri = take_pwstr(pw);
+                    let _ = a.SetHandled(true);
+                    let _ = tx_nw.send(AppEvent::OpenUrlInNewTab {
+                        url: uri,
+                        from_tab_id: 0,
+                    });
+                    let _ = PostMessageW(
+                        Some(hwnd_main),
+                        WM_APP_EVENT,
+                        Default::default(),
+                        Default::default(),
+                    );
                 }
             }
             Ok(())
@@ -1543,6 +1634,78 @@ pub fn execute_media_exit_script_and_close(
     }
 }
 
+pub fn capture_screenshot_cdp(
+    webview: &ICoreWebView2,
+    full_page: bool,
+    tx: Sender<AppEvent>,
+    hwnd_main: HWND,
+) {
+    let params = if full_page {
+        r#"{"format":"png","captureBeyondViewport":true}"#
+    } else {
+        r#"{"format":"png"}"#
+    };
+    let method_w = w!("Page.captureScreenshot");
+    let params_w = HSTRING::from(params);
+    let tx_cb = tx.clone();
+    let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, json_str| {
+        let mut b64: Option<String> = None;
+        let mut err_msg: Option<String> = None;
+        if hr.is_ok() {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str.trim()) {
+                if let Some(data) = val.get("data").and_then(|v| v.as_str()) {
+                    b64 = Some(data.to_string());
+                } else {
+                    err_msg = Some("Thiếu dữ liệu ảnh PNG từ CDP".to_string());
+                }
+            } else {
+                err_msg = Some("Không đọc được kết quả JSON chụp màn hình".to_string());
+            }
+        } else {
+            err_msg = Some(format!("CDP captureScreenshot lỗi: {:?}", hr));
+        }
+        let _ = tx_cb.send(AppEvent::ScreenshotCaptured {
+            base64_png: b64,
+            error: err_msg,
+        });
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd_main),
+                WM_APP_EVENT,
+                Default::default(),
+                Default::default(),
+            );
+        }
+        Ok(())
+    }));
+    unsafe {
+        if let Err(err) = webview.CallDevToolsProtocolMethod(
+            method_w,
+            PCWSTR(params_w.as_ptr()),
+            &handler,
+        ) {
+            let _ = tx.send(AppEvent::ScreenshotCaptured {
+                base64_png: None,
+                error: Some(format!("Không gọi được CDP captureScreenshot: {:?}", err)),
+            });
+            let _ = PostMessageW(
+                Some(hwnd_main),
+                WM_APP_EVENT,
+                Default::default(),
+                Default::default(),
+            );
+        }
+    }
+}
+
+pub fn execute_simple_script(webview: &ICoreWebView2, script: &str) {
+    let w = HSTRING::from(script);
+    let handler = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
+    unsafe {
+        let _ = webview.ExecuteScript(PCWSTR(w.as_ptr()), &handler);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_browser_shortcut;
@@ -1552,6 +1715,9 @@ mod tests {
         assert!(is_browser_shortcut(0x4F, true, true, false)); // Ctrl+Shift+O
         assert!(is_browser_shortcut(0x53, true, false, true)); // Ctrl+Alt+S
         assert!(is_browser_shortcut(0x54, true, false, true)); // Ctrl+Alt+T
+        assert!(is_browser_shortcut(0x52, true, false, true)); // Ctrl+Alt+R
+        assert!(is_browser_shortcut(0x58, true, true, false)); // Ctrl+Shift+X
+        assert!(is_browser_shortcut(0x50, true, false, true)); // Ctrl+Alt+P
         assert!(is_browser_shortcut(0x4D, true, true, false)); // Ctrl+Shift+M
         assert!(is_browser_shortcut(0x43, true, true, false)); // Ctrl+Shift+C
         assert!(is_browser_shortcut(0x50, false, false, true)); // Alt+P

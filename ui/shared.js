@@ -47,6 +47,8 @@
     briefcase: svg('<rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/>'),
     code: svg('<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>'),
     book: svg('<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>'),
+    bookOpen: svg('<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>'),
+    panelRight: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/>'),
     sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>'),
     layers: svg('<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>'),
     camera: svg('<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>'),
@@ -365,6 +367,40 @@
       wsIsolatedLabel: "Tách Cookie riêng (Container)",
       wsContainerBadge: "Container",
       glanceTip: "Mẹo: Giữ Alt+Click vào liên kết bất kỳ để xem nhanh (Glance)",
+      readerMode: "Chế độ đọc (Ctrl+Alt+R)",
+      readerModeShort: "Chế độ đọc",
+      cmdReaderMode: "Bật / tắt Chế độ đọc",
+      screenshot: "Chụp màn hình (Ctrl+Shift+X)",
+      screenshotTitle: "Chụp màn hình",
+      captureVisible: "Chụp vùng hiển thị",
+      captureFullPage: "Chụp toàn bộ trang",
+      openScreenshotsFolder: "Mở thư mục ảnh chụp",
+      cmdCaptureVisible: "Chụp màn hình vùng hiển thị",
+      cmdCaptureFullPage: "Chụp màn hình toàn bộ trang",
+      sidePanel: "Bảng web bên phải (Ctrl+Alt+P)",
+      sidePanelShort: "Bảng web bên phải",
+      cmdSidePanel: "Ẩn / hiện Bảng web bên phải",
+      webPanels: "Bảng web nhanh",
+      addCurrentWebPanel: "Ghim trang hiện tại vào bảng bên",
+      removeWebPanel: "Gỡ bảng web",
+      noWebPanels: "Chưa có bảng web nào được ghim.",
+      autoCleanUrlsLabel: "Tự động làm sạch tham số theo dõi trên URL",
+      autoCleanUrlsDesc: "Loại bỏ các tham số theo dõi như utm_*, fbclid, gclid khi điều hướng",
+      updatesTitle: "Cập nhật ứng dụng",
+      updatesSub: "Kiểm tra và cài đặt phiên bản Ferox Browser mới nhất",
+      currentVersion: "Phiên bản hiện tại",
+      latestVersion: "Phiên bản mới nhất",
+      checkUpdates: "Kiểm tra cập nhật",
+      downloadInstallUpdate: "Tải & cài đặt",
+      releaseNotes: "Ghi chú phát hành",
+      updIdle: "Sẵn sàng kiểm tra",
+      updChecking: "Đang kiểm tra cập nhật...",
+      updUpToDate: "Bạn đang dùng phiên bản mới nhất",
+      updAvailable: "Có bản cập nhật mới",
+      updDownloading: "Đang tải bản cập nhật...",
+      updVerifying: "Đang xác minh gói cài đặt...",
+      updReady: "Sẵn sàng cài đặt",
+      updError: "Không thể kiểm tra cập nhật",
     },
     en: {
       newTab: "New Tab",
@@ -660,6 +696,40 @@
       wsIsolatedLabel: "Isolated Cookie Container",
       wsContainerBadge: "Container",
       glanceTip: "Tip: Hold Alt+Click any link for Glance quick preview",
+      readerMode: "Reader Mode (Ctrl+Alt+R)",
+      readerModeShort: "Reader Mode",
+      cmdReaderMode: "Toggle Reader Mode",
+      screenshot: "Screenshot (Ctrl+Shift+X)",
+      screenshotTitle: "Screenshot",
+      captureVisible: "Capture Visible Viewport",
+      captureFullPage: "Capture Full Page",
+      openScreenshotsFolder: "Open Screenshots Folder",
+      cmdCaptureVisible: "Capture Viewport Screenshot",
+      cmdCaptureFullPage: "Capture Full-Page Screenshot",
+      sidePanel: "Side Web Panel (Ctrl+Alt+P)",
+      sidePanelShort: "Side Web Panel",
+      cmdSidePanel: "Toggle Side Web Panel",
+      webPanels: "Web Panels",
+      addCurrentWebPanel: "Add current page to Web Panels",
+      removeWebPanel: "Remove web panel",
+      noWebPanels: "No web panels pinned yet.",
+      autoCleanUrlsLabel: "Auto-clean tracking URL parameters",
+      autoCleanUrlsDesc: "Strip tracking parameters such as utm_*, fbclid, gclid during navigation",
+      updatesTitle: "App Updates",
+      updatesSub: "Check for and install the latest Ferox Browser release",
+      currentVersion: "Current version",
+      latestVersion: "Latest version",
+      checkUpdates: "Check for Updates",
+      downloadInstallUpdate: "Download & Install",
+      releaseNotes: "Release notes",
+      updIdle: "Ready to check",
+      updChecking: "Checking for updates...",
+      updUpToDate: "You are up to date",
+      updAvailable: "Update available",
+      updDownloading: "Downloading update...",
+      updVerifying: "Verifying update package...",
+      updReady: "Ready to install",
+      updError: "Update check failed",
     },
   };
 
@@ -674,13 +744,19 @@
     return str;
   };
 
-  window.FEROX_FAVICON = (rawUrl, size = 64) => {
+  window.FEROX_FAVICON = (rawUrl) => {
     try {
       const u = new URL(rawUrl);
       if (u.protocol !== "http:" && u.protocol !== "https:") return null;
-      return `https://www.google.com/s2/favicons?sz=${size}&domain=${encodeURIComponent(u.hostname)}`;
+      const host = (u.hostname || "").toLowerCase();
+      const cache = window.__feroxFaviconCache;
+      if (cache && typeof cache === "object" && host && cache[host]) {
+        return cache[host];
+      }
+      return `${u.origin}/favicon.ico`;
     } catch {
       return null;
     }
   };
+  window.feroxFaviconUrl = window.FEROX_FAVICON;
 })();

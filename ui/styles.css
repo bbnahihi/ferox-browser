@@ -427,6 +427,7 @@ body.theme-light .tab:hover {
 @media (max-width: 540px) {
   #btnPinTopBar,
   #btnForward,
+  #btnScreenshot,
   #btnExtensionsDrawer,
   .nav-sep,
   #shieldCount {
@@ -440,6 +441,10 @@ body.theme-light .tab:hover {
 .icon-btn.pressed {
   background: var(--bg-surface);
   color: var(--text-primary);
+}
+.icon-btn.active {
+  background: var(--accent-soft);
+  color: var(--border-focus);
 }
 
 /* Left Vertical Sidebar (Zen-style) */
@@ -1030,6 +1035,10 @@ body.sidebar-body.floating {
 }
 .star-btn:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
 .star-btn:active { transform: scale(0.9); }
+.star-btn.active {
+  background: var(--accent-soft);
+  color: var(--border-focus);
+}
 .star-btn.bookmarked { color: #eab308; }
 .star-btn.just-bookmarked svg {
   animation: star-pop 240ms var(--ease-spring);
@@ -2047,6 +2056,51 @@ body.theme-light .switch input:checked + .slider { background: var(--accent-fill
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
+}
+
+.webpanel-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.webpanel-row .menu-item {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+}
+.webpanel-remove {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0;
+  flex-shrink: 0;
+}
+.badge-ok {
+  color: var(--shield);
+  border-color: rgba(34, 197, 94, 0.35);
+  background: var(--shield-soft);
+}
+.badge-info {
+  color: var(--border-focus);
+  border-color: var(--border-focus);
+  background: var(--accent-soft);
+}
+.badge-err {
+  color: var(--danger);
+  border-color: rgba(248, 113, 113, 0.35);
+  background: var(--danger-soft);
+}
+.update-notes-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+}
+.update-notes-text {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  line-height: 1.5;
 }
 
 @media (prefers-reduced-motion: reduce) {

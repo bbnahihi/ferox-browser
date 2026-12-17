@@ -38,8 +38,11 @@ const dom = {
   omniboxLock: el("omniboxLock"),
   omniboxInput: el("omniboxInput"),
   zoomPill: el("zoomPill"),
+  btnReader: el("btnReader"),
   btnBookmark: el("btnBookmark"),
   btnSplitView: el("btnSplitView"),
+  btnScreenshot: el("btnScreenshot"),
+  btnSidePanel: el("btnSidePanel"),
   btnShield: el("btnShield"),
   shieldIcon: el("shieldIcon"),
   shieldCount: el("shieldCount"),
@@ -83,7 +86,10 @@ function initStaticIcons() {
   dom.btnHome.innerHTML = ICONS.home;
   dom.btnExtensionsDrawer.innerHTML = ICONS.puzzle;
   dom.mediaIcon.innerHTML = ICONS.media;
+  dom.btnReader.innerHTML = ICONS.bookOpen;
   dom.btnSplitView.innerHTML = ICONS.split;
+  dom.btnScreenshot.innerHTML = ICONS.camera;
+  dom.btnSidePanel.innerHTML = ICONS.panelRight;
   dom.downloadsIcon.innerHTML = ICONS.download;
   dom.btnMenu.innerHTML = ICONS.menu;
   dom.btnFindPrev.innerHTML = ICONS.up;
@@ -117,6 +123,12 @@ function applyLocalizedLabels(lang) {
   dom.btnMedia.setAttribute("aria-label", t("mediaBtn"));
   dom.btnSplitView.title = t("splitView");
   dom.btnSplitView.setAttribute("aria-label", t("splitView"));
+  dom.btnReader.title = t("readerMode");
+  dom.btnReader.setAttribute("aria-label", t("readerMode"));
+  dom.btnScreenshot.title = t("screenshot");
+  dom.btnScreenshot.setAttribute("aria-label", t("screenshot"));
+  dom.btnSidePanel.title = t("sidePanel");
+  dom.btnSidePanel.setAttribute("aria-label", t("sidePanel"));
   dom.omniboxLock.title = t("siteInfo");
   dom.omniboxLock.setAttribute("aria-label", t("siteInfo"));
   dom.btnMenu.title = t("menuBtn");
@@ -139,6 +151,7 @@ function applyLocalizedLabels(lang) {
 
 function render(s) {
   state = s;
+  window.__feroxFaviconCache = s.faviconCache || s.favicon_cache || {};
   const lang = s.settings.language === "en" ? "en" : "vi";
   const langChanged = lang !== lastLang;
   document.body.classList.toggle("theme-light", s.settings.theme === "light");
@@ -165,6 +178,14 @@ function renderToolbar(s, langChanged) {
   const splitActive = Boolean(s.is_split_active);
   dom.btnSplitView.classList.toggle("pressed", splitActive);
   dom.btnSplitView.setAttribute("aria-pressed", splitActive ? "true" : "false");
+
+  const sidePanelOpen = Boolean(s.sidePanelOpen ?? s.side_panel_open);
+  dom.btnSidePanel.classList.toggle("active", sidePanelOpen);
+  dom.btnSidePanel.setAttribute("aria-pressed", sidePanelOpen ? "true" : "false");
+
+  const readerActive = Boolean(s.readerModeActive ?? s.reader_mode_active);
+  dom.btnReader.classList.toggle("active", readerActive);
+  dom.btnReader.setAttribute("aria-pressed", readerActive ? "true" : "false");
 
   const isMax = Boolean(s.is_maximized);
   if (prevMaximized !== isMax || langChanged) {
@@ -422,6 +443,7 @@ dom.btnReload.addEventListener("click", () => {
 });
 dom.btnHome.addEventListener("click", () => send("Home"));
 dom.zoomPill.addEventListener("click", () => send("ZoomReset"));
+dom.btnReader.addEventListener("click", () => send("ToggleReaderMode"));
 dom.btnBookmark.addEventListener("click", () => send("ToggleBookmark"));
 dom.omniboxLock.addEventListener("click", (e) => {
   const r = e.currentTarget.getBoundingClientRect();
@@ -434,12 +456,14 @@ dom.btnSplitView.addEventListener("click", (e) => {
     send("ToggleSplitView");
   }
 });
+dom.btnScreenshot.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "screenshot", 256, 156));
+dom.btnSidePanel.addEventListener("click", () => send("ToggleSidePanel"));
 
 dom.btnShield.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "adblock", 350, 410));
 dom.btnExtensionsDrawer.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "extensions", 350, 390));
 dom.btnMedia.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "media", 380, 320));
 dom.btnDownloads.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "downloads", 360, 380));
-dom.btnMenu.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "menu", 290, 575));
+dom.btnMenu.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "menu", 295, 620));
 dom.btnWinMin.addEventListener("click", () => send("WindowMinimize"));
 dom.btnWinMax.addEventListener("click", () => send("WindowToggleMaximize"));
 dom.btnWinClose.addEventListener("click", () => send("WindowClose"));

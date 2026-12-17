@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 fn default_workspace_id() -> String {
@@ -58,6 +60,8 @@ pub struct BrowserSettings {
     pub auto_pip: bool,
     #[serde(default = "default_true")]
     pub block_cookie_banners: bool,
+    #[serde(default = "default_true", alias = "autoCleanUrls")]
+    pub auto_clean_urls: bool,
     #[serde(default = "default_workspace_id")]
     pub active_workspace_id: String,
     pub tab_sleep_minutes: u32,    // 0 = disabled, otherwise minutes before idle tab sleeps
@@ -80,6 +84,7 @@ impl Default for BrowserSettings {
             auto_hide_top_bar: true,
             auto_pip: true,
             block_cookie_banners: true,
+            auto_clean_urls: true,
             active_workspace_id: default_workspace_id(),
             tab_sleep_minutes: 15,
             adblock_enabled: true,
@@ -233,6 +238,37 @@ pub struct OmniboxSuggestion {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebPanelItem {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateStatusInfo {
+    pub state: String, // "idle" | "checking" | "up_to_date" | "available" | "downloading" | "verifying" | "ready" | "error"
+    pub latest_version: Option<String>,
+    pub release_notes: Option<String>,
+    pub download_url: Option<String>,
+    pub message: String,
+    pub update_available: bool,
+}
+
+impl Default for UpdateStatusInfo {
+    fn default() -> Self {
+        Self {
+            state: "idle".to_string(),
+            latest_version: None,
+            release_notes: None,
+            download_url: None,
+            message: String::new(),
+            update_available: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserStateSnapshot {
     pub tabs: Vec<TabSummary>,
     pub active_tab_id: u64,
@@ -256,6 +292,10 @@ pub struct BrowserStateSnapshot {
     pub active_site_permissions: Vec<SitePermissionItem>,
     pub media_sessions: Vec<MediaSessionInfo>,
     pub miniplayer_tab_id: Option<u64>,
+    pub side_panel_open: bool,
+    pub side_panel_url: String,
+    pub web_panels: Vec<WebPanelItem>,
+    pub favicon_cache: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -433,6 +473,33 @@ pub enum UiCommand {
         #[serde(default)]
         tab_id: Option<u64>,
     },
+
+    ToggleReaderMode,
+    CaptureScreenshot {
+        #[serde(default, alias = "fullPage")]
+        full_page: bool,
+    },
+    OpenScreenshotsFolder,
+
+    ToggleSidePanel,
+    OpenSidePanelUrl {
+        url: String,
+        #[serde(default)]
+        title: Option<String>,
+    },
+    AddWebPanel {
+        title: String,
+        url: String,
+    },
+    RemoveWebPanel {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        url: Option<String>,
+    },
+
+    CheckForUpdates,
+    DownloadAndInstallUpdate,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -463,6 +530,9 @@ pub enum HostEvent {
         downloads: Option<Vec<DownloadItem>>,
         is_default_browser_registered: Option<bool>,
         detected_browsers: Option<Vec<DetectedBrowserInfo>>,
+        app_version: String,
+        update_status: Option<UpdateStatusInfo>,
+        favicon_cache: Option<HashMap<String, String>>,
     },
     FocusOmnibox,
     OpenFindBar,
