@@ -1,0 +1,45 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check JS scripts & UI bundles
+        shell: pwsh
+        run: |
+          $jsFiles = @("src/scripts/media_bridge.js") + (Get-ChildItem ui/*.js | ForEach-Object { $_.FullName })
+          foreach ($f in $jsFiles) {
+            node --check $f
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          node -e "const fs=require('fs'),vm=require('vm'); for(const [n,f] of [['shell',['ui/shared.js','ui/shell.js','ui/shell_sidebar.js']],['popup',['ui/shared.js','ui/popup_panels.js','ui/popup.js']],['pages',['ui/shared.js','ui/pages.js','ui/pages_passwords.js','ui/pages_settings.js']]]){ new vm.Script(f.map(p=>fs.readFileSync(p,'utf8')).join('\n;\n'),{filename:n}); }"
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test
+
+      - name: Build release binary (path-remapped)
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=/u --remap-path-prefix=$env:GITHUB_WORKSPACE=/src"
+          cargo build --release

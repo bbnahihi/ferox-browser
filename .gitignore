@@ -5,6 +5,11 @@
 *.db
 *.db-wal
 *.db-shm
+*.feroxpass
+*.feroxsync
+*.csv
+.env
+.env.*
 .vscode/
 .idea/
 Thumbs.db

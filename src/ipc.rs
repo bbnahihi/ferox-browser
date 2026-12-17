@@ -131,6 +131,8 @@ pub struct BrowserSettings {
     pub auto_pip_on_tab_switch: bool,
     #[serde(default = "default_true")]
     pub hover_miniplayer_btn: bool,
+    #[serde(default = "default_true")]
+    pub miniplayer_pause_on_close: bool,
 }
 
 impl Default for BrowserSettings {
@@ -174,6 +176,7 @@ impl Default for BrowserSettings {
             last_sync_at: 0,
             auto_pip_on_tab_switch: false,
             hover_miniplayer_btn: true,
+            miniplayer_pause_on_close: true,
         }
     }
 }
@@ -816,6 +819,7 @@ mod tests {
         assert_eq!(parsed.accent_color, "cobalt");
         assert!(!parsed.auto_pip_on_tab_switch);
         assert!(parsed.hover_miniplayer_btn);
+        assert!(parsed.miniplayer_pause_on_close);
 
         let json_alias = r#"{
             "language":"en",

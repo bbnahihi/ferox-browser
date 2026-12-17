@@ -1166,11 +1166,11 @@ mod tests {
     #[test]
     fn universal_password_parser_handles_zen_bitwarden_and_semicolon() {
         let zen_csv = "url,username,password,httpRealm,formActionOrigin,guid,timeCreated,timeLastUsed,timePasswordChanged\n\
-            https://accounts.google.com,nam@example.com,zenPass!1,,,{111},1700000000000,1700000100000,1700000200000\n";
+            https://accounts.google.com,alice@example.com,zenPass!1,,,{111},1700000000000,1700000100000,1700000200000\n";
         let zen = parse_passwords_universal(zen_csv);
         assert_eq!(zen.len(), 1);
         assert_eq!(zen[0].origin, "https://accounts.google.com");
-        assert_eq!(zen[0].username, "nam@example.com");
+        assert_eq!(zen[0].username, "alice@example.com");
         assert_eq!(zen[0].password, "zenPass!1");
         assert_eq!(zen[0].updated_at, 1_700_000_200);
 

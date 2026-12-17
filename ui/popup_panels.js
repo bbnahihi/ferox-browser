@@ -520,7 +520,8 @@ function renderMediaPopup(state) {
                 <button type="button" class="media-play-btn" data-act="toggle_play" data-tid="${m.tab_id}" title="${esc(m.is_playing ? t("mediaPausedBadge") : t("mediaPlayingBadge"))}" aria-label="${esc(m.is_playing ? t("mediaPausedBadge") : t("mediaPlayingBadge"))}">${m.is_playing ? ICONS.pause : ICONS.play}</button>
                 <button type="button" class="btn-sm" data-act="seek_rel" data-val="10" data-tid="${m.tab_id}" title="${esc(t("mediaFwd10"))}" aria-label="${esc(t("mediaFwd10"))}">${ICONS.forward10}</button>
                 <button type="button" class="btn-sm" data-act="next" data-tid="${m.tab_id}" title="${esc(t("mediaNext"))}" aria-label="${esc(t("mediaNext"))}">${ICONS.skipForward}</button>
-                <button type="button" class="btn-sm ${m.in_miniplayer ? "active" : ""}" data-mp-toggle="${m.tab_id}" style="margin-left:auto;display:inline-flex;align-items:center;gap:4px;" title="${esc(m.in_miniplayer ? t("mediaReturnTab") : t("mediaOpenMiniplayer"))}" aria-label="${esc(m.in_miniplayer ? t("mediaReturnTab") : t("mediaOpenMiniplayer"))}">${ICONS.pip}<span>${esc(m.in_miniplayer ? t("mediaReturnTab") : "Miniplayer")}</span></button>
+                ${m.in_miniplayer ? `<button type="button" class="btn-sm" data-mp-hide="${m.tab_id}" style="margin-left:auto;display:inline-flex;align-items:center;gap:4px;" title="${esc(t("mediaHideKeepPlaying"))}" aria-label="${esc(t("mediaHideKeepPlaying"))}">${ICONS.down}</button>` : ""}
+                <button type="button" class="btn-sm ${m.in_miniplayer ? "active" : ""}" data-mp-toggle="${m.tab_id}" style="${m.in_miniplayer ? "" : "margin-left:auto;"}display:inline-flex;align-items:center;gap:4px;" title="${esc(m.in_miniplayer ? t("mediaReturnTab") : t("mediaOpenMiniplayer"))}" aria-label="${esc(m.in_miniplayer ? t("mediaReturnTab") : t("mediaOpenMiniplayer"))}">${ICONS.pip}<span>${esc(m.in_miniplayer ? t("mediaReturnTab") : "Miniplayer")}</span></button>
               </div>
 
               <div class="media-util-row">
@@ -551,6 +552,11 @@ function renderMediaPopup(state) {
         action: btn.dataset.act,
         value: Number(btn.dataset.val || 0),
       });
+    });
+  });
+  root.querySelectorAll("[data-mp-hide]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      send("CloseMiniplayer", { pause: false, focus_tab: false });
     });
   });
   root.querySelectorAll("[data-mp-toggle]").forEach((btn) => {

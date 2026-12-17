@@ -343,7 +343,9 @@ impl BrowserApp {
             }
             AppEvent::MiniplayerCommand(act) => match act {
                 MiniplayerAction::ReturnToTab => self.exit_miniplayer(false, true),
-                MiniplayerAction::Close => self.exit_miniplayer(true, false),
+                MiniplayerAction::Close => {
+                    self.exit_miniplayer(self.settings.miniplayer_pause_on_close, false);
+                }
             },
             AppEvent::MiniplayerBridge { tab_id, nonce, act } => {
                 self.on_miniplayer_bridge(tab_id, nonce, &act);
@@ -1149,7 +1151,8 @@ impl BrowserApp {
                 self.update_layout();
             }
             "return" => self.exit_miniplayer(false, true),
-            "close" => self.exit_miniplayer(true, false),
+            "hide" => self.exit_miniplayer(false, false),
+            "close" => self.exit_miniplayer(self.settings.miniplayer_pause_on_close, false),
             _ => {}
         }
     }

@@ -103,6 +103,13 @@
     ], { stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' });
   }
 
+  function svgHideIcon(doc) {
+    return createSvg(doc, 14, 14, [
+      ['line', { x1: 5, y1: 17, x2: 19, y2: 17 }],
+      ['polyline', { points: '7 9 12 14 17 9' }]
+    ], { stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' });
+  }
+
   function svgBack10Icon(doc) {
     return createSvg(doc, 16, 16, [
       ['path', { d: 'M3 12a9 9 0 1 0 3-6.7L3 8' }],
@@ -392,6 +399,9 @@
       mpAdoptWatchdog = null;
     }
 
+    const resumeEl = mpVideoEl;
+    const shouldKeepPlaying = Boolean(resumeEl && !resumeEl.paused && !resumeEl.ended);
+
     if (mpMode === 'adopt' && mpVideoEl && mpAdoptMeta) {
       const wasPlaying = !mpVideoEl.paused && !mpVideoEl.ended;
       try {
@@ -438,6 +448,15 @@
       }
     } catch(_) {}
     mpWin = null;
+
+    if (shouldKeepPlaying && resumeEl && resumeEl.isConnected) {
+      setTimeout(() => {
+        if (!mpNonce && resumeEl.isConnected && resumeEl.paused && !resumeEl.ended) {
+          const p = resumeEl.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+      }, 70);
+    }
 
     const oldPh = document.getElementById('ferox-page-mp-placeholder');
     if (oldPh) oldPh.remove();
@@ -699,6 +718,7 @@
 
     const L = mpLangEn ? {
       pin: 'Pin Always on Top',
+      hide: 'Hide Miniplayer (keep playing)',
       ret: 'Return to tab',
       close: 'Close Miniplayer',
       play: 'Play / Pause',
@@ -712,6 +732,7 @@
       live: 'LIVE'
     } : {
       pin: 'Ghim luôn nổi trên cùng',
+      hide: 'Ẩn Miniplayer (vẫn phát nền)',
       ret: 'Đưa về tab',
       close: 'Đóng Miniplayer',
       play: 'Phát / Tạm dừng',
@@ -740,9 +761,11 @@
     const topBtns = tDoc.createElement('div');
     topBtns.className = 'fmp-top-btns';
     const pinBtn = makeButton(tDoc, 'fmp-pin', 'fmp-icon-btn', L.pin, svgPinIcon(tDoc));
+    const hideBtn = makeButton(tDoc, 'fmp-hide', 'fmp-icon-btn', L.hide, svgHideIcon(tDoc));
     const retBtn = makeButton(tDoc, 'fmp-ret', 'fmp-icon-btn', L.ret, svgReturnIcon(tDoc));
     const closeBtn = makeButton(tDoc, 'fmp-close', 'fmp-icon-btn fmp-close', L.close, svgCloseIcon(tDoc));
     topBtns.appendChild(pinBtn);
+    topBtns.appendChild(hideBtn);
     topBtns.appendChild(retBtn);
     topBtns.appendChild(closeBtn);
     topEl.appendChild(titleEl);
@@ -984,6 +1007,7 @@
     });
 
     pinBtn.addEventListener('click', (e) => { e.stopPropagation(); postMp('toggle_pin'); showHud(); });
+    hideBtn.addEventListener('click', (e) => { e.stopPropagation(); postMp('hide'); });
     retBtn.addEventListener('click', (e) => { e.stopPropagation(); postMp('return'); });
     closeBtn.addEventListener('click', (e) => { e.stopPropagation(); postMp('close'); });
     b10Btn.addEventListener('click', (e) => { e.stopPropagation(); runAction('seek_rel', -10); showHud(); });

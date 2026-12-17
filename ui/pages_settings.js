@@ -502,6 +502,10 @@ function renderSettingsPage(data) {
                 <div><label for="sHoverPip" class="row-title">${esc(t("hoverPipLabel"))}</label><div class="row-meta">${esc(t("hoverPipDesc"))}</div></div>
                 <span class="switch"><input id="sHoverPip" type="checkbox" ${s.hover_miniplayer_btn !== false ? "checked" : ""}/><span class="slider"></span></span>
               </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sMpPauseClose" class="row-title">${esc(t("mpPauseOnCloseLabel"))}</label><div class="row-meta">${esc(t("mpPauseOnCloseDesc"))}</div></div>
+                <span class="switch"><input id="sMpPauseClose" type="checkbox" ${s.miniplayer_pause_on_close !== false ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
             </section>
 
             <!-- 4. AdBlock & Security -->
@@ -1035,6 +1039,7 @@ function renderSettingsPage(data) {
     auto_hide_top_bar: document.getElementById("sAutoHideTop").checked,
     auto_pip_on_tab_switch: document.getElementById("sAutoPip").checked,
     hover_miniplayer_btn: document.getElementById("sHoverPip").checked,
+    miniplayer_pause_on_close: document.getElementById("sMpPauseClose").checked,
     adblock_enabled: document.getElementById("sAb").checked,
     cosmetic_filtering: document.getElementById("sCosmetic").checked,
     block_cookie_banners: document.getElementById("sCookieBanner").checked,
