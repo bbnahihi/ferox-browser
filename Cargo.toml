@@ -39,6 +39,10 @@ base64 = "0.22"
 ureq = "2"
 chrono = { version = "0.4", features = ["clock"] }
 directories = "5"
+aes-gcm = "0.10"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+sha2 = "0.10"
+getrandom = "0.2"
 
 [profile.release]
 opt-level = 3

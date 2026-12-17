@@ -2,6 +2,7 @@
 pub enum BrowserShortcut {
     LockBrowser,
     NewTab,
+    NewWindow,
     CloseTab,
     ReopenClosedTab,
     NewPrivateTab,
@@ -42,6 +43,7 @@ pub fn match_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Bro
     match (ctrl, shift, alt, vk) {
         (true, true, false, 0x4C) => Some(BrowserShortcut::LockBrowser),
         (true, false, false, 0x54) => Some(BrowserShortcut::NewTab),
+        (true, false, false, 0x4E) => Some(BrowserShortcut::NewWindow),
         (true, false, false, 0x57) => Some(BrowserShortcut::CloseTab),
         (true, true, false, 0x54) => Some(BrowserShortcut::ReopenClosedTab),
         (true, true, false, 0x4E) => Some(BrowserShortcut::NewPrivateTab),

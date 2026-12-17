@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::Deserialize;
@@ -8,6 +9,7 @@ use zip::ZipArchive;
 
 use crate::ipc::ExtensionInfo;
 use crate::storage::ExtensionMeta;
+use crate::util::USER_AGENT_BROWSER;
 
 const MAX_EXTENSION_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_EXTENSION_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
@@ -333,6 +335,77 @@ fn sanitize_slug(s: &str) -> String {
         .collect()
 }
 
+fn is_valid_chrome_ext_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'a'..=b'p'))
+}
+
+pub fn parse_chrome_webstore_id(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if is_valid_chrome_ext_id(&lower) {
+        return Some(lower);
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host != "chromewebstore.google.com" && host != "chrome.google.com" {
+        return None;
+    }
+    if let Some(segs) = parsed.path_segments() {
+        for seg in segs {
+            let cand = seg.to_ascii_lowercase();
+            if is_valid_chrome_ext_id(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+pub fn download_and_unpack_webstore_crx(ext_id: &str, extensions_root: &Path) -> Result<PathBuf, String> {
+    if !is_valid_chrome_ext_id(ext_id) {
+        return Err("ID extension Chrome Web Store không hợp lệ".into());
+    }
+    let url = format!(
+        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=134.0.0.0&acceptformat=crx2,crx3&x=id%3D{}%26uc",
+        ext_id
+    );
+    let resp = ureq::get(&url)
+        .set("User-Agent", USER_AGENT_BROWSER)
+        .timeout(Duration::from_secs(30))
+        .call()
+        .map_err(|e| format!("Không tải được extension từ Chrome Web Store: {}", e))?;
+
+    if resp.status() < 200 || resp.status() >= 300 {
+        return Err(format!("Chrome Web Store trả về HTTP {}", resp.status()));
+    }
+
+    let mut bytes = Vec::new();
+    resp.into_reader()
+        .take(MAX_EXTENSION_PACKAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Lỗi đọc dữ liệu CRX: {}", e))?;
+    if bytes.len() as u64 > MAX_EXTENSION_PACKAGE_BYTES {
+        return Err("Gói extension từ Web Store vượt quá giới hạn 64 MB".into());
+    }
+    if bytes.is_empty() {
+        return Err("Chrome Web Store trả về gói rỗng (có thể extension này không hỗ trợ tải CRX trực tiếp)".into());
+    }
+
+    let tmp_dir = extensions_root.join(".tmp_crx");
+    std::fs::create_dir_all(&tmp_dir)
+        .map_err(|e| format!("Không tạo được thư mục tạm: {}", e))?;
+    let crx_path = tmp_dir.join(format!("{}_{}.crx", ext_id, chrono::Utc::now().timestamp_millis()));
+    std::fs::write(&crx_path, &bytes)
+        .map_err(|e| format!("Không lưu được file CRX tạm: {}", e))?;
+
+    let unpacked = unpack_extension_package(&crx_path, extensions_root);
+    let _ = std::fs::remove_file(&crx_path);
+    unpacked
+}
+
 pub fn build_extension_info(
     id: String,
     wv_name: String,
@@ -473,5 +546,27 @@ mod tests {
         assert!(load_icon_data_url(&ext_dir, "ok.png").is_some());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_parse_chrome_webstore_id() {
+        let valid_id = "eimadpbcbfnmbkopoojfekhnkhdbieeh";
+        assert_eq!(parse_chrome_webstore_id(valid_id).as_deref(), Some(valid_id));
+        assert_eq!(
+            parse_chrome_webstore_id(
+                "https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh?hl=en"
+            )
+            .as_deref(),
+            Some(valid_id)
+        );
+        assert_eq!(
+            parse_chrome_webstore_id(
+                "https://chrome.google.com/webstore/detail/ublock/eimadpbcbfnmbkopoojfekhnkhdbieeh/"
+            )
+            .as_deref(),
+            Some(valid_id)
+        );
+        assert!(parse_chrome_webstore_id("https://example.com/eimadpbcbfnmbkopoojfekhnkhdbieeh").is_none());
+        assert!(parse_chrome_webstore_id("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz").is_none());
     }
 }

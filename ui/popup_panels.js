@@ -28,6 +28,7 @@ function renderCommandPalette(state) {
   });
 
   const actions = [
+    { act: "new_window", title: t("cmdNewWindow"), shortcut: "Ctrl+N", icon: ICONS.plus },
     { act: "split_toggle", title: t("cmdToggleSplit"), shortcut: "Ctrl+Shift+S", icon: ICONS.split },
     ...(state.is_split_active ? [{ act: "split_swap", title: t("cmdSwapSplit"), shortcut: "", icon: ICONS.swap }] : []),
     { act: "new_workspace", title: t("cmdNewWorkspace"), shortcut: "", icon: ICONS.layers },
@@ -54,6 +55,7 @@ function renderCommandPalette(state) {
     { act: "open_extensions", title: t("cmdExtensions"), shortcut: "", icon: ICONS.puzzle },
     { act: "open_adblock", title: t("cmdAdblock"), shortcut: "", icon: ICONS.shield },
     { act: "open_settings", title: t("cmdSettings"), shortcut: "", icon: ICONS.settings },
+    { act: "sync_now", title: t("cmdSyncNow"), shortcut: "", icon: ICONS.reload, run: () => send("SyncNow") },
     { act: "devtools", title: t("cmdDevtools"), shortcut: "F12", icon: ICONS.terminal },
     { act: "fullscreen", title: t("cmdFullscreen"), shortcut: "F11", icon: ICONS.fullscreen },
   ];

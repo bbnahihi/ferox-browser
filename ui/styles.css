@@ -2454,6 +2454,125 @@ body.theme-light .switch input:checked + .slider { background: var(--accent-grad
   font-weight: 600;
 }
 
+.webstore-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  margin-right: 4px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.webstore-pill[hidden] {
+  display: none;
+}
+.webstore-pill:hover {
+  background: var(--accent-fill);
+  color: #fff;
+}
+.webstore-pill svg {
+  width: 12px;
+  height: 12px;
+}
+
+.vtab-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px 0;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+}
+.vtab-group-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 7px;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+}
+.vtab-group-header:hover {
+  background: var(--bg-surface-hover);
+}
+.vtab-group-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.vtab-group-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vtab-group-count {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  color: var(--text-muted);
+}
+.vtab-group-chevron {
+  display: inline-flex;
+  color: var(--text-muted);
+  transition: transform var(--dur-micro) var(--ease-fast);
+}
+.vtab-group.collapsed .vtab-group-chevron {
+  transform: rotate(-90deg);
+}
+.vtab-group.collapsed .vtab-group-body {
+  display: none;
+}
+.vtab-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tab-folder-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+}
+.tab-folder-colors {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tab-folder-color-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+.tab-folder-color-dot.active {
+  border-color: var(--text-primary);
+  transform: scale(1.1);
+}
+.pw-action-bar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation: none;

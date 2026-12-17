@@ -24,8 +24,42 @@ function renderPasswordsPage(data) {
           <h1 class="page-title">${ICONS.key}<span>${esc(t("pwTitle"))}</span></h1>
           <div class="page-subtitle">${esc(t("pwSub"))}</div>
         </div>
-        <button id="btnAddPwOpen" type="button" class="btn btn-primary">${ICONS.plus}<span>${esc(t("pwAddBtn"))}</span></button>
+        <div class="pw-action-bar">
+          <button id="btnAddPwOpen" type="button" class="btn btn-primary">${ICONS.plus}<span>${esc(t("pwAddBtn"))}</span></button>
+          <button id="btnPwImportGuide" type="button" class="btn">${ICONS.importIcon}<span>${esc(t("pwImportBrowserBtn"))}</span></button>
+          <button id="btnPwExportVault" type="button" class="btn">${ICONS.lock}<span>${esc(t("pwExportVaultBtn"))}</span></button>
+          <button id="btnPwImportVault" type="button" class="btn">${ICONS.download}<span>${esc(t("pwImportVaultBtn"))}</span></button>
+          <button id="btnPwExportCsv" type="button" class="btn">${esc(t("pwExportCsvBtn"))}</span></button>
+        </div>
       </div>
+
+      <section id="pwImportCard" class="card" hidden style="margin-bottom:14px;">
+        <div class="row-title" style="margin-bottom:6px;">${esc(t("pwImportGuideTitle"))}</div>
+        <ul style="margin:0 0 10px 18px;padding:0;display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--text-secondary);">
+          <li>${esc(t("pwImportGuideZen"))}</li>
+          <li>${esc(t("pwImportGuideChromium"))}</li>
+          <li>${esc(t("pwImportGuideManagers"))}</li>
+        </ul>
+        <div class="row-meta" style="white-space:normal;margin-bottom:10px;">${esc(t("pwImportSecurityNote"))}</div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button id="btnPwImportClose" type="button" class="btn">${esc(t("pwCancelBtn"))}</button>
+          <button id="btnPwChooseImportFile" type="button" class="btn btn-primary">${ICONS.importIcon}<span>${esc(t("pwChooseImportFileBtn"))}</span></button>
+        </div>
+      </section>
+
+      <section id="pwVaultCard" class="card" hidden style="margin-bottom:14px;">
+        <form id="pwVaultForm" style="display:flex;flex-direction:column;gap:10px;">
+          <div id="pwVaultTitle" class="row-title"></div>
+          <div>
+            <label for="pwVaultPass" class="row-meta" style="display:block;margin-bottom:4px;">${esc(t("pwPassphraseLabel"))}</label>
+            <input id="pwVaultPass" type="password" autocomplete="off" class="text-input" placeholder="${esc(t("pwPassphrasePlaceholder"))}" required style="width:100%;max-width:380px;" />
+          </div>
+          <div style="display:flex;gap:8px;justify-content:flex-end;">
+            <button id="btnPwVaultCancel" type="button" class="btn">${esc(t("pwCancelBtn"))}</button>
+            <button type="submit" class="btn btn-primary">${esc(t("pwVaultActionGo"))}</button>
+          </div>
+        </form>
+      </section>
 
       <section id="pwEditorCard" class="card" hidden style="margin-bottom:14px;">
         <form id="pwEditorForm" style="display:flex;flex-direction:column;gap:10px;">
@@ -63,14 +97,21 @@ function renderPasswordsPage(data) {
   `;
 
   const editorCard = document.getElementById("pwEditorCard");
+  const importCard = document.getElementById("pwImportCard");
+  const vaultCard = document.getElementById("pwVaultCard");
+  const vaultTitleEl = document.getElementById("pwVaultTitle");
+  const vaultPassEl = document.getElementById("pwVaultPass");
   const editIdEl = document.getElementById("pwEditId");
   const editSiteEl = document.getElementById("pwEditSite");
   const editUserEl = document.getElementById("pwEditUser");
   const editPassEl = document.getElementById("pwEditPass");
   const searchInput = document.getElementById("pwSearchInput");
   const listWrap = document.getElementById("pwListWrap");
+  let vaultMode = "export";
 
   const openEditor = (item = null) => {
+    importCard.hidden = true;
+    vaultCard.hidden = true;
     editorCard.hidden = false;
     editIdEl.value = item ? String(item.id) : "";
     editSiteEl.value = item ? item.origin : "";
@@ -80,7 +121,43 @@ function renderPasswordsPage(data) {
     editSiteEl.focus();
   };
 
+  const openVault = (mode) => {
+    vaultMode = mode;
+    editorCard.hidden = true;
+    importCard.hidden = true;
+    vaultCard.hidden = false;
+    vaultTitleEl.textContent = mode === "export" ? t("pwVaultExportTitle") : t("pwVaultImportTitle");
+    vaultPassEl.value = "";
+    vaultPassEl.focus();
+  };
+
   document.getElementById("btnAddPwOpen")?.addEventListener("click", () => openEditor(null));
+  document.getElementById("btnPwImportGuide")?.addEventListener("click", () => {
+    editorCard.hidden = true;
+    vaultCard.hidden = true;
+    importCard.hidden = !importCard.hidden;
+  });
+  document.getElementById("btnPwImportClose")?.addEventListener("click", () => { importCard.hidden = true; });
+  document.getElementById("btnPwChooseImportFile")?.addEventListener("click", () => {
+    importCard.hidden = true;
+    send("ImportPasswordsCsv");
+  });
+  document.getElementById("btnPwExportVault")?.addEventListener("click", () => openVault("export"));
+  document.getElementById("btnPwImportVault")?.addEventListener("click", () => openVault("import"));
+  document.getElementById("btnPwVaultCancel")?.addEventListener("click", () => {
+    vaultPassEl.value = "";
+    vaultCard.hidden = true;
+  });
+  document.getElementById("pwVaultForm")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const passphrase = vaultPassEl.value;
+    vaultPassEl.value = "";
+    if (!passphrase) return;
+    vaultCard.hidden = true;
+    send(vaultMode === "export" ? "ExportPasswordsEncrypted" : "ImportPasswordsEncrypted", { passphrase });
+  });
+  armConfirm(document.getElementById("btnPwExportCsv"), t("pwExportCsvConfirm"), () => send("ExportPasswordsCsv"));
+
   document.getElementById("btnPwCancel")?.addEventListener("click", () => {
     editorCard.hidden = true;
   });

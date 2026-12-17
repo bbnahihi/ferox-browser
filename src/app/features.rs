@@ -7,6 +7,7 @@ use crate::ipc::{
     SiteCredentialSummary, SitePermissionItem, TabSummary,
 };
 use crate::security::{build_privacy_shield_script, decrypt_secret_dpapi};
+use crate::sync::sync_with_folder;
 use crate::urls::{internal_page_name, to_display_url, to_real_url, INTERNAL_PAGES};
 use crate::util::{extract_host, PERMISSION_KINDS};
 use crate::webview::{
@@ -287,6 +288,12 @@ impl BrowserApp {
                     self.refresh_open_internal_pages(page);
                 }
             }
+            "new_window" => {
+                if let Err(err) = crate::os_integration::spawn_new_window(&[], self.dev_mode) {
+                    self.send_toast(&err, "error");
+                }
+            }
+            "sync_now" => self.run_sync_now(false),
             "open_settings" => self.open_internal_new_tab("settings"),
             "open_bookmarks" => self.open_internal_new_tab("bookmarks"),
             "open_history" => self.open_internal_new_tab("history"),
@@ -456,6 +463,8 @@ impl BrowserApp {
                     zoom_factor: t.zoom_factor,
                     blocked_count: ab.tab_blocked_count(t.id),
                     workspace_id: t.workspace_id.clone(),
+                    group_name: t.group_name.clone(),
+                    group_color: t.group_color.clone(),
                     in_miniplayer: self.miniplayer_tab_id == Some(t.id),
                     is_spoof_warning: t.spoof_warning.is_some(),
                     spoof_punycode: t
@@ -570,6 +579,7 @@ impl BrowserApp {
                 .map(|(v, _)| v.clone()),
             active_site_passwords,
             pending_password_prompt,
+            has_sync_passphrase: self.has_sync_passphrase,
         }
     }
 
@@ -687,6 +697,7 @@ impl BrowserApp {
             favicon_cache: (page == "newtab" || page == "bookmarks" || page == "history" || page == "passwords")
                 .then(|| self.favicon_cache.clone()),
             has_pin: self.pin_hash.is_some(),
+            has_sync_passphrase: self.has_sync_passphrase,
             restart_required: self.restart_required,
         };
         if let Ok(json) = serde_json::to_string(&ev) {
@@ -826,5 +837,112 @@ impl BrowserApp {
             let results = download_filter_lists(targets);
             tx.emit(BgEvent::FilterListsDownloaded(results));
         });
+    }
+
+    pub(super) fn run_sync_now(&mut self, silent: bool) {
+        let folder = self.settings.sync_folder_path.trim().to_string();
+        if folder.is_empty() {
+            if !silent {
+                self.send_toast(
+                    self.tr("Hãy chọn thư mục đồng bộ trước", "Choose a sync folder first"),
+                    "error",
+                );
+            }
+            return;
+        }
+        let Some(enc_pass) = self.storage.get_sync_passphrase_enc() else {
+            if !silent {
+                self.send_toast(
+                    self.tr(
+                        "Hãy đặt mật khẩu mã hóa đồng bộ trước",
+                        "Set a sync passphrase first",
+                    ),
+                    "error",
+                );
+            }
+            return;
+        };
+        let Ok(passphrase) = decrypt_secret_dpapi(&enc_pass) else {
+            if !silent {
+                self.send_toast(
+                    self.tr(
+                        "Không giải mã được mật khẩu đồng bộ đã lưu",
+                        "Could not decrypt stored sync passphrase",
+                    ),
+                    "error",
+                );
+            }
+            return;
+        };
+
+        let prev_bm_count = self.bookmarks_cache.len();
+        let prev_rule_count = self.storage.list_custom_rules().len();
+        let prev_wl_count = self.storage.list_whitelist().len();
+
+        match sync_with_folder(
+            &self.storage,
+            &mut self.settings,
+            std::path::Path::new(&folder),
+            &passphrase,
+        ) {
+            Ok(summary) => {
+                self.refresh_bookmarks_cache();
+                self.workspaces = self.storage.list_workspaces();
+                let panels = self.storage.list_web_panels().unwrap_or_default();
+                self.web_panels = panels
+                    .into_iter()
+                    .map(|p| crate::ipc::WebPanelItem {
+                        id: p.id,
+                        title: p.title,
+                        url: p.url,
+                        sort_order: p.sort_order,
+                    })
+                    .collect();
+                self.shell_dirty_web_panels = true;
+                if self.storage.list_custom_rules().len() != prev_rule_count
+                    || self.storage.list_whitelist().len() != prev_wl_count
+                {
+                    let rules = self.storage.list_custom_rules();
+                    let wl = self.storage.list_whitelist();
+                    {
+                        let mut ab = self.adblock.write().unwrap();
+                        ab.set_custom_rules_no_rebuild(rules);
+                        for h in wl {
+                            ab.set_whitelisted(&h, true);
+                        }
+                    }
+                    self.spawn_adblock_rebuild();
+                }
+                self.mark_shell_dirty();
+                if !silent || self.bookmarks_cache.len() != prev_bm_count || summary.merged_passwords > 0 {
+                    for page in ["settings", "bookmarks", "passwords", "adblock"] {
+                        self.refresh_open_internal_pages(page);
+                    }
+                }
+                if !silent {
+                    let msg = if self.is_en() {
+                        format!(
+                            "Synced (+{} bookmarks, +{} workspaces, {} password records)",
+                            summary.merged_bookmarks,
+                            summary.merged_workspaces,
+                            summary.merged_passwords
+                        )
+                    } else {
+                        format!(
+                            "Đồng bộ hoàn tất (+{} dấu trang, +{} workspace, {} mật khẩu)",
+                            summary.merged_bookmarks,
+                            summary.merged_workspaces,
+                            summary.merged_passwords
+                        )
+                    };
+                    self.send_toast(&msg, "success");
+                }
+            }
+            Err(err) => {
+                if !silent {
+                    self.send_toast(&err, "error");
+                }
+            }
+        }
     }
 }

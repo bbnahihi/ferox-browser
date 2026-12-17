@@ -121,6 +121,12 @@ pub struct BrowserSettings {
     pub pin_lock_on_startup: bool,
     #[serde(default = "default_true")]
     pub auto_update_app: bool,
+    #[serde(default)]
+    pub sync_folder_path: String,
+    #[serde(default)]
+    pub sync_auto_enabled: bool,
+    #[serde(default)]
+    pub last_sync_at: i64,
 }
 
 impl Default for BrowserSettings {
@@ -159,6 +165,9 @@ impl Default for BrowserSettings {
             clear_on_exit: false,
             pin_lock_on_startup: false,
             auto_update_app: true,
+            sync_folder_path: String::new(),
+            sync_auto_enabled: false,
+            last_sync_at: 0,
         }
     }
 }
@@ -183,6 +192,10 @@ pub struct TabSummary {
     pub blocked_count: u64,
     #[serde(default = "default_workspace_id")]
     pub workspace_id: String,
+    #[serde(default)]
+    pub group_name: String,
+    #[serde(default)]
+    pub group_color: String,
     #[serde(default)]
     pub in_miniplayer: bool,
     #[serde(default)]
@@ -423,6 +436,8 @@ pub struct BrowserStateSnapshot {
     pub active_site_passwords: Vec<SiteCredentialSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_password_prompt: Option<PendingPasswordPrompt>,
+    #[serde(default)]
+    pub has_sync_passphrase: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -653,6 +668,33 @@ pub enum UiCommand {
     CopySavedPassword { id: i64 },
     FillSavedPassword { id: i64 },
     ConfirmPendingPasswordSave { save: bool },
+    NewWindow {
+        url: Option<String>,
+    },
+    MoveTabToNewWindow { tab_id: u64 },
+    SetTabGroup {
+        tab_id: u64,
+        group_name: String,
+        group_color: String,
+    },
+    UngroupTab { tab_id: u64 },
+    InstallExtensionFromWebstore {
+        input: String,
+    },
+    ExportPasswordsEncrypted {
+        passphrase: String,
+    },
+    ImportPasswordsEncrypted {
+        passphrase: String,
+    },
+    ImportPasswordsCsv,
+    ExportPasswordsCsv,
+    PickSyncFolder,
+    SetSyncPassphrase {
+        passphrase: String,
+    },
+    ClearSyncPassphrase,
+    SyncNow,
     SetPinLock {
         #[serde(default)]
         current_pin: String,
@@ -702,6 +744,8 @@ pub enum HostEvent {
         passwords: Option<Vec<SavedPasswordItem>>,
         favicon_cache: Option<HashMap<String, String>>,
         has_pin: bool,
+        #[serde(default)]
+        has_sync_passphrase: bool,
         restart_required: bool,
     },
     FocusOmnibox,

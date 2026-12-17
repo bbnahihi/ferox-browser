@@ -122,6 +122,14 @@ impl Storage {
             "ALTER TABLE workspaces ADD COLUMN isolated INTEGER NOT NULL DEFAULT 0",
             [],
         );
+        let _ = self.conn.execute(
+            "ALTER TABLE session_tabs ADD COLUMN group_name TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = self.conn.execute(
+            "ALTER TABLE session_tabs ADD COLUMN group_color TEXT NOT NULL DEFAULT ''",
+            [],
+        );
         let ws_count: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM workspaces", [], |row| row.get(0))

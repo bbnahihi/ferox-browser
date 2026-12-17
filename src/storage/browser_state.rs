@@ -23,8 +23,8 @@ impl Storage {
         tx.execute("DELETE FROM session_tabs", [])?;
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO session_tabs(position, title, url, is_pinned, is_active, workspace_id)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO session_tabs(position, title, url, is_pinned, is_active, workspace_id, group_name, group_color)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?;
             for (idx, t) in tabs.iter().enumerate() {
                 let ws = if t.workspace_id.trim().is_empty() {
@@ -38,7 +38,9 @@ impl Storage {
                     t.url,
                     if t.is_pinned { 1 } else { 0 },
                     if t.is_active { 1 } else { 0 },
-                    ws
+                    ws,
+                    t.group_name,
+                    t.group_color
                 ])?;
             }
         }
@@ -48,7 +50,8 @@ impl Storage {
 
     pub fn load_session_tabs(&self) -> Vec<StoredSessionTab> {
         let mut stmt = match self.conn.prepare(
-            "SELECT title, url, is_pinned, is_active, workspace_id FROM session_tabs ORDER BY position ASC",
+            "SELECT title, url, is_pinned, is_active, workspace_id, group_name, group_color
+             FROM session_tabs ORDER BY position ASC",
         ) {
             Ok(s) => s,
             Err(_) => return Vec::new(),
@@ -67,6 +70,8 @@ impl Storage {
                 } else {
                     ws
                 },
+                group_name: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                group_color: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
             })
         }) {
             Ok(r) => r,
@@ -506,6 +511,49 @@ impl Storage {
     pub fn delete_saved_password(&self, id: i64) -> Result<()> {
         self.conn
             .execute("DELETE FROM saved_passwords WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn upsert_saved_password_with_timestamp(
+        &self,
+        origin: &str,
+        username: &str,
+        password_enc: &str,
+        updated_at: i64,
+    ) -> Result<()> {
+        let ts = if updated_at > 0 {
+            updated_at
+        } else {
+            Utc::now().timestamp()
+        };
+        self.conn.execute(
+            "INSERT INTO saved_passwords(origin, username, password_enc, created_at, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT(origin, username) DO UPDATE SET
+               password_enc = CASE
+                 WHEN excluded.updated_at >= saved_passwords.updated_at THEN excluded.password_enc
+                 ELSE saved_passwords.password_enc
+               END,
+               updated_at = MAX(saved_passwords.updated_at, excluded.updated_at)",
+            params![origin, username, password_enc, ts],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_sync_passphrase_enc(&self) -> Option<String> {
+        self.get_kv("sync_passphrase_dpapi")
+            .filter(|s| !s.trim().is_empty())
+    }
+
+    pub fn set_sync_passphrase_enc(&self, enc: &str) -> Result<()> {
+        self.set_kv("sync_passphrase_dpapi", enc)
+    }
+
+    pub fn clear_sync_passphrase_enc(&self) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM settings WHERE key = 'sync_passphrase_dpapi'",
+            [],
+        )?;
         Ok(())
     }
 }

@@ -37,6 +37,8 @@ pub(super) struct TabState {
     pub is_private: bool,
     pub zoom_factor: f64,
     pub workspace_id: String,
+    pub group_name: String,
+    pub group_color: String,
     pub yt_adblock_script_id: Option<String>,
     pub privacy_script_id: Option<String>,
     pub cert_error: Option<String>,
@@ -166,6 +168,8 @@ impl TabState {
             is_private,
             zoom_factor: 1.0,
             workspace_id,
+            group_name: String::new(),
+            group_color: String::new(),
             yt_adblock_script_id: None,
             privacy_script_id: None,
             cert_error: None,
@@ -209,7 +213,7 @@ pub(super) struct ClosedTabEntry {
 
 impl BrowserApp {
     pub(super) fn restore_or_open_initial_tabs(&mut self, startup_urls: &[String]) {
-        if self.settings.restore_session {
+        if self.settings.restore_session && !self.is_secondary_window {
             let saved = self.storage.load_session_tabs();
             if !saved.is_empty() {
                 let mut active_id = None;
@@ -231,7 +235,7 @@ impl BrowserApp {
                     } else {
                         self.active_workspace_id.clone()
                     };
-                    let tab = TabState::new(
+                    let mut tab = TabState::new(
                         id,
                         title,
                         display,
@@ -245,6 +249,8 @@ impl BrowserApp {
                         None,
                         None,
                     );
+                    tab.group_name = st.group_name;
+                    tab.group_color = st.group_color;
                     self.insert_tab_ordered(tab);
                     if st.is_active {
                         active_id = Some(id);
@@ -890,6 +896,9 @@ impl BrowserApp {
 
     pub(super) fn save_session(&mut self) {
         self.session_dirty = false;
+        if self.is_secondary_window {
+            return;
+        }
         let session: Vec<StoredSessionTab> = self
             .tabs
             .iter()
@@ -900,6 +909,8 @@ impl BrowserApp {
                 is_pinned: t.is_pinned,
                 is_active: t.id == self.active_tab_id,
                 workspace_id: t.workspace_id.clone(),
+                group_name: t.group_name.clone(),
+                group_color: t.group_color.clone(),
             })
             .collect();
         let _ = self.storage.save_session_tabs(&session);

@@ -188,16 +188,25 @@ impl Storage {
     }
 
     pub fn add_bookmark(&self, title: &str, url: &str) -> Result<()> {
+        self.add_bookmark_with_folder(title, url, DEFAULT_BOOKMARK_FOLDER)
+    }
+
+    pub fn add_bookmark_with_folder(&self, title: &str, url: &str, folder: &str) -> Result<()> {
         if url.is_empty() {
             return Ok(());
         }
         let now = Utc::now().timestamp();
         let clean_title = if title.trim().is_empty() { url } else { title };
+        let clean_folder = if folder.trim().is_empty() {
+            DEFAULT_BOOKMARK_FOLDER
+        } else {
+            folder.trim()
+        };
         self.conn.execute(
             "INSERT INTO bookmarks(title, url, folder, created_at)
              VALUES(?1, ?2, ?3, ?4)
-             ON CONFLICT(url) DO UPDATE SET title = excluded.title",
-            params![clean_title, url, DEFAULT_BOOKMARK_FOLDER, now],
+             ON CONFLICT(url) DO UPDATE SET title = excluded.title, folder = excluded.folder",
+            params![clean_title, url, clean_folder, now],
         )?;
         Ok(())
     }

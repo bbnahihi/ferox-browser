@@ -46,11 +46,13 @@ fn normalize_local_file_url(path: &Path) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliArgs {
     pub dev_mode: bool,
+    pub new_window: bool,
     pub urls: Vec<String>,
 }
 
 pub fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> CliArgs {
     let mut dev_mode = false;
+    let mut new_window = false;
     let mut urls = Vec::new();
     for raw in args {
         let trimmed = raw.trim().trim_matches('"').trim();
@@ -63,6 +65,10 @@ pub fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> CliArgs {
         }
         if trimmed.eq_ignore_ascii_case("--dev=false") {
             dev_mode = false;
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("--new-window") {
+            new_window = true;
             continue;
         }
         if trimmed.starts_with('-') {
@@ -84,7 +90,28 @@ pub fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> CliArgs {
             }
         }
     }
-    CliArgs { dev_mode, urls }
+    CliArgs {
+        dev_mode,
+        new_window,
+        urls,
+    }
+}
+
+pub fn spawn_new_window(urls: &[String], dev_mode: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Không tìm thấy tệp thực thi: {}", e))?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--new-window");
+    if dev_mode {
+        cmd.arg("--dev");
+    }
+    for u in urls {
+        if !u.trim().is_empty() {
+            cmd.arg(u);
+        }
+    }
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Không thể mở cửa sổ mới: {}", e))
 }
 
 #[cfg(test)]
@@ -321,12 +348,22 @@ mod tests {
             parsed,
             CliArgs {
                 dev_mode: true,
+                new_window: false,
                 urls: vec![
                     "https://example.com".to_string(),
                     "ferox://settings".to_string(),
                 ],
             }
         );
+
+        let parsed_win = parse_cli_args(vec![
+            "--new-window".to_string(),
+            "--dev".to_string(),
+            "https://example.org".to_string(),
+        ]);
+        assert!(parsed_win.new_window);
+        assert!(parsed_win.dev_mode);
+        assert_eq!(parsed_win.urls, vec!["https://example.org".to_string()]);
 
         let parsed_eq = parse_cli_args(vec![
             "--dev=true".to_string(),

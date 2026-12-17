@@ -318,6 +318,15 @@ function renderExtensionsPage(data) {
         </div>
       </div>
 
+      <div class="card" style="margin-bottom:14px;">
+        <div class="row-title" style="margin-bottom:4px;">${esc(t("webstoreInstallTitle"))}</div>
+        <div class="row-meta" style="margin-bottom:10px;white-space:normal;">${esc(t("webstoreInstallSub"))}</div>
+        <form id="extWebstoreForm" style="display:flex;gap:8px;flex-wrap:wrap;">
+          <input id="extWebstoreInput" type="text" class="text-input" placeholder="${esc(t("webstoreInputPlaceholder"))}" style="flex:1;min-width:240px;" />
+          <button type="submit" class="btn btn-primary">${ICONS.download}<span>${esc(t("webstoreInstallBtn"))}</span></button>
+        </form>
+      </div>
+
       <div class="stats-grid" style="grid-template-columns:repeat(auto-fill, minmax(310px, 1fr));">
         ${list.map((ext) => `
           <div class="card ${ext.enabled ? "" : "ext-card disabled"}" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px;margin:0;">
@@ -361,6 +370,11 @@ function renderExtensionsPage(data) {
 
   document.getElementById("btnAddFolder").addEventListener("click", () => send("InstallExtensionFolder"));
   document.getElementById("btnAddPkg").addEventListener("click", () => send("InstallExtensionPackage"));
+  document.getElementById("extWebstoreForm")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const val = document.getElementById("extWebstoreInput")?.value?.trim() || "";
+    if (val) send("InstallExtensionFromWebstore", { input: val });
+  });
   root.querySelectorAll("[data-tog]").forEach((cb) => {
     cb.addEventListener("change", () => send("ToggleExtension", { id: cb.dataset.tog, enabled: cb.checked }));
   });

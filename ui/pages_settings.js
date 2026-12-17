@@ -557,10 +557,44 @@ function renderSettingsPage(data) {
               <label class="clear-opt"><input id="migBm" type="checkbox" checked /><span>${esc(t("migrateBookmarksOpt"))}</span></label>
               <label class="clear-opt"><input id="migHist" type="checkbox" checked /><span>${esc(t("migrateHistoryOpt"))}</span></label>
               <div id="migLocatedFiles" class="mig-files-box"></div>
-              <div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <button id="btnMigrateNow" type="button" class="btn btn-primary">${ICONS.importIcon}<span>${esc(t("migrateBtn"))}</span></button>
+                <button id="btnMigratePasswords" type="button" class="btn">${ICONS.key}<span>${esc(t("migratePasswordsBtn"))}</span></button>
               </div>
             `}
+        </div>
+      </section>
+
+      <section class="section-block">
+        <div class="section-heading">
+          <span>${esc(t("syncTitle"))}</span>
+          <span class="badge ${data.has_sync_passphrase ? "badge-ok" : ""}">${esc(t(data.has_sync_passphrase ? "syncPassSaved" : "syncPassNotSet"))}</span>
+        </div>
+        <div class="row-meta" style="margin-bottom:10px;white-space:normal;">${esc(t("syncSub"))}</div>
+        <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="min-width:0;flex:1;">
+              <div class="row-title">${esc(t("syncFolderLabel"))}</div>
+              <div class="perm-file-path" style="margin-top:4px;">${esc(s.sync_folder_path || t("syncFolderEmpty"))}</div>
+            </div>
+            <button id="btnPickSyncFolder" type="button" class="btn">${ICONS.folder}<span>${esc(t("syncPickFolderBtn"))}</span></button>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <label for="syncPassInput" class="row-title">${esc(t("syncPassphraseLabel"))}</label>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <input id="syncPassInput" type="password" autocomplete="off" class="text-input" placeholder="${esc(t("syncPassphrasePlaceholder"))}" style="width:220px;" />
+              <button id="btnSaveSyncPass" type="button" class="btn btn-primary">${esc(t("syncSavePassBtn"))}</button>
+              ${data.has_sync_passphrase ? `<button id="btnClearSyncPass" type="button" class="btn btn-danger">${esc(t("syncClearPassBtn"))}</button>` : ""}
+            </div>
+          </div>
+          <div class="row-item" style="border-bottom:none;padding:4px 0 0;">
+            <div><label for="sSyncAuto" class="row-title">${esc(t("syncAutoLabel"))}</label><div class="row-meta">${esc(t("syncAutoDesc"))}</div></div>
+            <span class="switch"><input id="sSyncAuto" type="checkbox" ${s.sync_auto_enabled ? "checked" : ""}/><span class="slider"></span></span>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div class="row-meta">${esc(t("syncLastAt"))}: <strong>${esc(s.last_sync_at ? fmtDate(s.last_sync_at) : t("syncNever"))}</strong></div>
+            <button id="btnSyncNow" type="button" class="btn btn-primary">${ICONS.reload}<span>${esc(t("syncNowBtn"))}</span></button>
+          </div>
         </div>
       </section>
 
@@ -698,6 +732,17 @@ function renderSettingsPage(data) {
   document.getElementById("btnInstallUpdate")?.addEventListener("click", () => send("DownloadAndInstallUpdate"));
   document.getElementById("btnApplyUpdate")?.addEventListener("click", () => send("ApplyPendingUpdate"));
   document.getElementById("btnManagePasswords")?.addEventListener("click", () => send("OpenInternalPage", { page: "passwords" }));
+  document.getElementById("btnMigratePasswords")?.addEventListener("click", () => send("ImportPasswordsCsv"));
+  document.getElementById("btnPickSyncFolder")?.addEventListener("click", () => send("PickSyncFolder"));
+  document.getElementById("btnSaveSyncPass")?.addEventListener("click", () => {
+    const inp = document.getElementById("syncPassInput");
+    const passphrase = inp?.value || "";
+    if (!passphrase) return;
+    send("SetSyncPassphrase", { passphrase });
+    inp.value = "";
+  });
+  document.getElementById("btnClearSyncPass")?.addEventListener("click", () => send("ClearSyncPassphrase"));
+  document.getElementById("btnSyncNow")?.addEventListener("click", () => send("SyncNow"));
   document.getElementById("btnRegDefault")?.addEventListener("click", () => send("RegisterDefaultBrowser"));
   document.getElementById("btnRestartBrowser")?.addEventListener("click", () => send("RestartBrowser"));
 
@@ -794,6 +839,7 @@ function renderSettingsPage(data) {
     clear_on_exit: document.getElementById("sClearOnExit").checked,
     pin_lock_on_startup: hasPin ? document.getElementById("sPinStartup").checked : false,
     auto_update_app: document.getElementById("sAutoUpdateApp")?.checked ?? true,
+    sync_auto_enabled: document.getElementById("sSyncAuto")?.checked ?? false,
   });
 
   const themeSelect = document.getElementById("sTheme");

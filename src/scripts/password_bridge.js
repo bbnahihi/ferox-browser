@@ -7,6 +7,8 @@
   if (window.__feroxPwBridgeInstalled) return;
   window.__feroxPwBridgeInstalled = true;
 
+  const STEP_USER_KEY = '__ferox_last_user';
+  const STEP_USER_TTL_MS = 300000;
   let lastSentSig = '';
   let lastSentAt = 0;
 
@@ -17,9 +19,57 @@
     return true;
   }
 
+  function querySelectorAllDeep(root, selector) {
+    const out = [];
+    const seen = new Set();
+    function walk(node) {
+      if (!node || seen.has(node)) return;
+      seen.add(node);
+      if (node.querySelectorAll) {
+        node.querySelectorAll(selector).forEach((el) => out.push(el));
+        node.querySelectorAll('*').forEach((el) => {
+          if (el.shadowRoot) walk(el.shadowRoot);
+        });
+      }
+    }
+    walk(root || document);
+    return out;
+  }
+
+  function readRememberedUsername() {
+    try {
+      const raw = sessionStorage.getItem(STEP_USER_KEY);
+      if (!raw) return '';
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed.u !== 'string' || typeof parsed.ts !== 'number') return '';
+      if (Date.now() - parsed.ts > STEP_USER_TTL_MS) {
+        sessionStorage.removeItem(STEP_USER_KEY);
+        return '';
+      }
+      return parsed.u.trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function rememberUsernameFromScope(scope) {
+    try {
+      const root = scope || document;
+      const inputs = querySelectorAllDeep(root, 'input[type="email"], input[type="text"], input:not([type]), input[type="tel"]');
+      for (const inp of inputs) {
+        if (!isVisibleInput(inp)) continue;
+        const val = (inp.value || '').trim();
+        if (val) {
+          sessionStorage.setItem(STEP_USER_KEY, JSON.stringify({ u: val, ts: Date.now() }));
+          return;
+        }
+      }
+    } catch (_) {}
+  }
+
   function findUsernameForPassword(pwEl, scope) {
-    const root = scope || pwEl.form || document;
-    const inputs = Array.from(root.querySelectorAll('input'));
+    const root = scope || pwEl.form || pwEl.getRootNode?.() || document;
+    const inputs = querySelectorAllDeep(root, 'input');
     const pwIdx = inputs.indexOf(pwEl);
     for (let i = (pwIdx >= 0 ? pwIdx - 1 : inputs.length - 1); i >= 0; i--) {
       const inp = inputs[i];
@@ -30,13 +80,21 @@
         if (val) return val;
       }
     }
+    if (root !== document) {
+      const docInputs = querySelectorAllDeep(document, 'input[type="email"], input[type="text"], input[type="tel"]');
+      for (const inp of docInputs) {
+        if (!isVisibleInput(inp)) continue;
+        const val = (inp.value || '').trim();
+        if (val) return val;
+      }
+    }
     return '';
   }
 
   function captureFromScope(scope) {
     try {
       const root = scope || document;
-      const pws = Array.from(root.querySelectorAll('input[type="password"]'));
+      const pws = querySelectorAllDeep(root, 'input[type="password"]');
       let targetPw = null;
       for (const pw of pws) {
         if (isVisibleInput(pw) && pw.value && pw.value.length > 0) {
@@ -44,14 +102,29 @@
           break;
         }
       }
-      if (!targetPw) return;
+      if (!targetPw && root !== document) {
+        for (const pw of querySelectorAllDeep(document, 'input[type="password"]')) {
+          if (isVisibleInput(pw) && pw.value && pw.value.length > 0) {
+            targetPw = pw;
+            break;
+          }
+        }
+      }
+      if (!targetPw) {
+        rememberUsernameFromScope(root);
+        return;
+      }
       const password = targetPw.value;
-      const username = findUsernameForPassword(targetPw, targetPw.form || root);
+      let username = findUsernameForPassword(targetPw, targetPw.form || root);
+      if (!username) {
+        username = readRememberedUsername();
+      }
       const sig = `${username}\0${password}`;
       const now = Date.now();
       if (sig === lastSentSig && now - lastSentAt < 1500) return;
       lastSentSig = sig;
       lastSentAt = now;
+      try { sessionStorage.removeItem(STEP_USER_KEY); } catch (_) {}
       window.chrome?.webview?.postMessage({
         __feroxPasswordSave: true,
         username,
@@ -65,17 +138,21 @@
   }, true);
 
   document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter' && ev.target && ev.target.tagName === 'INPUT' && (ev.target.type || '').toLowerCase() === 'password') {
-      captureFromScope(ev.target.form || document);
+    if (ev.key !== 'Enter') return;
+    const path = ev.composedPath ? ev.composedPath() : [ev.target];
+    const target = path.find((n) => n && n.tagName === 'INPUT');
+    if (!target) return;
+    const t = (target.type || 'text').toLowerCase();
+    if (t === 'password' || t === 'email' || t === 'text' || t === 'tel') {
+      captureFromScope(target.form || target.getRootNode?.() || document);
     }
   }, true);
 
   document.addEventListener('click', (ev) => {
-    const btn = ev.target && ev.target.closest ? ev.target.closest('button, input[type="submit"], [role="button"]') : null;
+    const path = ev.composedPath ? ev.composedPath() : [ev.target];
+    const btn = path.find((n) => n && n.matches && n.matches('button, input[type="submit"], [role="button"]'));
     if (!btn) return;
-    const scope = btn.form || btn.closest('form, main, section, div') || document;
-    if (scope && scope.querySelector && scope.querySelector('input[type="password"]')) {
-      captureFromScope(scope);
-    }
+    const scope = btn.form || (btn.closest && btn.closest('form, main, section, div')) || btn.getRootNode?.() || document;
+    captureFromScope(scope);
   }, true);
 })();

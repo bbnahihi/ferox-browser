@@ -1,19 +1,23 @@
 use std::sync::atomic::Ordering;
 
-use crate::extensions::unpack_extension_package;
+use crate::events::BgEvent;
+use crate::extensions::{
+    download_and_unpack_webstore_crx, parse_chrome_webstore_id, unpack_extension_package,
+};
 use crate::importer::{
     default_export_path, detect_installed_browsers, export_netscape_bookmarks_html,
     parse_netscape_bookmarks_html,
 };
 use crate::ipc::{BrowserSettings, HostEvent, UiCommand};
-use crate::os_integration::{open_default_apps_settings, register_default_browser};
+use crate::os_integration::{open_default_apps_settings, register_default_browser, spawn_new_window};
 use crate::security::{
-    build_fill_password_script, decrypt_secret_dpapi, encrypt_secret_dpapi, generate_salt,
-    hash_pin, normalize_password_origin, verify_pin,
+    build_fill_password_script, decrypt_secret_dpapi, decrypt_vault_payload, encrypt_secret_dpapi,
+    encrypt_vault_payload, format_passwords_csv, generate_salt, hash_pin,
+    normalize_password_origin, parse_passwords_universal, verify_pin, PortablePasswordRecord,
 };
 use crate::storage::ExtensionMeta;
 use crate::urls::INTERNAL_PAGES;
-use crate::util::extract_host;
+use crate::util::{extract_host, write_atomic};
 use crate::webview::{
     add_browser_extension, apply_tracking_prevention, clear_browsing_data,
     clear_origin_storage_cdp, clear_site_cookies, download_cancel, download_pause,
@@ -65,6 +69,10 @@ impl BrowserApp {
                 self.refresh_open_internal_pages(&page);
             }
             UiCommand::NewTab { .. }
+            | UiCommand::NewWindow { .. }
+            | UiCommand::MoveTabToNewWindow { .. }
+            | UiCommand::SetTabGroup { .. }
+            | UiCommand::UngroupTab { .. }
             | UiCommand::SwitchTab { .. }
             | UiCommand::CloseTab { .. }
             | UiCommand::ReopenClosedTab
@@ -101,6 +109,7 @@ impl BrowserApp {
             | UiCommand::OpenExtensionPopup { .. }
             | UiCommand::InstallExtensionFolder
             | UiCommand::InstallExtensionPackage
+            | UiCommand::InstallExtensionFromWebstore { .. }
             | UiCommand::ToggleExtension { .. }
             | UiCommand::RemoveExtension { .. }
             | UiCommand::TogglePinExtension { .. }
@@ -182,7 +191,11 @@ impl BrowserApp {
             | UiCommand::DeletePassword { .. }
             | UiCommand::CopySavedPassword { .. }
             | UiCommand::FillSavedPassword { .. }
-            | UiCommand::ConfirmPendingPasswordSave { .. } => self.cmd_privacy_and_security(cmd),
+            | UiCommand::ConfirmPendingPasswordSave { .. }
+            | UiCommand::ExportPasswordsEncrypted { .. }
+            | UiCommand::ImportPasswordsEncrypted { .. }
+            | UiCommand::ImportPasswordsCsv
+            | UiCommand::ExportPasswordsCsv => self.cmd_privacy_and_security(cmd),
 
             UiCommand::ImportBrowserData { .. }
             | UiCommand::RescanBrowsers
@@ -201,7 +214,11 @@ impl BrowserApp {
             | UiCommand::RemoveWebPanel { .. }
             | UiCommand::CheckForUpdates
             | UiCommand::DownloadAndInstallUpdate
-            | UiCommand::ApplyPendingUpdate => self.cmd_media_panels_and_import(cmd),
+            | UiCommand::ApplyPendingUpdate
+            | UiCommand::PickSyncFolder
+            | UiCommand::SetSyncPassphrase { .. }
+            | UiCommand::ClearSyncPassphrase
+            | UiCommand::SyncNow => self.cmd_media_panels_and_import(cmd),
 
             UiCommand::RestartBrowser => {
                 self.restart_requested.store(true, Ordering::Release);
@@ -217,6 +234,64 @@ impl BrowserApp {
                 let target = url.unwrap_or_else(|| self.settings.home_url.clone());
                 self.create_tab(&target, private, true, false);
             }
+            UiCommand::NewWindow { url } => {
+                self.close_popup();
+                let targets = url
+                    .into_iter()
+                    .filter(|u| !u.trim().is_empty())
+                    .collect::<Vec<_>>();
+                if let Err(err) = spawn_new_window(&targets, self.dev_mode) {
+                    self.send_toast(&err, "error");
+                }
+            }
+            UiCommand::MoveTabToNewWindow { tab_id } => {
+                self.close_popup();
+                let Some(url) = self.tabs.iter().find(|t| t.id == tab_id).map(|t| t.url.clone()) else {
+                    return;
+                };
+                match spawn_new_window(&[url], self.dev_mode) {
+                    Ok(()) => {
+                        if self.tabs.len() <= 1 {
+                            let home = self.settings.home_url.clone();
+                            self.create_tab(&home, false, true, false);
+                        }
+                        self.close_tab(tab_id);
+                    }
+                    Err(err) => self.send_toast(&err, "error"),
+                }
+            }
+            UiCommand::SetTabGroup {
+                tab_id,
+                group_name,
+                group_color,
+            } => {
+                self.close_popup();
+                let clean_name: String = group_name.trim().chars().take(24).collect();
+                let clean_color = if group_color.trim().starts_with('#') && group_color.trim().len() == 7 {
+                    group_color.trim().to_string()
+                } else {
+                    "#3b82f6".to_string()
+                };
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    t.group_name = clean_name;
+                    t.group_color = if t.group_name.is_empty() {
+                        String::new()
+                    } else {
+                        clean_color
+                    };
+                }
+                self.session_dirty = true;
+                self.mark_shell_dirty();
+            }
+            UiCommand::UngroupTab { tab_id } => {
+                self.close_popup();
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    t.group_name.clear();
+                    t.group_color.clear();
+                }
+                self.session_dirty = true;
+                self.mark_shell_dirty();
+            }
             UiCommand::SwitchTab { tab_id } => {
                 self.close_popup();
                 self.switch_tab(tab_id);
@@ -224,10 +299,28 @@ impl BrowserApp {
             UiCommand::CloseTab { tab_id } => self.close_tab(tab_id),
             UiCommand::ReopenClosedTab => self.reopen_closed_tab(),
             UiCommand::DuplicateTab { tab_id } => {
-                if let Some(t) = self.tabs.iter().find(|t| t.id == tab_id) {
-                    let u = t.url.clone();
-                    let p = t.is_private;
-                    self.create_tab(&u, p, true, false);
+                if let Some((u, p, ws, gn, gc)) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .map(|t| {
+                        (
+                            t.url.clone(),
+                            t.is_private,
+                            t.workspace_id.clone(),
+                            t.group_name.clone(),
+                            t.group_color.clone(),
+                        )
+                    })
+                {
+                    let new_id = self.create_tab_in_workspace(&u, p, true, false, &ws);
+                    if !gn.is_empty() {
+                        if let Some(nt) = self.tabs.iter_mut().find(|t| t.id == new_id) {
+                            nt.group_name = gn;
+                            nt.group_color = gc;
+                        }
+                        self.mark_shell_dirty();
+                    }
                 }
             }
             UiCommand::PinTab { tab_id } => {
@@ -473,6 +566,32 @@ impl BrowserApp {
                         Err(err) => self.send_toast(&err, "error"),
                     }
                 }
+            }
+            UiCommand::InstallExtensionFromWebstore { input } => {
+                self.close_popup();
+                let Some(ext_id) = parse_chrome_webstore_id(&input) else {
+                    self.send_toast(
+                        self.tr(
+                            "URL hoặc ID Chrome Web Store không hợp lệ (cần link detail hoặc 32 ký tự a–p)",
+                            "Invalid Chrome Web Store URL or extension ID",
+                        ),
+                        "error",
+                    );
+                    return;
+                };
+                self.send_toast(
+                    self.tr(
+                        "Đang tải extension từ Chrome Web Store...",
+                        "Downloading extension from Chrome Web Store...",
+                    ),
+                    "info",
+                );
+                let ext_root = self.data_dir.join("extensions");
+                let tx = self.bg_tx.clone();
+                std::thread::spawn(move || {
+                    let res = download_and_unpack_webstore_crx(&ext_id, &ext_root);
+                    tx.emit(BgEvent::WebstoreExtensionDownloaded(res));
+                });
             }
             UiCommand::ToggleExtension { id, enabled } => {
                 if let Some(rt) = self.extensions_runtime.iter().find(|e| e.id == id) {
@@ -1173,6 +1292,197 @@ impl BrowserApp {
                 }
                 self.mark_shell_dirty();
             }
+            UiCommand::ExportPasswordsEncrypted { passphrase } => {
+                if passphrase.chars().count() < 6 {
+                    self.send_toast(
+                        self.tr(
+                            "Mật khẩu bảo vệ phải có ít nhất 6 ký tự",
+                            "Vault passphrase must be at least 6 characters",
+                        ),
+                        "error",
+                    );
+                    return;
+                }
+                let records: Vec<PortablePasswordRecord> = self
+                    .storage
+                    .list_saved_passwords()
+                    .into_iter()
+                    .filter_map(|p| {
+                        let password = decrypt_secret_dpapi(&p.password_enc).ok()?;
+                        Some(PortablePasswordRecord {
+                            origin: p.origin,
+                            username: p.username,
+                            password,
+                            updated_at: p.updated_at,
+                        })
+                    })
+                    .collect();
+                let Some(dest) = self.window.pick_password_vault_save() else {
+                    return;
+                };
+                let count = records.len();
+                match serde_json::to_vec(&records)
+                    .map_err(|e| e.to_string())
+                    .and_then(|json| encrypt_vault_payload(&json, &passphrase))
+                    .and_then(|enc| write_atomic(&dest, enc.as_bytes()).map_err(|e| e.to_string()))
+                {
+                    Ok(()) => {
+                        show_in_explorer(&dest.to_string_lossy());
+                        let msg = if self.is_en() {
+                            format!("Exported encrypted vault ({} password(s))", count)
+                        } else {
+                            format!("Đã sao lưu mã hóa {} mật khẩu", count)
+                        };
+                        self.send_toast(&msg, "success");
+                    }
+                    Err(err) => self.send_toast(&err, "error"),
+                }
+            }
+            UiCommand::ImportPasswordsEncrypted { passphrase } => {
+                if passphrase.is_empty() {
+                    self.send_toast(
+                        self.tr("Hãy nhập mật khẩu giải mã tệp sao lưu", "Enter backup passphrase"),
+                        "error",
+                    );
+                    return;
+                }
+                let Some(src) = self.window.pick_password_vault_open() else {
+                    return;
+                };
+                let Ok(raw) = std::fs::read_to_string(&src) else {
+                    self.send_toast(
+                        self.tr("Không đọc được tệp sao lưu", "Failed to read backup file"),
+                        "error",
+                    );
+                    return;
+                };
+                let records: Vec<PortablePasswordRecord> = match decrypt_vault_payload(&raw, &passphrase)
+                    .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
+                {
+                    Ok(v) => v,
+                    Err(err) => {
+                        self.send_toast(&err, "error");
+                        return;
+                    }
+                };
+                let mut imported = 0usize;
+                for rec in records {
+                    let Some(origin) = normalize_password_origin(&rec.origin) else {
+                        continue;
+                    };
+                    if rec.password.is_empty() {
+                        continue;
+                    }
+                    if let Ok(enc) = encrypt_secret_dpapi(&rec.password) {
+                        if self
+                            .storage
+                            .upsert_saved_password_with_timestamp(
+                                &origin,
+                                rec.username.trim(),
+                                &enc,
+                                rec.updated_at,
+                            )
+                            .is_ok()
+                        {
+                            imported += 1;
+                        }
+                    }
+                }
+                self.mark_shell_dirty();
+                self.refresh_open_internal_pages("passwords");
+                let msg = if self.is_en() {
+                    format!("Restored {} password(s) from encrypted vault", imported)
+                } else {
+                    format!("Đã khôi phục {} mật khẩu từ bản sao lưu", imported)
+                };
+                self.send_toast(&msg, "success");
+            }
+            UiCommand::ImportPasswordsCsv => {
+                let Some(src) = self.window.pick_passwords_csv_open() else {
+                    return;
+                };
+                let Ok(raw) = std::fs::read_to_string(&src) else {
+                    self.send_toast(
+                        self.tr("Không đọc được tệp mật khẩu đã chọn", "Failed to read selected password file"),
+                        "error",
+                    );
+                    return;
+                };
+                let parsed = parse_passwords_universal(&raw);
+                if parsed.is_empty() {
+                    self.send_toast(
+                        self.tr(
+                            "Không tìm thấy mật khẩu hợp lệ trong tệp CSV/JSON",
+                            "No valid password entries found in CSV/JSON export",
+                        ),
+                        "error",
+                    );
+                    return;
+                }
+                let mut imported = 0usize;
+                for rec in parsed {
+                    if let Ok(enc) = encrypt_secret_dpapi(&rec.password) {
+                        let ok = if rec.updated_at > 0 {
+                            self.storage
+                                .upsert_saved_password_with_timestamp(
+                                    &rec.origin,
+                                    rec.username.trim(),
+                                    &enc,
+                                    rec.updated_at,
+                                )
+                                .is_ok()
+                        } else {
+                            self.storage
+                                .upsert_saved_password(&rec.origin, rec.username.trim(), &enc)
+                                .is_ok()
+                        };
+                        if ok {
+                            imported += 1;
+                        }
+                    }
+                }
+                self.mark_shell_dirty();
+                self.refresh_open_internal_pages("passwords");
+                let msg = if self.is_en() {
+                    format!("Imported {} password(s) from browser export", imported)
+                } else {
+                    format!("Đã nhập {} mật khẩu từ tệp trình duyệt", imported)
+                };
+                self.send_toast(&msg, "success");
+            }
+            UiCommand::ExportPasswordsCsv => {
+                let records: Vec<PortablePasswordRecord> = self
+                    .storage
+                    .list_saved_passwords()
+                    .into_iter()
+                    .filter_map(|p| {
+                        let password = decrypt_secret_dpapi(&p.password_enc).ok()?;
+                        Some(PortablePasswordRecord {
+                            origin: p.origin,
+                            username: p.username,
+                            password,
+                            updated_at: p.updated_at,
+                        })
+                    })
+                    .collect();
+                let Some(dest) = self.window.pick_passwords_csv_save() else {
+                    return;
+                };
+                let count = records.len();
+                let csv = format_passwords_csv(&records);
+                match write_atomic(&dest, csv.as_bytes()) {
+                    Ok(()) => {
+                        show_in_explorer(&dest.to_string_lossy());
+                        let msg = if self.is_en() {
+                            format!("Exported {} password(s) to CSV", count)
+                        } else {
+                            format!("Đã xuất {} mật khẩu ra CSV", count)
+                        };
+                        self.send_toast(&msg, "success");
+                    }
+                    Err(err) => self.send_toast(&err.to_string(), "error"),
+                }
+            }
             _ => unreachable!(),
         }
     }
@@ -1318,6 +1628,61 @@ impl BrowserApp {
             UiCommand::CheckForUpdates => self.start_update_check(false),
             UiCommand::DownloadAndInstallUpdate => self.start_update_download(false),
             UiCommand::ApplyPendingUpdate => self.apply_pending_update(true),
+            UiCommand::PickSyncFolder => {
+                if let Some(dir) = self.window.pick_sync_folder() {
+                    self.settings.sync_folder_path = dir.to_string_lossy().to_string();
+                    let _ = self.storage.save_settings(&self.settings);
+                    self.mark_shell_dirty();
+                    self.refresh_open_internal_pages("settings");
+                    self.send_toast(
+                        self.tr("Đã chọn thư mục đồng bộ", "Selected sync folder"),
+                        "success",
+                    );
+                }
+            }
+            UiCommand::SetSyncPassphrase { passphrase } => {
+                let clean = passphrase.trim();
+                if clean.chars().count() < 6 {
+                    self.send_toast(
+                        self.tr(
+                            "Mật khẩu đồng bộ phải có ít nhất 6 ký tự",
+                            "Sync passphrase must be at least 6 characters",
+                        ),
+                        "error",
+                    );
+                    return;
+                }
+                match encrypt_secret_dpapi(clean).and_then(|enc| {
+                    self.storage
+                        .set_sync_passphrase_enc(&enc)
+                        .map_err(|e| e.to_string())
+                }) {
+                    Ok(()) => {
+                        self.has_sync_passphrase = true;
+                        self.mark_shell_dirty();
+                        self.refresh_open_internal_pages("settings");
+                        self.send_toast(
+                            self.tr("Đã lưu mật khẩu đồng bộ", "Saved sync passphrase"),
+                            "success",
+                        );
+                    }
+                    Err(err) => self.send_toast(&err, "error"),
+                }
+            }
+            UiCommand::ClearSyncPassphrase => {
+                let _ = self.storage.clear_sync_passphrase_enc();
+                self.has_sync_passphrase = false;
+                self.mark_shell_dirty();
+                self.refresh_open_internal_pages("settings");
+                self.send_toast(
+                    self.tr("Đã xóa mật khẩu đồng bộ", "Cleared sync passphrase"),
+                    "info",
+                );
+            }
+            UiCommand::SyncNow => {
+                self.close_popup();
+                self.run_sync_now(false);
+            }
             _ => unreachable!(),
         }
     }

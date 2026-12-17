@@ -8,6 +8,7 @@ use chrono::Utc;
 use crate::events::{AppEvent, GlanceAction, MiniplayerAction, PanelAction};
 use crate::ipc::{DownloadItem, HostEvent, UiCommand, UpdateStatusInfo};
 use crate::media_bridge::{build_enter_miniplayer_script, build_set_pinned_script};
+use crate::os_integration::spawn_new_window;
 use crate::security::{
     assess_download_risk, check_homograph_host, decrypt_secret_dpapi,
 };
@@ -16,10 +17,10 @@ use crate::storage::ExtensionMeta;
 use crate::urls::{build_blocked_url, internal_page_name, to_display_url, to_real_url};
 use crate::util::extract_host;
 use crate::webview::{
-    clear_browsing_data, close_controller, configure_virtual_host, download_pause,
-    execute_media_script, execute_script, move_focus_programmatic, navigate, refresh_extensions,
-    remove_document_created_script, set_controller_bounds, set_controller_parent,
-    set_controller_visible, set_memory_target_low, url_origin,
+    add_browser_extension, clear_browsing_data, close_controller, configure_virtual_host,
+    download_pause, execute_media_script, execute_script, move_focus_programmatic, navigate,
+    refresh_extensions, remove_document_created_script, set_controller_bounds,
+    set_controller_parent, set_controller_visible, set_memory_target_low, url_origin,
 };
 use crate::window::{
     set_process_eco_qos, TIMER_AUTO_UPDATE, TIMER_MEDIA_POLL, TIMER_SESSION_SAVE,
@@ -208,6 +209,14 @@ impl BrowserApp {
             }
             AppEvent::UpdateCheckCompleted(res) => self.on_update_check_completed(res),
             AppEvent::UpdateDownloadCompleted(res) => self.on_update_download_completed(res),
+            AppEvent::WebstoreExtensionDownloaded(res) => match res {
+                Ok(dir) => {
+                    if let Some(p7) = &self.profile7 {
+                        add_browser_extension(p7, &dir, self.tx.clone());
+                    }
+                }
+                Err(err) => self.send_toast(&err, "error"),
+            },
             AppEvent::ExtensionAdded(res) => match res {
                 Ok((id, name, path)) => {
                     let meta = ExtensionMeta {
@@ -554,20 +563,28 @@ impl BrowserApp {
         }
         self.window.stop_media_poll_timer();
         self.window.destroy_miniplayer();
-        if self.settings.clear_on_exit {
-            let _ = self.storage.clear_history();
-            let _ = self.storage.clear_downloads();
-            let _ = self.storage.clear_session_tabs();
-            if let Some(p7) = &self.profile7 {
-                clear_browsing_data(p7, true, true, true, self.tx.clone());
+        if !self.is_secondary_window {
+            if self.settings.clear_on_exit {
+                let _ = self.storage.clear_history();
+                let _ = self.storage.clear_downloads();
+                let _ = self.storage.clear_session_tabs();
+                if let Some(p7) = &self.profile7 {
+                    clear_browsing_data(p7, true, true, true, self.tx.clone());
+                }
+            } else {
+                self.save_session();
             }
-        } else {
-            self.save_session();
-        }
-        let total = self.adblock.read().unwrap().total_blocked_count();
-        self.storage.set_total_blocked(total);
-        if self.pending_update_installer.is_some() && !self.update_installer_launched {
-            self.apply_pending_update(false);
+            if self.settings.sync_auto_enabled
+                && !self.settings.sync_folder_path.trim().is_empty()
+                && self.has_sync_passphrase
+            {
+                self.run_sync_now(true);
+            }
+            let total = self.adblock.read().unwrap().total_blocked_count();
+            self.storage.set_total_blocked(total);
+            if self.pending_update_installer.is_some() && !self.update_installer_launched {
+                self.apply_pending_update(false);
+            }
         }
     }
 
@@ -1211,6 +1228,11 @@ impl BrowserApp {
             BrowserShortcut::NewTab => {
                 let home = self.settings.home_url.clone();
                 self.create_tab(&home, false, true, false);
+            }
+            BrowserShortcut::NewWindow => {
+                if let Err(err) = spawn_new_window(&[], self.dev_mode) {
+                    self.send_toast(&err, "error");
+                }
             }
             BrowserShortcut::CloseTab => self.close_tab(self.active_tab_id),
             BrowserShortcut::ReopenClosedTab => self.reopen_closed_tab(),

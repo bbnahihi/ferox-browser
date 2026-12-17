@@ -87,9 +87,10 @@ Instead of bundling a separate Chromium binary or delegating storage and content
 
 - **Chromium Rendering (`webview2-com` `0.39.1`)**: Hosts Edge WebView2 tabs with DevTools (`F12`), HTML5/CSS3/JS support, zoom controls, printing (`Ctrl+P`), and per-site permission and cookie management.
 - **Network & Cosmetic AdBlock (`adblock` `0.13.7`)**: Evaluates subresources in `WebResourceRequested`, injects cosmetic CSS rules on page load, ships offline baseline filters in `assets/default_filters.txt`, and refreshes 8 built-in filter lists (`EasyList`, `EasyPrivacy`, `Peter Lowe's Ad & Tracking List`, `uBlock Origin Quick Fixes`, `EasyList Cookie`, `URLHaus Malware Filter`, `Phishing Army Blocklist`, and `uBlock Origin Badware Risks`). Dedicated YouTube handling (`src/scripts/youtube_adblock.js`) strips `adPlacements`, `playerAds`, and `adSlots` payloads and mutes/fast-forwards SSAI streams. Whitelists, custom Adblock Plus rules, and blocked logs live at `ferox://adblock`.
-- **Chrome & Edge Extensions (Manifest V3)**: Enables `AreBrowserExtensionsEnabled` on the WebView2 profile, installs unpacked folders or `.zip`/`.crx` archives via `ferox://extensions`, displays pinned extension icons on the toolbar, and opens `chrome-extension://<id>/<default_popup>`. Includes `sample-extensions/dark-boost`.
-- **Password Manager (`ferox://passwords` & `src/security.rs`)**: Encrypts stored passwords per Windows user with DPAPI (`CryptProtectData` / `CryptUnprotectData` using `CRYPTPROTECT_UI_FORBIDDEN`, stored as `dpapi:<base64>`) inside SQLite table `saved_passwords`. WebView2's native password prompt is disabled; `src/scripts/password_bridge.js` captures login submissions on non-private tabs, derives the origin exclusively from WebView2 `Source`, omits plaintext passwords from `BrowserStateSnapshot`, and autofills forms only when the active tab matches the stored origin.
-- **Workspaces, Split View & Tab Sleeping**: Organizes vertical tabs into custom Workspaces (`Ctrl+Alt+Left` / `Ctrl+Alt+Right`), renders two tabs side by side in Split View (`Ctrl+Shift+S`), auto-hides top chrome (`Ctrl+Alt+T`), and exposes Command Palette (`Ctrl+K` / `Ctrl+Shift+P`), Side Panel (`Ctrl+Alt+P`), Reader Mode (`Ctrl+Alt+R`), Glance link preview, Clean URL copy (`Ctrl+Shift+C`), InPrivate tabs (`Ctrl+Shift+N`), Browser Lock (`Ctrl+Shift+L`), and automatic sleeping for inactive tabs.
+- **Chrome & Edge Extensions (Manifest V3)**: Enables `AreBrowserExtensionsEnabled` on the WebView2 profile, installs unpacked folders, `.zip`/`.crx` archives, or extensions directly from Chrome Web Store detail URLs / 32-character IDs (`src/extensions.rs`, `ferox://extensions`, and `#btnInstallWebstore` in the omnibox), displays pinned extension icons on the toolbar, and opens `chrome-extension://<id>/<default_popup>`. Includes `sample-extensions/dark-boost`.
+- **Password Manager v2 (`ferox://passwords`, `src/security.rs`, `src/scripts/password_bridge.js`)**: Encrypts stored passwords per Windows user with DPAPI (`CryptProtectData` / `CryptUnprotectData` using `CRYPTPROTECT_UI_FORBIDDEN`) in SQLite table `saved_passwords`, disables WebView2's built-in prompt, traverses open Shadow DOM roots and 2-step logins (`sessionStorage` fallback), imports `.csv`/`.json` exports from Zen, Firefox, Chrome, Edge, Brave, Cốc Cốc, Vivaldi, Opera, Bitwarden, 1Password, and KeePass (`parse_passwords_universal`), and exports/restores AES-256-GCM encrypted backups (`.feroxpass`, PBKDF2-HMAC-SHA256 `100,000` rounds).
+- **Multi-Window, Workspaces, Tab Folders & Split View**: Launches independent browser windows sharing the SQLite WAL database (`Ctrl+N`, `--new-window`, or tab context *Move tab to new window*), groups non-pinned tabs into collapsible colored Tab Folders (`ui/shell_sidebar.js`), organizes vertical tabs into Workspaces (`Ctrl+Alt+Left` / `Ctrl+Alt+Right`), renders two tabs side by side in Split View (`Ctrl+Shift+S`), auto-hides top chrome (`Ctrl+Alt+T`), and includes Command Palette (`Ctrl+K` / `Ctrl+Shift+P`), Side Panel (`Ctrl+Alt+P`), Reader Mode (`Ctrl+Alt+R`), Glance link preview, Clean URL copy (`Ctrl+Shift+C`), InPrivate tabs (`Ctrl+Shift+N`), Browser Lock (`Ctrl+Shift+L`), and inactive Tab Sleeping.
+- **Encrypted Folder Sync (`src/sync.rs`)**: Synchronizes bookmarks, passwords, workspaces, web panels, AdBlock rules/whitelists, and portable settings into a shared local or cloud-synced directory (`ferox-sync-v1.feroxsync`, encrypted with AES-256-GCM + PBKDF2-HMAC-SHA256), merging additions and newer password timestamps automatically on startup and primary window close when `sync_auto_enabled` is turned on.
 - **Frameless Video Miniplayer & Media Bar**: Controls playback and volume from `#zenMediaBar` at the bottom of the sidebar (`Ctrl+Shift+M`) or detaches active video into a borderless Always-on-Top Miniplayer (`Alt+P`) supporting drag-anywhere movement, 8-edge resizing, and hover HUD/timeline controls while the source page remains interactive.
 - **Silent Automatic Updates (`src/updater.rs` & `installer/ferox-browser.iss`)**: Checks GitHub Releases 8 seconds after launch and every 6 hours when `auto_update_app` is enabled, downloads the installer, verifies its SHA-256 hash against `SHA256SUMS.txt`, and executes Inno Setup silently (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS`, adding `/relaunch=1` when applying immediately or omitting it to apply quietly on window exit).
 - **Windows Integration & Browser Importer**: Enforces single-instance execution via Win32 mutex and forwards external URLs or local files over `WM_COPYDATA` (`src/os_integration.rs`). Registers under Windows Default Apps and discovers profiles via Registry (`StartMenuInternet`) and AppData (`src/importer/`) for Zen, Firefox, Cốc Cốc, Edge, Brave, Chrome, Comet, Vivaldi, Opera, and Arc, requiring explicit confirmation before reading temporary file copies. Supports Netscape Bookmarks HTML import/export.
@@ -174,6 +175,9 @@ Parsed by `src/os_integration.rs::parse_cli_args` and `src/main.rs::resolve_data
 
 # Launch an isolated development instance using the data-dev directory and dev window class
 .\target\release\ferox-browser.exe --dev
+
+# Open an additional browser window sharing the same profile and database
+.\target\release\ferox-browser.exe --new-window https://example.com
 ```
 
 ### Internal Pages
@@ -204,6 +208,7 @@ Defined in `src/shortcuts.rs::match_shortcut`:
 | Shortcut | Action |
 | :--- | :--- |
 | `Ctrl+T` | Open a new tab |
+| `Ctrl+N` | Open a new browser window |
 | `Ctrl+W` | Close current tab |
 | `Ctrl+Shift+T` | Reopen last closed tab |
 | `Ctrl+Shift+N` | Open InPrivate tab |
@@ -260,8 +265,9 @@ Defined in `src/shortcuts.rs::match_shortcut`:
 │   ├── adblock_engine.rs         # adblock-rust engine compilation, list updater, threat engine
 │   ├── extensions.rs             # Unpacked / ZIP / CRX extension extraction and manifest parsing
 │   ├── ipc.rs                    # UiCommand enums and BrowserStateSnapshot payloads
-│   ├── security.rs               # Windows DPAPI encryption/decryption and password autofill scripts
+│   ├── security.rs               # Windows DPAPI, AES-256-GCM vaults, CSV/JSON import, autofill scripts
 │   ├── shortcuts.rs              # Keyboard shortcut mapping
+│   ├── sync.rs                   # Encrypted folder/cloud sync engine (ferox-sync-v1.feroxsync)
 │   ├── ui_assets.rs              # Extracts embedded ui/ assets to disk for ferox.internal hosting
 │   ├── updater.rs                # GitHub Releases check, SHA-256 verification, silent installer launch
 │   └── main.rs                   # Entry point, single-instance lock, initialization, Win32 message loop
@@ -289,7 +295,7 @@ Defined in `src/shortcuts.rs::match_shortcut`:
 - **SQLite Database**: `%LOCALAPPDATA%\Ferox\FeroxBrowser\data\ferox.db` (tables for settings, bookmarks, history, downloads, workspaces, sessions, web panels, custom rules, filter list preferences, extensions, and `saved_passwords`).
 - **WebView2 Profile**: `%LOCALAPPDATA%\Ferox\FeroxBrowser\data\profile\` (isolated to `data-dev\` when `--dev` is passed).
 - **AdBlock Cache**: `%LOCALAPPDATA%\Ferox\FeroxBrowser\data\adblock\`.
-- **Credential Protection (`src/security.rs`)**: Passwords are encrypted using `CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN` and stored with a `dpapi:` Base64 prefix. Decryption via `CryptUnprotectData` happens on demand for `ferox://passwords`, clipboard copy, or `FillSavedPassword` after verifying `url_origin(&tab.url) == item.origin`.
+- **Credential & Sync Protection (`src/security.rs`, `src/sync.rs`)**: Passwords in SQLite are encrypted using `CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN` and stored with a `dpapi:` Base64 prefix; decryption via `CryptUnprotectData` happens on demand after verifying `url_origin(&tab.url) == item.origin`. Cross-device `.feroxpass` backups and `.feroxsync` files use PBKDF2-HMAC-SHA256 (`100,000` iterations) + `AES-256-GCM` (`aes-gcm` `0.10`).
 
 ---
 
@@ -320,7 +326,7 @@ cargo build --release
 | **Browser exits immediately with WebView2 error** | Microsoft Edge WebView2 Runtime is missing or corrupted | Install the Microsoft Edge WebView2 Evergreen Runtime (`x64`) |
 | **Build warning: `rc.exe not found ... skipping ferox.ico resource embedding`** | Windows SDK `rc.exe` is not on `PATH` or under `Windows Kits\10\bin\*\x64\` | Install Windows 10/11 SDK to embed the `.exe` icon; compilation still succeeds without it |
 | **Auto-update does not download or reports checksum mismatch** | Release lacks `FeroxBrowser-Setup-<version>-windows-x64.exe` or `SHA256SUMS.txt` has a UTF-8 BOM / wrong hash | Ensure `SHA256SUMS.txt` is UTF-8 without BOM and matches `Get-FileHash <installer> -Algorithm SHA256` |
-| **Saved passwords fail to appear or decrypt after copying `ferox.db` to another PC/user** | Windows DPAPI binds encryption keys to the local Windows user credentials | Export/re-enter passwords manually; encrypted rows in `saved_passwords` are non-portable across different Windows accounts |
+| **Saved passwords fail to appear or decrypt after copying `ferox.db` to another PC/user** | Windows DPAPI binds encryption keys to the local Windows user credentials | Export an encrypted `.feroxpass` backup or enable Encrypted Folder Sync (`ferox-sync-v1.feroxsync`) before switching machines |
 
 ---
 

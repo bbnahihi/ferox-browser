@@ -14,6 +14,8 @@ pub struct StoredSessionTab {
     pub is_pinned: bool,
     pub is_active: bool,
     pub workspace_id: String,
+    pub group_name: String,
+    pub group_color: String,
 }
 
 #[derive(Debug, Clone)]
@@ -62,7 +64,7 @@ impl Storage {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "temp_store", "MEMORY")?;
         conn.pragma_update(None, "cache_size", -4000)?;
-        conn.pragma_update(None, "busy_timeout", 3000)?;
+        conn.pragma_update(None, "busy_timeout", 5000)?;
         let storage = Self { conn };
         storage.init_schema()?;
         Ok(storage)
@@ -187,6 +189,8 @@ mod tests {
                 is_pinned: true,
                 is_active: false,
                 workspace_id: "default".into(),
+                group_name: String::new(),
+                group_color: String::new(),
             },
             StoredSessionTab {
                 title: "New Tab".into(),
@@ -194,6 +198,8 @@ mod tests {
                 is_pinned: false,
                 is_active: true,
                 workspace_id: "work".into(),
+                group_name: "Docs".into(),
+                group_color: "#22c55e".into(),
             },
         ])
         .unwrap();
@@ -202,6 +208,8 @@ mod tests {
         assert!(tabs[0].is_pinned);
         assert!(tabs[1].is_active);
         assert_eq!(tabs[1].workspace_id, "work");
+        assert_eq!(tabs[1].group_name, "Docs");
+        assert_eq!(tabs[1].group_color, "#22c55e");
     }
 
     #[test]

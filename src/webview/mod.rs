@@ -495,6 +495,7 @@ mod tests {
         assert!(is_browser_shortcut(0x43, true, true, false)); // Ctrl+Shift+C
         assert!(is_browser_shortcut(0x50, false, false, true)); // Alt+P
         assert!(is_browser_shortcut(0x54, true, false, false)); // Ctrl+T
+        assert!(is_browser_shortcut(0x4E, true, false, false)); // Ctrl+N
         assert!(is_browser_shortcut(0x42, true, true, false)); // Ctrl+Shift+B
         assert!(is_browser_shortcut(0x4C, true, true, false)); // Ctrl+Shift+L
         assert!(!is_browser_shortcut(0x4F, true, false, false)); // Ctrl+O not captured

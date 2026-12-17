@@ -17,8 +17,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, IFileOpenDialog, ShellExecuteW, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
-    FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog, ShellExecuteW,
+    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -39,6 +39,37 @@ pub(super) fn pick_open_file_dialog(
         };
         dialog.SetOptions(opts | extra).ok()?;
         dialog.SetTitle(title).ok()?;
+        if !filters.is_empty() {
+            let _ = dialog.SetFileTypes(filters);
+        }
+        if dialog.Show(Some(owner)).is_err() {
+            return None;
+        }
+        let item = dialog.GetResult().ok()?;
+        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path_str = pwstr.to_string().ok();
+        CoTaskMemFree(Some(pwstr.0 as *const _));
+        path_str.map(PathBuf::from)
+    }
+}
+
+pub(super) fn pick_save_file_dialog(
+    owner: HWND,
+    title: PCWSTR,
+    default_name: PCWSTR,
+    default_ext: PCWSTR,
+    filters: &[COMDLG_FILTERSPEC],
+) -> Option<PathBuf> {
+    unsafe {
+        let dialog: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dialog.GetOptions().ok()?;
+        dialog
+            .SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM)
+            .ok()?;
+        dialog.SetTitle(title).ok()?;
+        dialog.SetFileName(default_name).ok()?;
+        dialog.SetDefaultExtension(default_ext).ok()?;
         if !filters.is_empty() {
             let _ = dialog.SetFileTypes(filters);
         }

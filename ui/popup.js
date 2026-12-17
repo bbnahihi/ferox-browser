@@ -264,6 +264,7 @@ function renderMenu(state) {
 
   root.innerHTML = `<div role="menu">
     <button type="button" role="menuitem" class="menu-item" data-act="newtab"><span class="menu-item-label">${ICONS.plus}<span>${esc(t("newTab"))}</span></span><span class="menu-shortcut">Ctrl+T</span></button>
+    <button type="button" role="menuitem" class="menu-item" data-act="newwin"><span class="menu-item-label">${ICONS.plus}<span>${esc(t("newWindow"))}</span></span><span class="menu-shortcut">Ctrl+N</span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="private"><span class="menu-item-label">${ICONS.incognito}<span>${esc(t("privateTab"))}</span></span><span class="menu-shortcut">Ctrl+Shift+N</span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="palette"><span class="menu-item-label">${ICONS.command}<span>${esc(t("commandPalette"))}</span></span><span class="menu-shortcut">Ctrl+K</span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="split"><span class="menu-item-label">${ICONS.split}<span>${esc(t("splitView"))}</span></span><span class="menu-shortcut">Ctrl+Shift+S</span></button>
@@ -316,6 +317,7 @@ function renderMenu(state) {
     b.addEventListener("click", () => send("OpenInternalPage", { page: b.dataset.page }));
   });
   root.querySelector('[data-act="newtab"]').addEventListener("click", () => send("NewTab", { url: null, private: false }));
+  root.querySelector('[data-act="newwin"]')?.addEventListener("click", () => send("NewWindow", { url: null }));
   root.querySelector('[data-act="private"]').addEventListener("click", () => send("NewTab", { url: null, private: true }));
   root.querySelector('[data-act="palette"]').addEventListener("click", () => send("OpenCommandPalette"));
   root.querySelector('[data-act="split"]').addEventListener("click", () => send("ToggleSplitView"));
@@ -355,17 +357,32 @@ function renderMenu(state) {
   root.querySelector('[data-act="devtools"]').addEventListener("click", () => send("OpenDevTools"));
   root.querySelector('[data-act="lock"]')?.addEventListener("click", () => send("LockBrowser"));
   window.FEROX_ARM_CONFIRM(root.querySelector('[data-act="burn"]'), t("confirmBurnSession"), () => send("BurnSession"));
-  send("ResizePopup", { width: 295, height: Math.min(720, (state.has_pin ? 718 : 686) + Math.min(panels.length, 5) * 32) });
+  send("ResizePopup", { width: 295, height: Math.min(720, (state.has_pin ? 752 : 720) + Math.min(panels.length, 5) * 32) });
 }
+
+let tabFolderColor = "#3b82f6";
 
 function renderTabContext(state, tabId) {
   const tab = state.tabs.find((x) => x.id === tabId);
   if (!tab) return;
   const inSplit = Boolean(state.is_split_active && (tab.id === state.split_left_id || tab.id === state.split_right_id));
-  const otherWss = (state.workspaces || []).filter((w) => w.id !== (tab.workspace_id || "default"));
+  const tabWs = tab.workspace_id || "default";
+  const otherWss = (state.workspaces || []).filter((w) => w.id !== tabWs);
+  const existingGroups = [];
+  const seenGroups = new Set();
+  (state.tabs || []).forEach((x) => {
+    if (!x.is_pinned && (x.workspace_id || "default") === tabWs && x.group_name) {
+      if (!seenGroups.has(x.group_name)) {
+        seenGroups.add(x.group_name);
+        existingGroups.push({ name: x.group_name, color: x.group_color || "#3b82f6" });
+      }
+    }
+  });
+  const folderColors = ["#3b82f6", "#22c55e", "#a855f7", "#f59e0b", "#ef4444"];
 
   root.innerHTML = `<div role="menu">
     <button type="button" role="menuitem" class="menu-item" data-act="dup"><span>${esc(t("dupTab"))}</span></button>
+    <button type="button" role="menuitem" class="menu-item" data-act="move_newwin"><span class="menu-item-label">${ICONS.arrowRight}<span>${esc(t("moveTabNewWindow"))}</span></span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="copy_clean_url"><span class="menu-item-label">${ICONS.link}<span>${esc(t("copyCleanUrl"))}</span></span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="pin"><span>${esc(tab.is_pinned ? t("unpinTab") : t("pinTab"))}</span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="mute"><span>${esc(tab.is_muted ? t("unmuteTab") : t("muteTab"))}</span></button>
@@ -374,6 +391,21 @@ function renderTabContext(state, tabId) {
       ? `<button type="button" role="menuitem" class="menu-item" data-act="unsplit"><span class="menu-item-label">${ICONS.split}<span>${esc(t("splitClose"))}</span></span></button>`
       : `<button type="button" role="menuitem" class="menu-item" data-act="splitwith" ${tab.id === state.active_tab_id ? "disabled" : ""}><span class="menu-item-label">${ICONS.split}<span>${esc(t("splitWithTab"))}</span></span></button>`}
     <button type="button" role="menuitem" class="menu-item" data-act="sleep" ${tab.id === state.active_tab_id ? "disabled" : ""}><span class="menu-item-label">${ICONS.sleep}<span>${esc(t("sleepTab"))}</span></span></button>
+    ${!tab.is_pinned ? `
+      <div class="menu-sep" role="separator"></div>
+      <div class="popup-section-title">${esc(t("tabFolderSection"))}</div>
+      ${existingGroups.map((g) => `<button type="button" role="menuitem" class="menu-item" data-assign-group="${esc(g.name)}" data-assign-color="${esc(g.color)}"><span class="menu-item-label"><span class="vtab-group-dot" style="background:${esc(g.color)};"></span><span>${esc(g.name)}</span></span>${tab.group_name === g.name ? ICONS.check : ""}</button>`).join("")}
+      <form id="tabFolderForm" class="tab-folder-row">
+        <div style="display:flex;gap:4px;">
+          <input id="tabFolderInput" type="text" class="text-input" value="${esc(tab.group_name || "")}" placeholder="${esc(t("tabFolderNewPlaceholder"))}" maxlength="24" style="flex:1;min-width:0;padding:4px 7px;font-size:12px;" />
+          <button type="submit" class="btn-sm btn-primary">${esc(t("tabFolderAssignBtn"))}</button>
+        </div>
+        <div class="tab-folder-colors">
+          ${folderColors.map((c) => `<button type="button" class="tab-folder-color-dot ${tabFolderColor === c ? "active" : ""}" data-folder-color="${c}" style="background:${c};" aria-label="${c}"></button>`).join("")}
+          ${tab.group_name ? `<button type="button" id="btnUngroupTab" class="btn-sm" style="margin-left:auto;">${esc(t("tabFolderRemove"))}</button>` : ""}
+        </div>
+      </form>
+    ` : ""}
     ${otherWss.length > 0 ? `
       <div class="menu-sep" role="separator"></div>
       <div class="popup-section-title">${esc(t("wsMoveTab"))}</div>
@@ -384,6 +416,7 @@ function renderTabContext(state, tabId) {
     <button type="button" role="menuitem" class="menu-item" data-act="close" style="color:var(--danger);"><span>${esc(t("closeTabItem"))}</span><span class="menu-shortcut">Ctrl+W</span></button>
   </div>`;
   root.querySelector('[data-act="dup"]').addEventListener("click", () => { send("DuplicateTab", { tab_id: tabId }); send("ClosePopup"); });
+  root.querySelector('[data-act="move_newwin"]')?.addEventListener("click", () => send("MoveTabToNewWindow", { tab_id: tabId }));
   root.querySelector('[data-act="copy_clean_url"]')?.addEventListener("click", () => { send("CopyCleanUrl", { tab_id: tabId }); send("ClosePopup"); });
   root.querySelector('[data-act="pin"]').addEventListener("click", () => { send("PinTab", { tab_id: tabId }); send("ClosePopup"); });
   root.querySelector('[data-act="mute"]').addEventListener("click", () => { send("ToggleMuteTab", { tab_id: tabId }); send("ClosePopup"); });
@@ -391,14 +424,30 @@ function renderTabContext(state, tabId) {
   root.querySelector('[data-act="splitwith"]')?.addEventListener("click", () => send("SplitWithTab", { tab_id: tabId }));
   root.querySelector('[data-act="unsplit"]')?.addEventListener("click", () => send("CloseSplitView"));
   root.querySelector('[data-act="sleep"]').addEventListener("click", () => { send("SleepTab", { tab_id: tabId }); send("ClosePopup"); });
+  root.querySelectorAll("[data-assign-group]").forEach((b) => {
+    b.addEventListener("click", () => send("SetTabGroup", { tab_id: tabId, group_name: b.dataset.assignGroup, group_color: b.dataset.assignColor || tabFolderColor }));
+  });
+  root.querySelectorAll("[data-folder-color]").forEach((b) => {
+    b.addEventListener("click", () => {
+      tabFolderColor = b.dataset.folderColor;
+      root.querySelectorAll("[data-folder-color]").forEach((el) => el.classList.toggle("active", el.dataset.folderColor === tabFolderColor));
+    });
+  });
+  document.getElementById("tabFolderForm")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const val = document.getElementById("tabFolderInput")?.value?.trim() || "";
+    if (val) send("SetTabGroup", { tab_id: tabId, group_name: val, group_color: tabFolderColor });
+  });
+  document.getElementById("btnUngroupTab")?.addEventListener("click", () => send("UngroupTab", { tab_id: tabId }));
   root.querySelectorAll("[data-move-ws]").forEach((b) => {
     b.addEventListener("click", () => send("MoveTabToWorkspace", { tab_id: tabId, workspace_id: b.dataset.moveWs }));
   });
   root.querySelector('[data-act="reopen"]').addEventListener("click", () => { send("ReopenClosedTab"); send("ClosePopup"); });
   root.querySelector('[data-act="close"]').addEventListener("click", () => { send("CloseTab", { tab_id: tabId }); send("ClosePopup"); });
 
-  const extraH = otherWss.length > 0 ? 34 + otherWss.length * 34 : 0;
-  send("ResizePopup", { width: 245, height: 346 + extraH });
+  const folderH = tab.is_pinned ? 0 : 102 + existingGroups.length * 32;
+  const wsH = otherWss.length > 0 ? 34 + otherWss.length * 34 : 0;
+  send("ResizePopup", { width: 262, height: Math.min(700, 382 + folderH + wsH) });
 }
 
 const formatBytes = window.FEROX_FMT_BYTES;

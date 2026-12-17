@@ -9,6 +9,70 @@ let zmVolScrubbing = false;
 let zmDom = null;
 const essentialNodes = new Map();
 const vtabNodes = new Map();
+const vtabGroupNodes = new Map();
+
+function loadCollapsedGroups() {
+  try {
+    const raw = localStorage.getItem("feroxCollapsedGroups");
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+
+const collapsedGroups = loadCollapsedGroups();
+
+function saveCollapsedGroups() {
+  try {
+    localStorage.setItem("feroxCollapsedGroups", JSON.stringify(Array.from(collapsedGroups)));
+  } catch {}
+}
+
+function getOrCreateGroupBox(groupKey, groupName, groupColor) {
+  let box = vtabGroupNodes.get(groupKey);
+  if (!box) {
+    const wrap = document.createElement("div");
+    wrap.className = "vtab-group";
+
+    const header = document.createElement("button");
+    header.type = "button";
+    header.className = "vtab-group-header";
+
+    const dot = document.createElement("span");
+    dot.className = "vtab-group-dot";
+    const titleEl = document.createElement("span");
+    titleEl.className = "vtab-group-title";
+    const countEl = document.createElement("span");
+    countEl.className = "vtab-group-count";
+    const chev = document.createElement("span");
+    chev.className = "vtab-group-chevron";
+    chev.innerHTML = ICONS.chevronDown || "▾";
+
+    header.appendChild(dot);
+    header.appendChild(titleEl);
+    header.appendChild(countEl);
+    header.appendChild(chev);
+
+    const body = document.createElement("div");
+    body.className = "vtab-group-body";
+
+    header.addEventListener("click", () => {
+      if (collapsedGroups.has(groupKey)) collapsedGroups.delete(groupKey);
+      else collapsedGroups.add(groupKey);
+      saveCollapsedGroups();
+      wrap.classList.toggle("collapsed", collapsedGroups.has(groupKey));
+    });
+
+    wrap.appendChild(header);
+    wrap.appendChild(body);
+    box = { wrap, dot, titleEl, countEl, body };
+    vtabGroupNodes.set(groupKey, box);
+  }
+  box.dot.style.background = groupColor || "#3b82f6";
+  if (box.titleEl.textContent !== groupName) box.titleEl.textContent = groupName;
+  return box;
+}
 
 function setRangeVisualPct(rangeEl, value, maxVal) {
   if (!rangeEl) return;
@@ -548,9 +612,11 @@ function renderSidebar(s, lang) {
       tab.is_playing_audio ? 1 : 0,
       tab.in_miniplayer ? 1 : 0,
       tab.workspace_id || "default",
+      tab.group_name || "",
+      tab.group_color || "",
       tab.favicon_url,
       tab.title || tab.url,
-    ].join("|")).join(";;") + "::" + lang;
+    ].join("|")).join(";;") + "::" + Array.from(collapsedGroups).join(",") + "::" + lang;
 
   if (sig === lastSidebarSig) return;
   lastSidebarSig = sig;
@@ -610,6 +676,27 @@ function renderSidebar(s, lang) {
   const desiredList = [];
   const globalIndexById = new Map();
   s.tabs.forEach((x, idx) => globalIndexById.set(x.id, idx));
+
+  const groupBuckets = new Map();
+  const groupCounts = new Map();
+  const groupHasActive = new Map();
+  const activeGroupKeys = new Set();
+
+  regular.forEach((tab) => {
+    const gn = (tab.group_name || "").trim();
+    if (gn) {
+      const gk = `${activeWsId}::${gn}`;
+      activeGroupKeys.add(gk);
+      groupCounts.set(gk, (groupCounts.get(gk) || 0) + 1);
+      if (tab.id === s.active_tab_id) groupHasActive.set(gk, true);
+    }
+  });
+  for (const [gk, box] of vtabGroupNodes.entries()) {
+    if (!activeGroupKeys.has(gk)) {
+      box.wrap.remove();
+      vtabGroupNodes.delete(gk);
+    }
+  }
 
   regular.forEach((tab) => {
     const globalIdx = globalIndexById.get(tab.id);
@@ -689,8 +776,31 @@ function renderSidebar(s, lang) {
       closeBtn.setAttribute("aria-label", closeAria);
     }
 
-    desiredList.push(item);
+    const gn = (tab.group_name || "").trim();
+    if (gn) {
+      const gk = `${activeWsId}::${gn}`;
+      let arr = groupBuckets.get(gk);
+      if (!arr) {
+        const box = getOrCreateGroupBox(gk, gn, tab.group_color);
+        box.countEl.textContent = String(groupCounts.get(gk) || 1);
+        if (groupHasActive.get(gk) && collapsedGroups.has(gk)) {
+          collapsedGroups.delete(gk);
+          saveCollapsedGroups();
+        }
+        box.wrap.classList.toggle("collapsed", collapsedGroups.has(gk));
+        arr = [];
+        groupBuckets.set(gk, arr);
+        desiredList.push(box.wrap);
+      }
+      arr.push(item);
+    } else {
+      desiredList.push(item);
+    }
   });
+  for (const [gk, items] of groupBuckets.entries()) {
+    const box = vtabGroupNodes.get(gk);
+    if (box) syncOrder(box.body, items);
+  }
   syncOrder(list, desiredList);
 
   if (hadFocusInList) {

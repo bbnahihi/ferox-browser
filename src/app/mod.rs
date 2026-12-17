@@ -152,9 +152,12 @@ pub struct BrowserApp {
     pub(super) privacy_seed: u64,
     pub(super) pin_hash: Option<String>,
     pub(super) pending_password_save: Option<PendingPasswordSave>,
+    pub(super) has_sync_passphrase: bool,
     pub(super) is_locked: bool,
     pub(super) restart_required: bool,
     pub(super) restart_requested: Arc<AtomicBool>,
+    pub(super) dev_mode: bool,
+    pub(super) is_secondary_window: bool,
 }
 
 impl BrowserApp {
@@ -170,6 +173,8 @@ impl BrowserApp {
         startup_urls: Vec<String>,
         tx: EventSender,
         restart_requested: Arc<AtomicBool>,
+        dev_mode: bool,
+        is_secondary_window: bool,
     ) -> Result<Self, String> {
         let downloads = storage.list_downloads();
         let bookmarks_cache = storage.list_bookmarks();
@@ -214,7 +219,8 @@ impl BrowserApp {
         apply_tracking_prevention(&shell_wv, &settings.tracking_prevention);
         window.set_window_theme(settings.theme == "light");
         let pin_hash = storage.get_pin_hash();
-        let initial_locked = settings.pin_lock_on_startup && pin_hash.is_some();
+        let has_sync_passphrase = storage.get_sync_passphrase_enc().is_some();
+        let initial_locked = !is_secondary_window && settings.pin_lock_on_startup && pin_hash.is_some();
         let security_state = Arc::new(RwLock::new(RuntimeSecurityState::from_settings(&settings)));
         let gpc_enabled_flag = Arc::new(AtomicBool::new(settings.gpc_enabled));
         let privacy_seed = generate_session_seed();
@@ -316,9 +322,12 @@ impl BrowserApp {
             privacy_seed,
             pin_hash,
             pending_password_save: None,
+            has_sync_passphrase,
             is_locked: initial_locked,
             restart_required: false,
             restart_requested,
+            dev_mode,
+            is_secondary_window,
         };
 
         app.update_layout();
@@ -331,16 +340,23 @@ impl BrowserApp {
             refresh_extensions(p7, app.tx.clone());
         }
 
-        // Auto-fetch full EasyList/EasyPrivacy/PeterLowe on background thread if not yet cached
-        let should_fetch = {
-            let guard = app.adblock.read().unwrap();
-            app.settings.auto_update_lists && !guard.has_cached_lists()
-        };
-        if should_fetch {
-            app.start_filter_list_update();
-        }
-        if app.settings.auto_update_app {
-            app.window.start_auto_update_timer(8_000);
+        if !app.is_secondary_window {
+            let should_fetch = {
+                let guard = app.adblock.read().unwrap();
+                app.settings.auto_update_lists && !guard.has_cached_lists()
+            };
+            if should_fetch {
+                app.start_filter_list_update();
+            }
+            if app.settings.auto_update_app {
+                app.window.start_auto_update_timer(8_000);
+            }
+            if app.settings.sync_auto_enabled
+                && !app.settings.sync_folder_path.trim().is_empty()
+                && app.has_sync_passphrase
+            {
+                app.run_sync_now(true);
+            }
         }
 
         Ok(app)

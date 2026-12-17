@@ -42,6 +42,7 @@ const dom = {
   omniboxLock: el("omniboxLock"),
   omniboxInput: el("omniboxInput"),
   zoomPill: el("zoomPill"),
+  btnInstallWebstore: el("btnInstallWebstore"),
   btnPasswords: el("btnPasswords"),
   btnReader: el("btnReader"),
   btnBookmark: el("btnBookmark"),
@@ -322,6 +323,17 @@ function renderToolbar(s, langChanged) {
   }
 
   const active = s.tabs.find((tItem) => tItem.id === s.active_tab_id);
+  if (dom.btnInstallWebstore) {
+    const isWebstoreUrl = Boolean(
+      active?.url &&
+      /^https:\/\/(?:chromewebstore\.google\.com\/detail\/|chrome\.google\.com\/webstore\/detail\/).*[\/=]([a-p]{32})(?:[/?#]|$)/i.test(active.url)
+    );
+    dom.btnInstallWebstore.hidden = !isWebstoreUrl;
+    if (isWebstoreUrl) {
+      dom.btnInstallWebstore.innerHTML = `${ICONS.puzzle}<span>${esc(t("webstoreOmniboxPill"))}</span>`;
+      dom.btnInstallWebstore.title = t("webstoreInstallBtn");
+    }
+  }
   if (!active) return;
 
   const sameTab = active.id === prevActiveTabId;
@@ -582,6 +594,12 @@ dom.btnReload.addEventListener("click", () => {
 });
 dom.btnHome.addEventListener("click", () => send("Home"));
 dom.zoomPill.addEventListener("click", () => send("ZoomReset"));
+dom.btnInstallWebstore?.addEventListener("click", () => {
+  const active = state?.tabs?.find((x) => x.id === state.active_tab_id);
+  if (active?.url) {
+    send("InstallExtensionFromWebstore", { input: active.url });
+  }
+});
 dom.btnPasswords?.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "passwords", 330, 260));
 dom.btnReader.addEventListener("click", () => send("ToggleReaderMode"));
 dom.btnBookmark.addEventListener("click", () => send("ToggleBookmark"));

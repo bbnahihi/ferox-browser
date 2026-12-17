@@ -3,7 +3,11 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use pbkdf2::pbkdf2_hmac;
+use sha2::Sha256;
 use url::Url;
 use windows::Win32::Foundation::{LocalFree, HLOCAL};
 use windows::Win32::Security::Cryptography::{
@@ -567,6 +571,348 @@ pub fn decrypt_secret_dpapi(encoded: &str) -> Result<String, String> {
 
 pub const PASSWORD_BRIDGE_SCRIPT: &str = include_str!("scripts/password_bridge.js");
 
+const VAULT_FORMAT: &str = "ferox-vault-v1";
+const VAULT_PBKDF2_ITERS: u32 = 100_000;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct VaultEnvelope {
+    format: String,
+    kdf: String,
+    iterations: u32,
+    salt: String,
+    nonce: String,
+    ciphertext: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PortablePasswordRecord {
+    pub origin: String,
+    pub username: String,
+    pub password: String,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+pub fn encrypt_vault_payload(plaintext: &[u8], passphrase: &str) -> Result<String, String> {
+    if passphrase.chars().count() < 6 {
+        return Err("Mật khẩu bảo vệ phải có ít nhất 6 ký tự".into());
+    }
+    let mut salt = [0u8; 16];
+    let mut nonce_bytes = [0u8; 12];
+    getrandom::getrandom(&mut salt).map_err(|e| format!("Lỗi sinh salt ngẫu nhiên: {}", e))?;
+    getrandom::getrandom(&mut nonce_bytes)
+        .map_err(|e| format!("Lỗi sinh nonce ngẫu nhiên: {}", e))?;
+
+    let mut key = [0u8; 32];
+    pbkdf2_hmac::<Sha256>(passphrase.as_bytes(), &salt, VAULT_PBKDF2_ITERS, &mut key);
+
+    let cipher =
+        Aes256Gcm::new_from_slice(&key).map_err(|e| format!("Không khởi tạo được AES-GCM: {}", e))?;
+    let ciphertext = cipher
+        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext)
+        .map_err(|e| format!("Mã hóa vault thất bại: {}", e))?;
+
+    let env = VaultEnvelope {
+        format: VAULT_FORMAT.to_string(),
+        kdf: "pbkdf2-sha256".to_string(),
+        iterations: VAULT_PBKDF2_ITERS,
+        salt: B64.encode(salt),
+        nonce: B64.encode(nonce_bytes),
+        ciphertext: B64.encode(ciphertext),
+    };
+    serde_json::to_string_pretty(&env).map_err(|e| format!("Lỗi serialize vault: {}", e))
+}
+
+pub fn decrypt_vault_payload(encoded_json: &str, passphrase: &str) -> Result<Vec<u8>, String> {
+    if passphrase.is_empty() {
+        return Err("Vui lòng nhập mật khẩu giải mã".into());
+    }
+    let env: VaultEnvelope =
+        serde_json::from_str(encoded_json).map_err(|_| "Định dạng tệp mã hóa không hợp lệ".to_string())?;
+    if env.format != VAULT_FORMAT || env.kdf != "pbkdf2-sha256" {
+        return Err("Phiên bản hoặc thuật toán vault không được hỗ trợ".into());
+    }
+    if !(10_000..=2_000_000).contains(&env.iterations) {
+        return Err("Số vòng PBKDF2 không hợp lệ".into());
+    }
+    let salt = B64
+        .decode(env.salt.trim())
+        .map_err(|_| "Salt Base64 không hợp lệ".to_string())?;
+    let nonce_bytes = B64
+        .decode(env.nonce.trim())
+        .map_err(|_| "Nonce Base64 không hợp lệ".to_string())?;
+    if nonce_bytes.len() != 12 {
+        return Err("Độ dài nonce AES-GCM phải là 12 byte".to_string());
+    }
+    let ciphertext = B64
+        .decode(env.ciphertext.trim())
+        .map_err(|_| "Dữ liệu mã hóa Base64 không hợp lệ".to_string())?;
+
+    let mut key = [0u8; 32];
+    pbkdf2_hmac::<Sha256>(passphrase.as_bytes(), &salt, env.iterations, &mut key);
+    let cipher =
+        Aes256Gcm::new_from_slice(&key).map_err(|e| format!("Không khởi tạo được AES-GCM: {}", e))?;
+    cipher
+        .decrypt(Nonce::from_slice(&nonce_bytes), ciphertext.as_ref())
+        .map_err(|_| "Sai mật khẩu bảo vệ hoặc tệp dữ liệu đã bị chỉnh sửa".to_string())
+}
+
+fn detect_csv_separator(clean: &str) -> char {
+    let first_line = clean.lines().next().unwrap_or("");
+    let commas = first_line.matches(',').count();
+    let semis = first_line.matches(';').count();
+    let tabs = first_line.matches('\t').count();
+    if tabs > commas && tabs >= semis {
+        '\t'
+    } else if semis > commas {
+        ';'
+    } else {
+        ','
+    }
+}
+
+fn parse_csv_rows(text: &str) -> Vec<Vec<String>> {
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let sep = detect_csv_separator(clean);
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut chars = clean.chars().peekable();
+    let mut in_quotes = false;
+
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(c);
+            }
+        } else {
+            match c {
+                '"' if field.is_empty() => in_quotes = true,
+                ch if ch == sep => {
+                    row.push(std::mem::take(&mut field));
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    row.push(std::mem::take(&mut field));
+                    rows.push(std::mem::take(&mut row));
+                }
+                '\n' => {
+                    row.push(std::mem::take(&mut field));
+                    rows.push(std::mem::take(&mut row));
+                }
+                other => field.push(other),
+            }
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
+fn parse_import_timestamp(raw: &str) -> i64 {
+    let Ok(v) = raw.trim().parse::<i64>() else {
+        return 0;
+    };
+    if v > 10_000_000_000 {
+        v / 1000
+    } else if v > 0 {
+        v
+    } else {
+        0
+    }
+}
+
+pub fn parse_passwords_csv(csv_text: &str) -> Vec<PortablePasswordRecord> {
+    let rows = parse_csv_rows(csv_text);
+    let Some(header) = rows.first() else {
+        return Vec::new();
+    };
+    let mut url_idx = None;
+    let mut user_idx = None;
+    let mut pass_idx = None;
+    let mut ts_idx = None;
+
+    for (idx, col) in header.iter().enumerate() {
+        match col.trim().to_ascii_lowercase().as_str() {
+            "url" | "origin" | "hostname" | "website" | "formsubmiturl" | "login_uri" | "uri"
+            | "signon_realm" => {
+                url_idx.get_or_insert(idx);
+            }
+            "username" | "user" | "login" | "email" | "usernamevalue" | "login_username"
+            | "login name" | "account" => {
+                user_idx.get_or_insert(idx);
+            }
+            "password" | "pass" | "passwordvalue" | "login_password" => {
+                pass_idx.get_or_insert(idx);
+            }
+            "timepasswordchanged" | "updated_at" => {
+                ts_idx.get_or_insert(idx);
+            }
+            _ => {}
+        }
+    }
+
+    let (Some(ui), Some(pi)) = (url_idx, pass_idx) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for r in rows.iter().skip(1) {
+        let Some(raw_url) = r.get(ui).map(|s| s.trim()) else {
+            continue;
+        };
+        let Some(origin) = normalize_password_origin(raw_url) else {
+            continue;
+        };
+        let password = r.get(pi).cloned().unwrap_or_default();
+        if password.is_empty() {
+            continue;
+        }
+        let username = user_idx
+            .and_then(|i| r.get(i))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let updated_at = ts_idx
+            .and_then(|i| r.get(i))
+            .map(|s| parse_import_timestamp(s))
+            .unwrap_or(0);
+        out.push(PortablePasswordRecord {
+            origin,
+            username,
+            password,
+            updated_at,
+        });
+    }
+    out
+}
+
+pub fn parse_passwords_universal(raw_text: &str) -> Vec<PortablePasswordRecord> {
+    let trimmed = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text).trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            let mut out = Vec::new();
+            if let Some(items) = val.get("items").and_then(|v| v.as_array()) {
+                for item in items {
+                    let Some(login) = item.get("login") else {
+                        continue;
+                    };
+                    let password = login
+                        .get("password")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    if password.is_empty() {
+                        continue;
+                    }
+                    let username = login
+                        .get("username")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
+                    let raw_uri = login
+                        .get("uris")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| arr.iter().find_map(|u| u.get("uri").and_then(|s| s.as_str())))
+                        .unwrap_or_default();
+                    if let Some(origin) = normalize_password_origin(raw_uri) {
+                        out.push(PortablePasswordRecord {
+                            origin,
+                            username,
+                            password,
+                            updated_at: 0,
+                        });
+                    }
+                }
+                return out;
+            }
+            if let Some(arr) = val.as_array() {
+                for item in arr {
+                    let raw_url = item
+                        .get("origin")
+                        .or_else(|| item.get("url"))
+                        .or_else(|| item.get("uri"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default();
+                    let Some(origin) = normalize_password_origin(raw_url) else {
+                        continue;
+                    };
+                    let password = item
+                        .get("password")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    if password.is_empty() {
+                        continue;
+                    }
+                    let username = item
+                        .get("username")
+                        .or_else(|| item.get("user"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
+                    let updated_at = item
+                        .get("updated_at")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    out.push(PortablePasswordRecord {
+                        origin,
+                        username,
+                        password,
+                        updated_at,
+                    });
+                }
+                return out;
+            }
+        }
+    }
+    parse_passwords_csv(raw_text)
+}
+
+fn escape_csv_cell(val: &str) -> String {
+    if val.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", val.replace('"', "\"\""))
+    } else {
+        val.to_string()
+    }
+}
+
+pub fn format_passwords_csv(items: &[PortablePasswordRecord]) -> String {
+    let mut out = String::from("name,url,username,password\n");
+    for item in items {
+        let host = extract_host(&item.origin);
+        let name = if host.is_empty() {
+            item.origin.as_str()
+        } else {
+            host.as_str()
+        };
+        out.push_str(&escape_csv_cell(name));
+        out.push(',');
+        out.push_str(&escape_csv_cell(&item.origin));
+        out.push(',');
+        out.push_str(&escape_csv_cell(&item.username));
+        out.push(',');
+        out.push_str(&escape_csv_cell(&item.password));
+        out.push('\n');
+    }
+    out
+}
+
 pub fn build_fill_password_script(username: &str, password: &str) -> String {
     let u_json = serde_json::to_string(username).unwrap_or_else(|_| "\"\"".to_string());
     let p_json = serde_json::to_string(password).unwrap_or_else(|_| "\"\"".to_string());
@@ -581,18 +927,44 @@ pub fn build_fill_password_script(username: &str, password: &str) -> String {
     el.dispatchEvent(new Event('input', {{ bubbles: true }}));
     el.dispatchEvent(new Event('change', {{ bubbles: true }}));
   }}
-  const pws = Array.from(document.querySelectorAll('input[type="password"]'))
-    .filter((el) => !el.disabled && getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden');
-  const targetPw = pws[0] || document.querySelector('input[type="password"]');
-  if (!targetPw) return false;
+  function isVis(el) {{
+    if (!el || el.disabled || el.type === 'hidden') return false;
+    const st = getComputedStyle(el);
+    return st.display !== 'none' && st.visibility !== 'hidden';
+  }}
+  function querySelectorAllDeep(root, sel) {{
+    const out = [];
+    const seen = new Set();
+    function walk(node) {{
+      if (!node || seen.has(node)) return;
+      seen.add(node);
+      if (node.querySelectorAll) {{
+        node.querySelectorAll(sel).forEach((el) => out.push(el));
+        node.querySelectorAll('*').forEach((el) => {{
+          if (el.shadowRoot) walk(el.shadowRoot);
+        }});
+      }}
+    }}
+    walk(root || document);
+    return out;
+  }}
+  const pws = querySelectorAllDeep(document, 'input[type="password"]').filter(isVis);
+  const targetPw = pws[0] || querySelectorAllDeep(document, 'input[type="password"]')[0];
+  if (!targetPw) {{
+    if (!U) return false;
+    const userInputs = querySelectorAllDeep(document, 'input[type="email"], input[type="text"], input:not([type]), input[type="tel"]').filter(isVis);
+    if (!userInputs[0]) return false;
+    setVal(userInputs[0], U);
+    return true;
+  }}
   if (U) {{
-    const scope = targetPw.form || document;
-    const all = Array.from(scope.querySelectorAll('input'));
+    const scope = targetPw.form || targetPw.getRootNode?.() || document;
+    const all = querySelectorAllDeep(scope, 'input');
     const idx = all.indexOf(targetPw);
     for (let i = (idx >= 0 ? idx - 1 : all.length - 1); i >= 0; i--) {{
       const el = all[i];
       const t = (el.type || 'text').toLowerCase();
-      if (!el.disabled && (t === 'email' || t === 'text' || t === 'tel') && getComputedStyle(el).display !== 'none') {{
+      if (isVis(el) && (t === 'email' || t === 'text' || t === 'tel')) {{
         setVal(el, U);
         break;
       }}
@@ -760,5 +1132,68 @@ mod tests {
             Some("http://localhost:3000")
         );
         assert!(normalize_password_origin("javascript:alert(1)").is_none());
+    }
+
+    #[test]
+    fn vault_payload_roundtrip_and_tamper_rejected() {
+        let secret = b"{\"hello\":\"ferox\"}";
+        let encoded = encrypt_vault_payload(secret, "strongPass!99").unwrap();
+        assert_eq!(decrypt_vault_payload(&encoded, "strongPass!99").unwrap(), secret);
+        assert!(decrypt_vault_payload(&encoded, "wrongPass!99").is_err());
+
+        let mut val: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        val["ciphertext"] = serde_json::Value::String("AAAA".to_string());
+        assert!(decrypt_vault_payload(&val.to_string(), "strongPass!99").is_err());
+        assert!(encrypt_vault_payload(secret, "123").is_err());
+    }
+
+    #[test]
+    fn password_csv_parse_and_format_roundtrip() {
+        let sample = "\u{feff}name,url,username,password\n\
+            \"GitHub, Inc.\",https://github.com/login,\"user@example.com\",\"pa\"\"ss,word\"\n\
+            Invalid,javascript:alert(1),bob,123\n";
+        let parsed = parse_passwords_csv(sample);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].origin, "https://github.com");
+        assert_eq!(parsed[0].username, "user@example.com");
+        assert_eq!(parsed[0].password, "pa\"ss,word");
+
+        let exported = format_passwords_csv(&parsed);
+        let reparsed = parse_passwords_csv(&exported);
+        assert_eq!(reparsed, parsed);
+    }
+
+    #[test]
+    fn universal_password_parser_handles_zen_bitwarden_and_semicolon() {
+        let zen_csv = "url,username,password,httpRealm,formActionOrigin,guid,timeCreated,timeLastUsed,timePasswordChanged\n\
+            https://accounts.google.com,nam@example.com,zenPass!1,,,{111},1700000000000,1700000100000,1700000200000\n";
+        let zen = parse_passwords_universal(zen_csv);
+        assert_eq!(zen.len(), 1);
+        assert_eq!(zen[0].origin, "https://accounts.google.com");
+        assert_eq!(zen[0].username, "nam@example.com");
+        assert_eq!(zen[0].password, "zenPass!1");
+        assert_eq!(zen[0].updated_at, 1_700_000_200);
+
+        let bw_csv = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n\
+            ,,login,GitLab,,,,https://gitlab.com/users/sign_in,dev@gitlab.com,glPass!2,\n";
+        let bw = parse_passwords_universal(bw_csv);
+        assert_eq!(bw.len(), 1);
+        assert_eq!(bw[0].origin, "https://gitlab.com");
+        assert_eq!(bw[0].username, "dev@gitlab.com");
+        assert_eq!(bw[0].password, "glPass!2");
+
+        let bw_json = r#"{"encrypted":false,"items":[{"login":{"username":"bw@ex.com","password":"secretBW","uris":[{"uri":"https://vault.example.org/login"}]}}]}"#;
+        let bwj = parse_passwords_universal(bw_json);
+        assert_eq!(bwj.len(), 1);
+        assert_eq!(bwj[0].origin, "https://vault.example.org");
+        assert_eq!(bwj[0].username, "bw@ex.com");
+        assert_eq!(bwj[0].password, "secretBW");
+
+        let semi_csv = "url;username;password\nhttps://semi.example.com;alice;pass;semi\n";
+        let semi = parse_passwords_universal(semi_csv);
+        assert_eq!(semi.len(), 1);
+        assert_eq!(semi[0].origin, "https://semi.example.com");
+        assert_eq!(semi[0].username, "alice");
+        assert_eq!(semi[0].password, "pass");
     }
 }

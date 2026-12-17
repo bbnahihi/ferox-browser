@@ -12,6 +12,7 @@ mod reader_mode;
 mod security;
 mod shortcuts;
 mod storage;
+mod sync;
 mod ui_assets;
 mod updater;
 mod url_cleaner;
@@ -57,9 +58,13 @@ fn resolve_data_dir(dev_mode: bool) -> PathBuf {
 
 fn main() {
     let cli = os_integration::parse_cli_args(std::env::args().skip(1));
-    let instance_guard = match os_integration::acquire_single_instance(&cli.urls, cli.dev_mode) {
-        os_integration::StartupInstance::Primary(guard) => guard,
-        os_integration::StartupInstance::ForwardedToExisting => return,
+    let instance_guard = if cli.new_window {
+        None
+    } else {
+        match os_integration::acquire_single_instance(&cli.urls, cli.dev_mode) {
+            os_integration::StartupInstance::Primary(guard) => Some(guard),
+            os_integration::StartupInstance::ForwardedToExisting => return,
+        }
     };
 
     BrowserWindow::init_dpi();
@@ -135,6 +140,8 @@ fn main() {
         cli.urls,
         tx,
         Arc::clone(&restart_requested),
+        cli.dev_mode,
+        cli.new_window,
     ) {
         Ok(a) => a,
         Err(err) => {

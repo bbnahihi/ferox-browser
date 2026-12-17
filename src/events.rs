@@ -123,6 +123,7 @@ pub enum AppEvent {
     },
     UpdateCheckCompleted(Result<UpdateReleaseInfo, String>),
     UpdateDownloadCompleted(Result<PathBuf, String>),
+    WebstoreExtensionDownloaded(Result<PathBuf, String>),
     ExtensionAdded(Result<(String, String, String), String>),
     ExtensionsRefreshed(Vec<ExtensionRuntime>),
     ExtensionRemoved(String),
@@ -226,6 +227,7 @@ pub enum BgEvent {
     },
     UpdateCheckCompleted(Result<UpdateReleaseInfo, String>),
     UpdateDownloadCompleted(Result<PathBuf, String>),
+    WebstoreExtensionDownloaded(Result<PathBuf, String>),
 }
 
 impl From<BgEvent> for AppEvent {
@@ -241,6 +243,7 @@ impl From<BgEvent> for AppEvent {
             },
             BgEvent::UpdateCheckCompleted(res) => Self::UpdateCheckCompleted(res),
             BgEvent::UpdateDownloadCompleted(res) => Self::UpdateDownloadCompleted(res),
+            BgEvent::WebstoreExtensionDownloaded(res) => Self::WebstoreExtensionDownloaded(res),
         }
     }
 }

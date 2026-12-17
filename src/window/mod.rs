@@ -49,7 +49,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use self::chrome_header::{
     GlancePaintState, MiniplayerPaintState, PanelPaintState, SplitPaintState,
 };
-use self::dialogs::pick_open_file_dialog;
+use self::dialogs::{pick_open_file_dialog, pick_save_file_dialog};
 use self::layout::{compute_docked_layout, compute_overlay_state, LayoutKey, OverlayKey};
 use self::overlays::{
     content_wnd_proc, edge_trigger_wnd_proc, glance_wnd_proc, miniplayer_wnd_proc,
@@ -1290,6 +1290,69 @@ impl BrowserWindow {
             w!("Chọn file Extension (.zip hoặc .crx)"),
             false,
             &filters,
+        )
+    }
+
+    pub fn pick_password_vault_save(&self) -> Option<PathBuf> {
+        let filters = [COMDLG_FILTERSPEC {
+            pszName: w!("Ferox Encrypted Vault (*.feroxpass)"),
+            pszSpec: w!("*.feroxpass"),
+        }];
+        pick_save_file_dialog(
+            self.hwnd_main,
+            w!("Lưu bản sao lưu mật khẩu mã hóa"),
+            w!("ferox-passwords-backup.feroxpass"),
+            w!("feroxpass"),
+            &filters,
+        )
+    }
+
+    pub fn pick_password_vault_open(&self) -> Option<PathBuf> {
+        let filters = [COMDLG_FILTERSPEC {
+            pszName: w!("Ferox Encrypted Vault (*.feroxpass)"),
+            pszSpec: w!("*.feroxpass"),
+        }];
+        pick_open_file_dialog(
+            self.hwnd_main,
+            w!("Chọn tệp sao lưu mật khẩu (.feroxpass)"),
+            false,
+            &filters,
+        )
+    }
+
+    pub fn pick_passwords_csv_open(&self) -> Option<PathBuf> {
+        let filters = [COMDLG_FILTERSPEC {
+            pszName: w!("Passwords Export (*.csv;*.json)"),
+            pszSpec: w!("*.csv;*.json"),
+        }];
+        pick_open_file_dialog(
+            self.hwnd_main,
+            w!("Chọn tệp mật khẩu đã xuất (.csv hoặc .json)"),
+            false,
+            &filters,
+        )
+    }
+
+    pub fn pick_passwords_csv_save(&self) -> Option<PathBuf> {
+        let filters = [COMDLG_FILTERSPEC {
+            pszName: w!("CSV Passwords (*.csv)"),
+            pszSpec: w!("*.csv"),
+        }];
+        pick_save_file_dialog(
+            self.hwnd_main,
+            w!("Xuất mật khẩu ra tệp CSV"),
+            w!("ferox-passwords.csv"),
+            w!("csv"),
+            &filters,
+        )
+    }
+
+    pub fn pick_sync_folder(&self) -> Option<PathBuf> {
+        pick_open_file_dialog(
+            self.hwnd_main,
+            w!("Chọn thư mục đồng bộ (OneDrive / Google Drive / nội bộ)"),
+            true,
+            &[],
         )
     }
 }
