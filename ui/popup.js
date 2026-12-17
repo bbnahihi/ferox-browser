@@ -42,6 +42,7 @@ function renderPopup(kind, state, adblock, suggestions, selectedIdx = null) {
   currentKind = kind;
   lastState = state;
   lastAdblock = adblock;
+  window.__feroxFaviconCache = state?.faviconCache || state?.favicon_cache || {};
   document.documentElement.lang = state.settings.language === "en" ? "en" : "vi";
   document.body.classList.toggle("theme-light", state.settings.theme === "light");
 
@@ -53,6 +54,10 @@ function renderPopup(kind, state, adblock, suggestions, selectedIdx = null) {
     renderWorkspacesPopup(state);
   } else if (kind === "split") {
     renderSplitPopup(state);
+  } else if (kind === "screenshot") {
+    renderScreenshotPopup(state);
+  } else if (kind === "webpanels") {
+    renderWebPanelsPopup(state);
   } else if (kind === "siteinfo") {
     renderSiteInfoPopup(state, adblock);
   } else if (kind === "adblock") {
@@ -149,6 +154,10 @@ function renderCommandPalette(state) {
     ...(state.is_split_active ? [{ act: "split_swap", title: t("cmdSwapSplit"), shortcut: "", icon: ICONS.swap }] : []),
     { act: "new_workspace", title: t("cmdNewWorkspace"), shortcut: "", icon: ICONS.layers },
     { act: "toggle_sidebar", title: t("cmdToggleSidebar"), shortcut: "Ctrl+Alt+S", icon: ICONS.sidebar },
+    { act: "toggle_side_panel", title: t("cmdSidePanel"), shortcut: "Ctrl+Alt+P", icon: ICONS.panelRight, run: () => send("ToggleSidePanel") },
+    { act: "toggle_reader", title: t("cmdReaderMode"), shortcut: "Ctrl+Alt+R", icon: ICONS.bookOpen, run: () => send("ToggleReaderMode") },
+    { act: "capture_visible", title: t("cmdCaptureVisible"), shortcut: "Ctrl+Shift+X", icon: ICONS.camera, run: () => { send("ClosePopup"); send("CaptureScreenshot", { fullPage: false }); } },
+    { act: "capture_full", title: t("cmdCaptureFullPage"), shortcut: "", icon: ICONS.fullscreen, run: () => { send("ClosePopup"); send("CaptureScreenshot", { fullPage: true }); } },
     { act: "toggle_auto_hide_top", title: t("cmdToggleAutoHideTop"), shortcut: "Ctrl+Alt+T", icon: ICONS.pin },
     { act: "copy_clean_url", title: t("cmdCopyCleanUrl"), shortcut: "Ctrl+Shift+C", icon: ICONS.shield },
     { act: "open_media", title: t("cmdOpenMedia"), shortcut: "Ctrl+Shift+M", icon: ICONS.media },
@@ -174,7 +183,7 @@ function renderCommandPalette(state) {
       meta: a.shortcut,
       icon: a.icon,
       search: `${a.title} ${a.act}`,
-      run: () => send("PaletteAction", { action: a.act }),
+      run: a.run || (() => send("PaletteAction", { action: a.act })),
     });
   });
 
@@ -363,6 +372,83 @@ function renderSplitPopup() {
   root.querySelector('[data-sp="reset"]').addEventListener("click", () => send("ResetSplitRatio"));
   root.querySelector('[data-sp="close"]').addEventListener("click", () => send("CloseSplitView"));
   send("ResizePopup", { width: 240, height: 148 });
+}
+
+function renderScreenshotPopup() {
+  root.innerHTML = `
+    <div role="menu">
+      <div class="popup-section-title" style="display:flex;align-items:center;gap:6px;">
+        ${ICONS.camera}<span>${esc(t("screenshotTitle"))}</span>
+      </div>
+      <button type="button" role="menuitem" class="menu-item" data-shot="visible">
+        <span class="menu-item-label">${ICONS.camera}<span>${esc(t("captureVisible"))}</span></span>
+        <span class="menu-shortcut">Ctrl+Shift+X</span>
+      </button>
+      <button type="button" role="menuitem" class="menu-item" data-shot="full">
+        <span class="menu-item-label">${ICONS.fullscreen}<span>${esc(t("captureFullPage"))}</span></span>
+      </button>
+      <div class="menu-sep" role="separator"></div>
+      <button type="button" role="menuitem" class="menu-item" data-shot="folder">
+        <span class="menu-item-label">${ICONS.folder}<span>${esc(t("openScreenshotsFolder"))}</span></span>
+      </button>
+    </div>
+  `;
+  root.querySelector('[data-shot="visible"]').addEventListener("click", () => {
+    send("ClosePopup");
+    send("CaptureScreenshot", { fullPage: false });
+  });
+  root.querySelector('[data-shot="full"]').addEventListener("click", () => {
+    send("ClosePopup");
+    send("CaptureScreenshot", { fullPage: true });
+  });
+  root.querySelector('[data-shot="folder"]').addEventListener("click", () => {
+    send("OpenScreenshotsFolder");
+    send("ClosePopup");
+  });
+  send("ResizePopup", { width: 256, height: 156 });
+}
+
+function renderWebPanelsPopup(state) {
+  const activeTab = (state.tabs || []).find((x) => x.id === state.active_tab_id);
+  const canPinCurrent = Boolean(activeTab?.url && /^https?:\/\//i.test(activeTab.url));
+  const panels = state.webPanels || state.web_panels || [];
+
+  root.innerHTML = `
+    <div style="padding:4px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 6px 8px;">
+        <strong style="display:flex;align-items:center;gap:7px;font-size:14px;">${ICONS.panelRight}<span>${esc(t("webPanels"))}</span></strong>
+        <button id="btnAddWebPanel" type="button" class="btn-sm" ${canPinCurrent ? "" : "disabled"} title="${esc(t("addCurrentWebPanel"))}" aria-label="${esc(t("addCurrentWebPanel"))}">${ICONS.plus}</button>
+      </div>
+      ${panels.length === 0
+        ? `<div class="row-meta" style="padding:8px 6px;">${esc(t("noWebPanels"))}</div>`
+        : panels.map((p, idx) => `
+          <div class="webpanel-row">
+            <button type="button" class="menu-item" data-panel-idx="${idx}">
+              <span class="menu-item-label">${ICONS.globe}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.title || p.url)}</span></span>
+            </button>
+            <button type="button" class="btn-sm webpanel-remove" data-panel-del="${idx}" title="${esc(t("removeWebPanel"))}" aria-label="${esc(t("removeWebPanel"))}">${ICONS.close}</button>
+          </div>
+        `).join("")}
+    </div>
+  `;
+
+  document.getElementById("btnAddWebPanel")?.addEventListener("click", () => {
+    if (!canPinCurrent) return;
+    send("AddWebPanel", { url: activeTab.url, title: activeTab.title || activeTab.host || activeTab.url });
+  });
+  root.querySelectorAll("[data-panel-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = panels[Number(btn.dataset.panelIdx)];
+      if (p) send("OpenSidePanelUrl", { url: p.url, title: p.title || p.url });
+    });
+  });
+  root.querySelectorAll("[data-panel-del]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = panels[Number(btn.dataset.panelDel)];
+      if (p) send("RemoveWebPanel", { url: p.url, id: p.id });
+    });
+  });
+  send("ResizePopup", { width: 280, height: Math.min(360, 74 + Math.max(1, panels.length) * 34) });
 }
 
 function renderSiteInfoPopup(state, ab) {
@@ -723,12 +809,32 @@ function renderMediaPopup(state) {
 function renderMenu(state) {
   const activeTab = state.tabs.find((x) => x.id === state.active_tab_id);
   const zoomPct = Math.round((activeTab?.zoom_factor || 1.0) * 100);
+  const sidePanelOpen = Boolean(state.sidePanelOpen ?? state.side_panel_open);
+  const panels = state.webPanels || state.web_panels || [];
+  const canPinCurrent = Boolean(activeTab?.url && /^https?:\/\//i.test(activeTab.url));
 
   root.innerHTML = `<div role="menu">
     <button type="button" role="menuitem" class="menu-item" data-act="newtab"><span class="menu-item-label">${ICONS.plus}<span>${esc(t("newTab"))}</span></span><span class="menu-shortcut">Ctrl+T</span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="private"><span class="menu-item-label">${ICONS.incognito}<span>${esc(t("privateTab"))}</span></span><span class="menu-shortcut">Ctrl+Shift+N</span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="palette"><span class="menu-item-label">${ICONS.command}<span>${esc(t("commandPalette"))}</span></span><span class="menu-shortcut">Ctrl+K</span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="split"><span class="menu-item-label">${ICONS.split}<span>${esc(t("splitView"))}</span></span><span class="menu-shortcut">Ctrl+Shift+S</span></button>
+    <button type="button" role="menuitem" class="menu-item" data-act="reader"><span class="menu-item-label">${ICONS.bookOpen}<span>${esc(t("readerModeShort"))}</span></span><span class="menu-shortcut">Ctrl+Alt+R</span></button>
+    <button type="button" role="menuitemcheckbox" aria-checked="${sidePanelOpen ? "true" : "false"}" class="menu-item" data-act="sidepanel"><span class="menu-item-label">${ICONS.panelRight}<span>${esc(t("sidePanelShort"))}</span></span><span class="menu-shortcut">${sidePanelOpen ? ICONS.check : "Ctrl+Alt+P"}</span></button>
+    <div class="menu-sep" role="separator"></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 8px 2px;">
+      <span class="popup-section-title" style="padding:0;">${esc(t("webPanels"))}</span>
+      <button id="btnMenuAddPanel" type="button" class="btn-sm" style="height:22px;min-width:22px;padding:0;" ${canPinCurrent ? "" : "disabled"} title="${esc(t("addCurrentWebPanel"))}" aria-label="${esc(t("addCurrentWebPanel"))}">${ICONS.plus}</button>
+    </div>
+    ${panels.length === 0
+      ? `<div class="row-meta" style="padding:4px 10px 6px;">${esc(t("noWebPanels"))}</div>`
+      : panels.slice(0, 5).map((p, idx) => `
+        <div class="webpanel-row">
+          <button type="button" role="menuitem" class="menu-item" data-menu-panel="${idx}">
+            <span class="menu-item-label">${ICONS.globe}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.title || p.url)}</span></span>
+          </button>
+          <button type="button" class="btn-sm webpanel-remove" data-menu-panel-del="${idx}" title="${esc(t("removeWebPanel"))}" aria-label="${esc(t("removeWebPanel"))}">${ICONS.close}</button>
+        </div>
+      `).join("")}
     <div class="menu-sep" role="separator"></div>
     <button type="button" role="menuitem" class="menu-item" data-page="history"><span class="menu-item-label">${ICONS.clock}<span>${esc(t("history"))}</span></span><span class="menu-shortcut">Ctrl+H</span></button>
     <button type="button" role="menuitem" class="menu-item" data-page="bookmarks"><span class="menu-item-label">${ICONS.star}<span>${esc(t("bookmarks"))}</span></span><span class="menu-shortcut">Ctrl+Shift+O</span></button>
@@ -746,6 +852,8 @@ function renderMenu(state) {
         <button type="button" class="btn-sm" data-act="zin" aria-label="Zoom in">+</button>
       </span>
     </div>
+    <button type="button" role="menuitem" class="menu-item" data-act="shot-vis"><span class="menu-item-label">${ICONS.camera}<span>${esc(t("captureVisible"))}</span></span><span class="menu-shortcut">Ctrl+Shift+X</span></button>
+    <button type="button" role="menuitem" class="menu-item" data-act="shot-full"><span class="menu-item-label">${ICONS.fullscreen}<span>${esc(t("captureFullPage"))}</span></span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="print"><span class="menu-item-label">${ICONS.printer}<span>${esc(t("print"))}</span></span><span class="menu-shortcut">Ctrl+P</span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="fs"><span class="menu-item-label">${ICONS.fullscreen}<span>${esc(t("fullscreen"))}</span></span><span class="menu-shortcut">F11</span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="devtools"><span class="menu-item-label">${ICONS.terminal}<span>${esc(t("devtools"))}</span></span><span class="menu-shortcut">F12</span></button>
@@ -759,14 +867,41 @@ function renderMenu(state) {
   root.querySelector('[data-act="private"]').addEventListener("click", () => send("NewTab", { url: null, private: true }));
   root.querySelector('[data-act="palette"]').addEventListener("click", () => send("OpenCommandPalette"));
   root.querySelector('[data-act="split"]').addEventListener("click", () => send("ToggleSplitView"));
+  root.querySelector('[data-act="reader"]').addEventListener("click", () => send("ToggleReaderMode"));
+  root.querySelector('[data-act="sidepanel"]').addEventListener("click", () => send("ToggleSidePanel"));
+  document.getElementById("btnMenuAddPanel")?.addEventListener("click", () => {
+    if (!canPinCurrent) return;
+    send("AddWebPanel", { url: activeTab.url, title: activeTab.title || activeTab.host || activeTab.url });
+  });
+  root.querySelectorAll("[data-menu-panel]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const p = panels[Number(b.dataset.menuPanel)];
+      if (p) send("OpenSidePanelUrl", { url: p.url, title: p.title || p.url });
+    });
+  });
+  root.querySelectorAll("[data-menu-panel-del]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const p = panels[Number(b.dataset.menuPanelDel)];
+      if (p) send("RemoveWebPanel", { url: p.url, id: p.id });
+    });
+  });
   root.querySelector('[data-act="bmbar"]').addEventListener("click", () => send("ToggleBookmarksBar"));
   root.querySelector('[data-act="autohidetop"]').addEventListener("click", () => send("ToggleAutoHideTopBar"));
   root.querySelector('[data-act="zin"]').addEventListener("click", () => send("ZoomIn"));
   root.querySelector('[data-act="zout"]').addEventListener("click", () => send("ZoomOut"));
   root.querySelector('[data-act="zrst"]').addEventListener("click", () => send("ZoomReset"));
+  root.querySelector('[data-act="shot-vis"]').addEventListener("click", () => {
+    send("ClosePopup");
+    send("CaptureScreenshot", { fullPage: false });
+  });
+  root.querySelector('[data-act="shot-full"]').addEventListener("click", () => {
+    send("ClosePopup");
+    send("CaptureScreenshot", { fullPage: true });
+  });
   root.querySelector('[data-act="print"]').addEventListener("click", () => send("PrintPage"));
   root.querySelector('[data-act="fs"]').addEventListener("click", () => send("ToggleFullscreen"));
   root.querySelector('[data-act="devtools"]').addEventListener("click", () => send("OpenDevTools"));
+  send("ResizePopup", { width: 295, height: Math.min(680, 620 + Math.min(panels.length, 5) * 32) });
 }
 
 function renderTabContext(state, tabId) {

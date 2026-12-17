@@ -109,6 +109,7 @@ window.chrome.webview.addEventListener("message", (ev) => {
   if (!msg || msg.type !== "PageData") return;
   const focusSel = capturePageFocus();
   const data = msg.payload;
+  window.__feroxFaviconCache = data.faviconCache || data.favicon_cache || {};
   currentLang = data.settings.language || "vi";
   document.documentElement.lang = currentLang;
   document.body.classList.toggle("theme-light", data.settings.theme === "light");
@@ -185,7 +186,7 @@ function renderNewTab(data) {
   root.querySelectorAll(".quick-tile-logo img").forEach((img) => {
     img.addEventListener("error", () => {
       const ico = img.dataset.fallbackIco;
-      if (ico && img.dataset.triedIco !== "1") {
+      if (ico && img.dataset.triedIco !== "1" && img.getAttribute("src") !== ico) {
         img.dataset.triedIco = "1";
         img.src = ico;
       } else {
@@ -803,6 +804,30 @@ function renderDownloadsPage(data) {
 
 function renderSettingsPage(data) {
   const s = { ...data.settings };
+  const autoCleanChecked = (s.autoCleanUrls ?? s.auto_clean_urls) !== false;
+  const appVersion = data.appVersion || data.app_version || "1.0.0";
+  const upd = data.updateStatus || data.update_status || {};
+  const updState = upd.state || "idle";
+  const latestVer = upd.latestVersion || upd.latest_version || "";
+  const updMsg = upd.message || "";
+  const releaseNotes = upd.releaseNotes || upd.release_notes || "";
+  const canInstall = Boolean(
+    upd.updateAvailable ??
+    upd.update_available ??
+    (updState === "available" || updState === "ready" || upd.downloadUrl || upd.download_url)
+  );
+  const isUpdBusy = updState === "checking" || updState === "downloading" || updState === "verifying";
+  const updStateMap = {
+    idle: { label: t("updIdle"), cls: "" },
+    checking: { label: t("updChecking"), cls: "badge-info" },
+    up_to_date: { label: t("updUpToDate"), cls: "badge-ok" },
+    available: { label: t("updAvailable"), cls: "badge-info" },
+    downloading: { label: t("updDownloading"), cls: "badge-info" },
+    verifying: { label: t("updVerifying"), cls: "badge-info" },
+    ready: { label: t("updReady"), cls: "badge-ok" },
+    error: { label: t("updError"), cls: "badge-err" },
+  };
+  const updMeta = updStateMap[updState] || updStateMap.idle;
   root.innerHTML = `
     <main class="page-shell">
       <form id="settingsForm">
@@ -876,6 +901,10 @@ function renderSettingsPage(data) {
           <span class="switch"><input id="sCookieBanner" type="checkbox" ${s.block_cookie_banners !== false ? "checked" : ""}/><span class="slider"></span></span>
         </div>
         <div class="row-item">
+          <div><label for="sAutoCleanUrl" class="row-title">${esc(t("autoCleanUrlsLabel"))}</label><div class="row-meta">${esc(t("autoCleanUrlsDesc"))}</div></div>
+          <span class="switch"><input id="sAutoCleanUrl" type="checkbox" ${autoCleanChecked ? "checked" : ""}/><span class="slider"></span></span>
+        </div>
+        <div class="row-item">
           <label for="sAutoUpd" class="row-title">${esc(t("autoUpdateLabel"))}</label>
           <span class="switch"><input id="sAutoUpd" type="checkbox" ${s.auto_update_lists ? "checked" : ""}/><span class="slider"></span></span>
         </div>
@@ -908,6 +937,33 @@ function renderSettingsPage(data) {
                 <button id="btnMigrateNow" type="button" class="btn btn-primary">${ICONS.importIcon}<span>${esc(t("migrateBtn"))}</span></button>
               </div>
             `}
+        </div>
+      </section>
+
+      <section class="section-block">
+        <div class="section-heading">
+          <span>${esc(t("updatesTitle"))}</span>
+          <span class="badge">v${esc(appVersion)}</span>
+        </div>
+        <div class="row-meta" style="margin-bottom:10px;">${esc(t("updatesSub"))}</div>
+        <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div style="min-width:0;flex:1;">
+              <div class="row-title">${esc(t("currentVersion"))}: v${esc(appVersion)}${latestVer ? ` &rarr; ${esc(t("latestVersion"))}: v${esc(latestVer)}` : ""}</div>
+              <div class="row-meta" style="margin-top:2px;white-space:normal;">${esc(updMsg || updMeta.label)}</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="badge ${updMeta.cls}">${esc(updMeta.label)}</span>
+              <button id="btnCheckUpdates" type="button" class="btn" ${isUpdBusy ? "disabled" : ""}>${ICONS.reload}<span>${esc(t("checkUpdates"))}</span></button>
+              ${canInstall ? `<button id="btnInstallUpdate" type="button" class="btn btn-primary" ${isUpdBusy ? "disabled" : ""}>${ICONS.download}<span>${esc(t("downloadInstallUpdate"))}</span></button>` : ""}
+            </div>
+          </div>
+          ${releaseNotes ? `
+            <div class="update-notes-box">
+              <div class="row-meta" style="font-weight:600;margin-bottom:4px;">${esc(t("releaseNotes"))}</div>
+              <div class="update-notes-text">${esc(releaseNotes)}</div>
+            </div>
+          ` : ""}
         </div>
       </section>
 
@@ -1006,6 +1062,8 @@ function renderSettingsPage(data) {
     });
   }
 
+  document.getElementById("btnCheckUpdates")?.addEventListener("click", () => send("CheckForUpdates"));
+  document.getElementById("btnInstallUpdate")?.addEventListener("click", () => send("DownloadAndInstallUpdate"));
   document.getElementById("btnRegDefault")?.addEventListener("click", () => send("RegisterDefaultBrowser"));
   const clearDataBtn = document.getElementById("btnClearData");
   if (clearDataBtn) {
@@ -1036,6 +1094,7 @@ function renderSettingsPage(data) {
       adblock_enabled: document.getElementById("sAb").checked,
       cosmetic_filtering: document.getElementById("sCosmetic").checked,
       block_cookie_banners: document.getElementById("sCookieBanner").checked,
+      autoCleanUrls: document.getElementById("sAutoCleanUrl").checked,
       auto_update_lists: document.getElementById("sAutoUpd").checked,
     };
     send("SaveSettings", { settings: updated });

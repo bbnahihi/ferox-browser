@@ -40,6 +40,15 @@ pub struct FilterListPref {
     pub updated_at: i64,
 }
 
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct StoredWebPanel {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub sort_order: i64,
+}
+
 pub struct Storage {
     conn: Connection,
 }
@@ -147,6 +156,20 @@ impl Storage {
                 state TEXT NOT NULL,
                 PRIMARY KEY(origin, kind)
             );
+
+            CREATE TABLE IF NOT EXISTS site_favicons (
+                host TEXT PRIMARY KEY,
+                icon_data_url TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS web_panels (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                url TEXT NOT NULL,
+                sort_order INTEGER NOT NULL,
+                created_at INTEGER NOT NULL
+            );
             ",
         )?;
         let _ = self.conn.execute(
@@ -167,6 +190,101 @@ impl Storage {
                  VALUES('default', 'Chung', 'compass', '#3b82f6', 0)",
                 [],
             )?;
+        }
+
+        let history_fts_exists: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'history_fts')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+        let bookmarks_fts_exists: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bookmarks_fts')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+
+        self.conn.execute_batch(
+            "
+            CREATE VIRTUAL TABLE IF NOT EXISTS history_fts USING fts5(
+                title,
+                url,
+                content='history',
+                content_rowid='id'
+            );
+            CREATE TRIGGER IF NOT EXISTS history_ai AFTER INSERT ON history BEGIN
+                INSERT INTO history_fts(rowid, title, url) VALUES (new.id, new.title, new.url);
+            END;
+            CREATE TRIGGER IF NOT EXISTS history_ad AFTER DELETE ON history BEGIN
+                INSERT INTO history_fts(history_fts, rowid, title, url)
+                VALUES('delete', old.id, old.title, old.url);
+            END;
+            CREATE TRIGGER IF NOT EXISTS history_au AFTER UPDATE ON history BEGIN
+                INSERT INTO history_fts(history_fts, rowid, title, url)
+                VALUES('delete', old.id, old.title, old.url);
+                INSERT INTO history_fts(rowid, title, url) VALUES (new.id, new.title, new.url);
+            END;
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS bookmarks_fts USING fts5(
+                title,
+                url,
+                folder,
+                content='bookmarks',
+                content_rowid='id'
+            );
+            CREATE TRIGGER IF NOT EXISTS bookmarks_ai AFTER INSERT ON bookmarks BEGIN
+                INSERT INTO bookmarks_fts(rowid, title, url, folder)
+                VALUES (new.id, new.title, new.url, new.folder);
+            END;
+            CREATE TRIGGER IF NOT EXISTS bookmarks_ad AFTER DELETE ON bookmarks BEGIN
+                INSERT INTO bookmarks_fts(bookmarks_fts, rowid, title, url, folder)
+                VALUES('delete', old.id, old.title, old.url, old.folder);
+            END;
+            CREATE TRIGGER IF NOT EXISTS bookmarks_au AFTER UPDATE ON bookmarks BEGIN
+                INSERT INTO bookmarks_fts(bookmarks_fts, rowid, title, url, folder)
+                VALUES('delete', old.id, old.title, old.url, old.folder);
+                INSERT INTO bookmarks_fts(rowid, title, url, folder)
+                VALUES (new.id, new.title, new.url, new.folder);
+            END;
+            ",
+        )?;
+
+        if !history_fts_exists {
+            self.conn
+                .execute("INSERT INTO history_fts(history_fts) VALUES('rebuild')", [])?;
+        }
+        if !bookmarks_fts_exists {
+            self.conn.execute(
+                "INSERT INTO bookmarks_fts(bookmarks_fts) VALUES('rebuild')",
+                [],
+            )?;
+        }
+
+        let panel_count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM web_panels", [], |row| row.get(0))
+            .unwrap_or(0);
+        if panel_count == 0 {
+            let now = Utc::now().timestamp();
+            let defaults = [
+                ("wikipedia", "Wikipedia", "https://en.wikipedia.org", 0i64),
+                ("github", "GitHub", "https://github.com", 1i64),
+                ("duckduckgo", "DuckDuckGo", "https://duckduckgo.com", 2i64),
+                ("devdocs", "DevDocs", "https://devdocs.io", 3i64),
+                ("mdn", "MDN", "https://developer.mozilla.org", 4i64),
+            ];
+            let mut stmt = self.conn.prepare(
+                "INSERT INTO web_panels(id, title, url, sort_order, created_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (id, title, url, sort_order) in defaults {
+                stmt.execute(params![id, title, url, sort_order, now])?;
+            }
         }
         Ok(())
     }
@@ -280,7 +398,20 @@ impl Storage {
         rows.filter_map(|r| r.ok()).collect()
     }
 
-    pub fn search_history(&self, query: &str, limit: usize) -> Vec<HistoryItem> {
+    fn build_fts_query(query: &str) -> Option<String> {
+        let tokens: Vec<String> = query
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .map(|t| format!("\"{}\"*", t))
+            .collect();
+        if tokens.is_empty() {
+            None
+        } else {
+            Some(tokens.join(" "))
+        }
+    }
+
+    fn search_history_like(&self, query: &str, limit: usize) -> Vec<HistoryItem> {
         let pattern = format!("%{}%", query.trim());
         let mut stmt = match self.conn.prepare_cached(
             "SELECT id, title, url, visit_count, visited_at FROM history
@@ -303,6 +434,36 @@ impl Storage {
             Err(_) => return Vec::new(),
         };
         rows.filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn search_history(&self, query: &str, limit: usize) -> Vec<HistoryItem> {
+        if let Some(fts_query) = Self::build_fts_query(query) {
+            let fts_res = self.conn.prepare_cached(
+                "SELECT h.id, h.title, h.url, h.visit_count, h.visited_at
+                 FROM history_fts
+                 JOIN history h ON h.id = history_fts.rowid
+                 WHERE history_fts MATCH ?1
+                 ORDER BY bm25(history_fts, 2.0, 1.0), h.visit_count DESC, h.visited_at DESC
+                 LIMIT ?2",
+            );
+            if let Ok(mut stmt) = fts_res {
+                if let Ok(rows) = stmt.query_map(params![fts_query, limit as i64], |row| {
+                    Ok(HistoryItem {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        url: row.get(2)?,
+                        visit_count: row.get(3)?,
+                        visited_at: row.get(4)?,
+                    })
+                }) {
+                    let collected: Result<Vec<HistoryItem>> = rows.collect();
+                    if let Ok(items) = collected {
+                        return items;
+                    }
+                }
+            }
+        }
+        self.search_history_like(query, limit)
     }
 
     pub fn delete_history_item(&self, id: i64) -> Result<()> {
@@ -336,6 +497,52 @@ impl Storage {
             Err(_) => return Vec::new(),
         };
         rows.filter_map(|r| r.ok()).collect()
+    }
+
+    #[allow(dead_code)]
+    pub fn search_bookmarks(&self, query: &str, limit: usize) -> Result<Vec<BookmarkItem>> {
+        if let Some(fts_query) = Self::build_fts_query(query) {
+            if let Ok(mut stmt) = self.conn.prepare_cached(
+                "SELECT b.id, b.title, b.url, b.folder, b.created_at
+                 FROM bookmarks_fts
+                 JOIN bookmarks b ON b.id = bookmarks_fts.rowid
+                 WHERE bookmarks_fts MATCH ?1
+                 ORDER BY bm25(bookmarks_fts, 2.0, 1.0, 0.5), b.id DESC
+                 LIMIT ?2",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![fts_query, limit as i64], |row| {
+                    Ok(BookmarkItem {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        url: row.get(2)?,
+                        folder: row.get(3)?,
+                        created_at: row.get(4)?,
+                    })
+                }) {
+                    let collected: Result<Vec<BookmarkItem>> = rows.collect();
+                    if let Ok(items) = collected {
+                        return Ok(items);
+                    }
+                }
+            }
+        }
+
+        let pattern = format!("%{}%", query.trim());
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, title, url, folder, created_at FROM bookmarks
+             WHERE title LIKE ?1 OR url LIKE ?1 OR folder LIKE ?1
+             ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![pattern, limit as i64], |row| {
+            Ok(BookmarkItem {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                url: row.get(2)?,
+                folder: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })?;
+        rows.collect()
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {
@@ -836,6 +1043,91 @@ impl Storage {
         tx.commit()?;
         Ok(affected)
     }
+
+    #[allow(dead_code)]
+    pub fn save_favicon(&self, host: &str, icon_data_url: &str) -> Result<()> {
+        const MAX_FAVICON_BYTES: usize = 256 * 1024;
+        let clean_host = host.trim().to_ascii_lowercase();
+        let clean_icon = icon_data_url.trim();
+        if clean_host.is_empty() || clean_icon.is_empty() || clean_icon.len() > MAX_FAVICON_BYTES {
+            return Ok(());
+        }
+        let now = Utc::now().timestamp();
+        let mut stmt = self.conn.prepare_cached(
+            "INSERT INTO site_favicons(host, icon_data_url, updated_at)
+             VALUES(?1, ?2, ?3)
+             ON CONFLICT(host) DO UPDATE SET
+               icon_data_url = excluded.icon_data_url,
+               updated_at = excluded.updated_at",
+        )?;
+        stmt.execute(params![clean_host, clean_icon, now])?;
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub fn list_favicons(&self, limit: usize) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT host, icon_data_url FROM site_favicons
+             ORDER BY updated_at DESC, host ASC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect()
+    }
+
+    #[allow(dead_code)]
+    pub fn list_web_panels(&self) -> Result<Vec<StoredWebPanel>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, title, url, sort_order FROM web_panels
+             ORDER BY sort_order ASC, created_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(StoredWebPanel {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                url: row.get(2)?,
+                sort_order: row.get(3)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    #[allow(dead_code)]
+    pub fn upsert_web_panel(&self, panel: &StoredWebPanel) -> Result<()> {
+        let clean_id = panel.id.trim();
+        let clean_url = panel.url.trim();
+        if clean_id.is_empty() || clean_url.is_empty() {
+            return Ok(());
+        }
+        let clean_title = if panel.title.trim().is_empty() {
+            clean_url
+        } else {
+            panel.title.trim()
+        };
+        let now = Utc::now().timestamp();
+        self.conn.execute(
+            "INSERT INTO web_panels(id, title, url, sort_order, created_at)
+             VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+               title = excluded.title,
+               url = excluded.url,
+               sort_order = excluded.sort_order",
+            params![clean_id, clean_title, clean_url, panel.sort_order, now],
+        )?;
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub fn remove_web_panel(&self, id: &str) -> Result<()> {
+        let clean_id = id.trim();
+        if clean_id.is_empty() {
+            return Ok(());
+        }
+        self.conn
+            .execute("DELETE FROM web_panels WHERE id = ?1", params![clean_id])?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1002,5 +1294,153 @@ mod tests {
         assert_eq!(hist[0].title, "Example Newer");
         assert_eq!(hist[0].visit_count, 5);
         assert_eq!(hist[0].visited_at, 1700000200);
+    }
+
+    #[test]
+    fn test_fts5_history_and_bookmarks_search_and_rebuild() {
+        // Simulate a pre-existing DB created before FTS5 tables/triggers existed.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                url TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL,
+                visit_count INTEGER NOT NULL DEFAULT 1,
+                visited_at INTEGER NOT NULL
+            );
+            CREATE TABLE bookmarks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                url TEXT NOT NULL UNIQUE,
+                folder TEXT NOT NULL DEFAULT 'Thanh dấu trang',
+                created_at INTEGER NOT NULL
+            );
+            INSERT INTO history(url, title, visit_count, visited_at)
+            VALUES('https://doc.rust-lang.org/book/', 'The Rust Programming Language', 3, 1700000000);
+            INSERT INTO bookmarks(title, url, folder, created_at)
+            VALUES('Rust Docs', 'https://docs.rs/', 'Development', 1700000000);
+            ",
+        )
+        .unwrap();
+
+        let db = Storage { conn };
+        db.init_schema().unwrap();
+
+        // Pre-existing rows are searchable after rebuild.
+        let pre_hist = db.search_history("rust", 10);
+        assert_eq!(pre_hist.len(), 1);
+        assert_eq!(pre_hist[0].title, "The Rust Programming Language");
+
+        let pre_bm = db.search_bookmarks("docs", 10).unwrap();
+        assert_eq!(pre_bm.len(), 1);
+        assert_eq!(pre_bm[0].url, "https://docs.rs/");
+
+        // Incremental insert, update, and delete stay in sync.
+        db.record_history("https://example.com/foo:bar?baz=1", "Special Query Page")
+            .unwrap();
+        db.record_history("https://mozilla.org/en-US/", "MDN Web Docs")
+            .unwrap();
+
+        let mdn = db.search_history("mdn web", 10);
+        assert_eq!(mdn.len(), 1);
+        assert_eq!(mdn[0].url, "https://mozilla.org/en-US/");
+
+        // Special characters (like foo:bar?baz) do not fail FTS5 and find matches.
+        let special = db.search_history("foo:bar?baz", 10);
+        assert_eq!(special.len(), 1);
+        assert_eq!(special[0].url, "https://example.com/foo:bar?baz=1");
+
+        // Punctuation-only query falls back cleanly to LIKE.
+        let punct = db.search_history("://", 10);
+        assert_eq!(punct.len(), 3);
+
+        // Delete removes item from FTS5 index too.
+        db.delete_history_item(special[0].id).unwrap();
+        assert!(db.search_history("foo:bar?baz", 10).is_empty());
+
+        // Update title & clear_history keep FTS5 synchronized.
+        db.update_history_title("https://mozilla.org/en-US/", "Developer Network")
+            .unwrap();
+        assert!(db.search_history("mdn", 10).is_empty());
+        assert_eq!(db.search_history("developer network", 10).len(), 1);
+        db.clear_history().unwrap();
+        assert!(db.search_history("rust", 10).is_empty());
+
+        // Bookmarks incremental insert/delete + special characters + punctuation fallback.
+        db.add_bookmark("Issue Tracker", "https://github.com/org/repo?foo:bar?baz")
+            .unwrap();
+        let bm_special = db.search_bookmarks("foo:bar?baz", 10).unwrap();
+        assert_eq!(bm_special.len(), 1);
+        assert_eq!(bm_special[0].title, "Issue Tracker");
+
+        let bm_punct = db.search_bookmarks("?foo:", 10).unwrap();
+        assert_eq!(bm_punct.len(), 1);
+
+        db.delete_bookmark(bm_special[0].id).unwrap();
+        assert!(db.search_bookmarks("foo:bar?baz", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_favicon_cache_and_size_cap() {
+        let db = Storage::open_in_memory().unwrap();
+        db.save_favicon("  Example.COM ", "data:image/png;base64,AAAA")
+            .unwrap();
+        db.save_favicon("", "data:image/png;base64,IGNORED")
+            .unwrap();
+        db.save_favicon("empty.com", "   ").unwrap();
+
+        let oversized = format!("data:image/png;base64,{}", "A".repeat(256 * 1024));
+        db.save_favicon("too-big.example", &oversized).unwrap();
+
+        let favicons = db.list_favicons(10).unwrap();
+        assert_eq!(favicons.len(), 1);
+        assert_eq!(favicons[0].0, "example.com");
+        assert_eq!(favicons[0].1, "data:image/png;base64,AAAA");
+
+        // Updating existing host replaces data URL.
+        db.save_favicon("example.com", "data:image/png;base64,BBBB")
+            .unwrap();
+        let updated = db.list_favicons(10).unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].1, "data:image/png;base64,BBBB");
+    }
+
+    #[test]
+    fn test_web_panels_defaults_and_crud() {
+        let db = Storage::open_in_memory().unwrap();
+        let panels = db.list_web_panels().unwrap();
+        assert_eq!(panels.len(), 5);
+        assert_eq!(panels[0].title, "Wikipedia");
+        assert_eq!(panels[0].url, "https://en.wikipedia.org");
+        assert_eq!(panels[1].title, "GitHub");
+        assert_eq!(panels[2].title, "DuckDuckGo");
+        assert_eq!(panels[3].title, "DevDocs");
+        assert_eq!(panels[4].title, "MDN");
+
+        db.upsert_web_panel(&StoredWebPanel {
+            id: "rust".into(),
+            title: "Rust Docs".into(),
+            url: "https://doc.rust-lang.org".into(),
+            sort_order: 5,
+        })
+        .unwrap();
+        assert_eq!(db.list_web_panels().unwrap().len(), 6);
+
+        db.upsert_web_panel(&StoredWebPanel {
+            id: "rust".into(),
+            title: "Rust Book".into(),
+            url: "https://doc.rust-lang.org/book/".into(),
+            sort_order: 0,
+        })
+        .unwrap();
+        let after_update = db.list_web_panels().unwrap();
+        let rust_panel = after_update.iter().find(|p| p.id == "rust").unwrap();
+        assert_eq!(rust_panel.title, "Rust Book");
+        assert_eq!(rust_panel.url, "https://doc.rust-lang.org/book/");
+        assert_eq!(rust_panel.sort_order, 0);
+
+        db.remove_web_panel("rust").unwrap();
+        assert_eq!(db.list_web_panels().unwrap().len(), 5);
     }
 }

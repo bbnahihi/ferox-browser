@@ -42,11 +42,29 @@ fn normalize_local_file_url(path: &Path) -> Option<String> {
     url::Url::from_file_path(clean).ok().map(|u| u.to_string())
 }
 
-pub fn parse_cli_targets<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
-    let mut out = Vec::new();
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliArgs {
+    pub dev_mode: bool,
+    pub urls: Vec<String>,
+}
+
+pub fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> CliArgs {
+    let mut dev_mode = false;
+    let mut urls = Vec::new();
     for raw in args {
         let trimmed = raw.trim().trim_matches('"').trim();
-        if trimmed.is_empty() || trimmed.starts_with('-') {
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("--dev") || trimmed.eq_ignore_ascii_case("--dev=true") {
+            dev_mode = true;
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("--dev=false") {
+            dev_mode = false;
+            continue;
+        }
+        if trimmed.starts_with('-') {
             continue;
         }
         let lower = trimmed.to_ascii_lowercase();
@@ -55,27 +73,43 @@ pub fn parse_cli_targets<I: IntoIterator<Item = String>>(args: I) -> Vec<String>
             || lower.starts_with("ferox://")
             || lower.starts_with("file://")
         {
-            out.push(trimmed.to_string());
+            urls.push(trimmed.to_string());
             continue;
         }
         let candidate = Path::new(trimmed);
         if candidate.exists() && candidate.is_file() {
             if let Some(file_url) = normalize_local_file_url(candidate) {
-                out.push(file_url);
+                urls.push(file_url);
             }
         }
     }
-    out
+    CliArgs { dev_mode, urls }
 }
 
-pub fn acquire_single_instance(urls: &[String]) -> StartupInstance {
+#[cfg(test)]
+pub fn parse_cli_targets<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
+    parse_cli_args(args).urls
+}
+
+pub fn acquire_single_instance(urls: &[String], dev_mode: bool) -> StartupInstance {
+    let mutex_name = if dev_mode {
+        w!("Local\\FeroxBrowserSingleInstance_dev_v1")
+    } else {
+        w!("Local\\FeroxBrowserSingleInstance_v1")
+    };
+    let window_class = if dev_mode {
+        w!("FeroxBrowserMainWindowDev")
+    } else {
+        w!("FeroxBrowserMainWindow")
+    };
+
     unsafe {
-        let Ok(mutex) = CreateMutexW(None, false, w!("Local\\FeroxBrowserSingleInstance_v1")) else {
+        let Ok(mutex) = CreateMutexW(None, false, mutex_name) else {
             return StartupInstance::Primary(SingleInstanceGuard(HANDLE::default()));
         };
 
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            let existing = find_existing_window_with_retry();
+            let existing = find_existing_window_with_retry(window_class);
             if let Some(hwnd) = existing {
                 let mut pid = 0u32;
                 GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -98,10 +132,10 @@ pub fn acquire_single_instance(urls: &[String]) -> StartupInstance {
     }
 }
 
-fn find_existing_window_with_retry() -> Option<HWND> {
+fn find_existing_window_with_retry(window_class: PCWSTR) -> Option<HWND> {
     for attempt in 0..8 {
         unsafe {
-            if let Ok(hwnd) = FindWindowW(w!("FeroxBrowserMainWindow"), None) {
+            if let Ok(hwnd) = FindWindowW(window_class, None) {
                 if !hwnd.0.is_null() {
                     return Some(hwnd);
                 }
@@ -270,5 +304,36 @@ mod tests {
         assert!(parsed[3].starts_with("file:///"));
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn parse_cli_args_extracts_dev_flag_and_urls() {
+        let parsed = parse_cli_args(vec![
+            "--dev".to_string(),
+            "--profile=test".to_string(),
+            "https://example.com".to_string(),
+            "ferox://settings".to_string(),
+        ]);
+        assert_eq!(
+            parsed,
+            CliArgs {
+                dev_mode: true,
+                urls: vec![
+                    "https://example.com".to_string(),
+                    "ferox://settings".to_string(),
+                ],
+            }
+        );
+
+        let parsed_eq = parse_cli_args(vec![
+            "--dev=true".to_string(),
+            "http://localhost:3000".to_string(),
+        ]);
+        assert!(parsed_eq.dev_mode);
+        assert_eq!(parsed_eq.urls, vec!["http://localhost:3000".to_string()]);
+
+        let parsed_no_dev = parse_cli_args(vec!["https://rust-lang.org".to_string()]);
+        assert!(!parsed_no_dev.dev_mode);
+        assert_eq!(parsed_no_dev.urls, vec!["https://rust-lang.org".to_string()]);
     }
 }
