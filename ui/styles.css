@@ -2884,6 +2884,40 @@ body.theme-light .switch input:checked + .slider { background: var(--accent-grad
   }
 }
 
+.bm-folder-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.bm-folder-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.bm-folder-pill-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+.bm-folder-pill-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--border-focus);
+  color: var(--accent);
+  font-weight: 600;
+}
+.bm-folder-pill-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation: none;

@@ -475,6 +475,12 @@ function renderHistoryPage(data) {
 }
 
 function renderBookmarksPage(data) {
+  renderBookmarksWorkspace(root, data, { embedded: false });
+}
+
+function renderBookmarksWorkspace(mountEl, data, opts = {}) {
+  if (!mountEl) return;
+  const embedded = Boolean(opts.embedded);
   const bms = data.bookmarks || [];
   const detected = (data.detected_browsers || []).filter((b) => b.has_bookmarks);
 
@@ -512,98 +518,109 @@ function renderBookmarksPage(data) {
     return `<span style="display:inline-flex;color:var(--accent);flex-shrink:0;">${u.startsWith("ferox://") ? ICONS.bolt : ICONS.starFilled}</span>`;
   };
 
-  root.innerHTML = `
-    <main class="page-shell settings-shell">
-      <div class="bm-layout">
-        <aside class="settings-nav" aria-label="${esc(t("bmFoldersHeading"))}">
-          <div class="settings-nav-brand">
-            <h1 class="page-title">${ICONS.starFilled}<span>${esc(t("bookmarksTitle"))}</span></h1>
-            <div class="page-subtitle">${esc(t("bookmarksCount", { n: bms.length }))}</div>
-          </div>
-          <div class="settings-search-wrap">
-            ${ICONS.search}
-            <input id="bmSearchInput" type="search" class="settings-search-input" value="${esc(bmSearchQuery)}"
-                   placeholder="${esc(t("bmSearchPlaceholder"))}" aria-label="${esc(t("bmSearchPlaceholder"))}" />
-          </div>
-          <div class="popup-section-title" style="padding:2px 4px 0;">${esc(t("bmFoldersHeading"))}</div>
-          <div class="settings-nav-list" role="tablist" aria-orientation="vertical">
-            <button type="button" role="tab" class="settings-nav-btn bm-folder-btn ${bmActiveFolder === "__all__" ? "active" : ""}" data-bm-folder="__all__" aria-selected="${bmActiveFolder === "__all__" ? "true" : "false"}">
-              ${ICONS.star}
-              <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t("bmAllFolders"))}</span>
-              <span class="vtab-group-count">${bms.length}</span>
-            </button>
-            ${folders.map((f) => `
-              <button type="button" role="tab" class="settings-nav-btn bm-folder-btn ${bmActiveFolder === f ? "active" : ""}" data-bm-folder="${esc(f)}" aria-selected="${bmActiveFolder === f ? "true" : "false"}">
-                ${ICONS.folder}
-                <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f)}</span>
-                <span class="vtab-group-count">${folderCounts.get(f)}</span>
-              </button>
-            `).join("")}
-          </div>
-        </aside>
-
-        <div class="settings-content">
-          <div class="bm-toolbar">
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;flex:1;">
-              <h2 class="settings-pane-heading">${esc(activeFolderLabel)}</h2>
-              ${bmActiveFolder !== "__all__" ? `
-                <button id="btnBmOpenFolder" type="button" class="btn-sm">${ICONS.arrowRight}<span>${esc(t("bmOpenFolderAll"))}</span></button>
-                <button id="btnBmRenameToggle" type="button" class="btn-sm">${esc(t("bmRenameFolder"))}</button>
-                <button id="btnBmDeleteFolder" type="button" class="btn-sm btn-danger">${esc(t("bmDeleteFolder"))}</button>
-              ` : ""}
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <select id="bmSortSelect" class="select-input" aria-label="Sort bookmarks">
-                <option value="newest" ${bmSortBy === "newest" ? "selected" : ""}>${esc(t("bmSortNewest"))}</option>
-                <option value="title" ${bmSortBy === "title" ? "selected" : ""}>${esc(t("bmSortTitle"))}</option>
-                <option value="domain" ${bmSortBy === "domain" ? "selected" : ""}>${esc(t("bmSortDomain"))}</option>
-              </select>
-              ${detected.length > 0 ? `<button id="btnImportFromBrowser" type="button" class="btn">${ICONS.importIcon}<span>${esc(t("importFromBrowserBtn"))}</span></button>` : ""}
-              <button id="btnImportHtml" type="button" class="btn">${ICONS.importIcon}<span>${esc(t("importHtml"))}</span></button>
-              <button id="btnExportHtml" type="button" class="btn">${ICONS.exportIcon}<span>${esc(t("exportHtml"))}</span></button>
-            </div>
-          </div>
-
-          ${bmActiveFolder !== "__all__" && bmRenamingFolder ? `
-            <form id="bmRenameFolderForm" class="card bm-edit-form" style="margin-bottom:10px;">
-              <input id="bmRenameFolderInput" class="text-input" value="${esc(bmActiveFolder)}" style="flex:1;" maxlength="60" />
-              <button type="submit" class="btn btn-primary">${esc(t("bmSaveEdit"))}</button>
-              <button id="btnBmRenameCancel" type="button" class="btn">${esc(t("bmCancel"))}</button>
-            </form>
-          ` : ""}
-
-          <form id="bmAddForm" class="bm-add-form">
-            <input id="bmTitle" class="text-input" style="flex:1;min-width:140px;"
-                   aria-label="${esc(t("bmTitleLabel"))}"
-                   placeholder="${esc(t("bmTitlePlaceholder"))}" />
-            <input id="bmUrl" class="text-input" style="flex:2;min-width:180px;"
-                   aria-label="${esc(t("bmUrlLabel"))}"
-                   placeholder="${esc(t("bmUrlPlaceholder"))}" />
-            <input id="bmFolderInput" list="bmFolderList" class="text-input" style="width:165px;"
-                   value="${esc(defaultAddFolder)}" placeholder="${esc(t("bmFolderPlaceholder"))}" />
-            <datalist id="bmFolderList">
-              ${folders.map((f) => `<option value="${esc(f)}"></option>`).join("")}
-            </datalist>
-            <button type="submit" class="btn btn-primary">${ICONS.plus}<span>${esc(t("addBookmark"))}</span></button>
-          </form>
-          <div id="bmErr" class="inline-error" role="alert" style="display:none;margin-bottom:8px;"></div>
-
-          <div id="bmBulkBar" class="bm-bulk-bar" hidden>
-            <label class="clear-opt"><input id="bmSelectAll" type="checkbox" /><span>${esc(t("bmSelectAll"))} (<span id="bmSelectedCount">0</span>)</span></label>
-            <button id="btnBmDeleteSelected" type="button" class="btn-sm btn-danger">${esc(t("bmDeleteSelected"))}</button>
-          </div>
-
-          <div id="bmListWrap" class="section-block" style="padding-top:0;"></div>
-        </div>
-      </div>
-    </main>
+  const folderTabsHtml = `
+    <button type="button" role="tab" class="${embedded ? "bm-folder-pill-btn" : "settings-nav-btn bm-folder-btn"} ${bmActiveFolder === "__all__" ? "active" : ""}" data-bm-folder="__all__" aria-selected="${bmActiveFolder === "__all__" ? "true" : "false"}">
+      ${ICONS.star}
+      <span>${esc(t("bmAllFolders"))}</span>
+      <span class="vtab-group-count">${bms.length}</span>
+    </button>
+    ${folders.map((f) => `
+      <button type="button" role="tab" class="${embedded ? "bm-folder-pill-btn" : "settings-nav-btn bm-folder-btn"} ${bmActiveFolder === f ? "active" : ""}" data-bm-folder="${esc(f)}" aria-selected="${bmActiveFolder === f ? "true" : "false"}">
+        ${ICONS.folder}
+        <span>${esc(f)}</span>
+        <span class="vtab-group-count">${folderCounts.get(f)}</span>
+      </button>
+    `).join("")}
   `;
 
-  const listWrap = document.getElementById("bmListWrap");
-  const bulkBar = document.getElementById("bmBulkBar");
-  const selectAllEl = document.getElementById("bmSelectAll");
-  const selectedCountEl = document.getElementById("bmSelectedCount");
-  const delSelectedBtn = document.getElementById("btnBmDeleteSelected");
+  const workspaceInner = `
+    <div class="bm-toolbar">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;flex:1;">
+        ${embedded ? `<div class="settings-search-wrap" style="min-width:210px;flex:1;max-width:300px;">${ICONS.search}<input id="bmSearchInput" type="search" class="settings-search-input" value="${esc(bmSearchQuery)}" placeholder="${esc(t("bmSearchPlaceholder"))}" aria-label="${esc(t("bmSearchPlaceholder"))}" /></div>` : `<h2 class="settings-pane-heading">${esc(activeFolderLabel)}</h2>`}
+        ${bmActiveFolder !== "__all__" ? `
+          <button id="btnBmOpenFolder" type="button" class="btn-sm">${ICONS.arrowRight}<span>${esc(t("bmOpenFolderAll"))}</span></button>
+          <button id="btnBmRenameToggle" type="button" class="btn-sm">${esc(t("bmRenameFolder"))}</button>
+          <button id="btnBmDeleteFolder" type="button" class="btn-sm btn-danger">${esc(t("bmDeleteFolder"))}</button>
+        ` : ""}
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <select id="bmSortSelect" class="select-input" aria-label="Sort bookmarks">
+          <option value="newest" ${bmSortBy === "newest" ? "selected" : ""}>${esc(t("bmSortNewest"))}</option>
+          <option value="title" ${bmSortBy === "title" ? "selected" : ""}>${esc(t("bmSortTitle"))}</option>
+          <option value="domain" ${bmSortBy === "domain" ? "selected" : ""}>${esc(t("bmSortDomain"))}</option>
+        </select>
+        ${detected.length > 0 ? `<button id="btnImportFromBrowser" type="button" class="btn">${ICONS.importIcon}<span>${esc(t("importFromBrowserBtn"))}</span></button>` : ""}
+        <button id="btnImportHtml" type="button" class="btn">${ICONS.importIcon}<span>${esc(t("importHtml"))}</span></button>
+        <button id="btnExportHtml" type="button" class="btn">${ICONS.exportIcon}<span>${esc(t("exportHtml"))}</span></button>
+      </div>
+    </div>
+
+    ${embedded ? `<div class="bm-folder-pills" role="tablist" aria-label="${esc(t("bmFoldersHeading"))}">${folderTabsHtml}</div>` : ""}
+
+    ${bmActiveFolder !== "__all__" && bmRenamingFolder ? `
+      <form id="bmRenameFolderForm" class="card bm-edit-form" style="margin-bottom:10px;">
+        <input id="bmRenameFolderInput" class="text-input" value="${esc(bmActiveFolder)}" style="flex:1;" maxlength="60" />
+        <button type="submit" class="btn btn-primary">${esc(t("bmSaveEdit"))}</button>
+        <button id="btnBmRenameCancel" type="button" class="btn">${esc(t("bmCancel"))}</button>
+      </form>
+    ` : ""}
+
+    <form id="bmAddForm" class="bm-add-form">
+      <input id="bmTitle" class="text-input" style="flex:1;min-width:140px;"
+             aria-label="${esc(t("bmTitleLabel"))}"
+             placeholder="${esc(t("bmTitlePlaceholder"))}" />
+      <input id="bmUrl" class="text-input" style="flex:2;min-width:180px;"
+             aria-label="${esc(t("bmUrlLabel"))}"
+             placeholder="${esc(t("bmUrlPlaceholder"))}" />
+      <input id="bmFolderInput" list="bmFolderList" class="text-input" style="width:165px;"
+             value="${esc(defaultAddFolder)}" placeholder="${esc(t("bmFolderPlaceholder"))}" />
+      <datalist id="bmFolderList">
+        ${folders.map((f) => `<option value="${esc(f)}"></option>`).join("")}
+      </datalist>
+      <button type="submit" class="btn btn-primary">${ICONS.plus}<span>${esc(t("addBookmark"))}</span></button>
+    </form>
+    <div id="bmErr" class="inline-error" role="alert" style="display:none;margin-bottom:8px;"></div>
+
+    <div id="bmBulkBar" class="bm-bulk-bar" hidden>
+      <label class="clear-opt"><input id="bmSelectAll" type="checkbox" /><span>${esc(t("bmSelectAll"))} (<span id="bmSelectedCount">0</span>)</span></label>
+      <button id="btnBmDeleteSelected" type="button" class="btn-sm btn-danger">${esc(t("bmDeleteSelected"))}</button>
+    </div>
+
+    <div id="bmListWrap" class="section-block" style="padding-top:0;"></div>
+  `;
+
+  if (embedded) {
+    mountEl.innerHTML = workspaceInner;
+  } else {
+    mountEl.innerHTML = `
+      <main class="page-shell settings-shell">
+        <div class="bm-layout">
+          <aside class="settings-nav" aria-label="${esc(t("bmFoldersHeading"))}">
+            <div class="settings-nav-brand">
+              <h1 class="page-title">${ICONS.starFilled}<span>${esc(t("bookmarksTitle"))}</span></h1>
+              <div class="page-subtitle">${esc(t("bookmarksCount", { n: bms.length }))}</div>
+            </div>
+            <div class="settings-search-wrap">
+              ${ICONS.search}
+              <input id="bmSearchInput" type="search" class="settings-search-input" value="${esc(bmSearchQuery)}"
+                     placeholder="${esc(t("bmSearchPlaceholder"))}" aria-label="${esc(t("bmSearchPlaceholder"))}" />
+            </div>
+            <div class="popup-section-title" style="padding:2px 4px 0;">${esc(t("bmFoldersHeading"))}</div>
+            <div class="settings-nav-list" role="tablist" aria-orientation="vertical">
+              ${folderTabsHtml}
+            </div>
+          </aside>
+          <div class="settings-content">${workspaceInner}</div>
+        </div>
+      </main>
+    `;
+  }
+
+  const listWrap = mountEl.querySelector("#bmListWrap");
+  const bulkBar = mountEl.querySelector("#bmBulkBar");
+  const selectAllEl = mountEl.querySelector("#bmSelectAll");
+  const selectedCountEl = mountEl.querySelector("#bmSelectedCount");
+  const delSelectedBtn = mountEl.querySelector("#btnBmDeleteSelected");
 
   const getFilteredBookmarks = () => {
     const q = bmSearchQuery.trim().toLowerCase();
@@ -731,21 +748,21 @@ function renderBookmarksPage(data) {
 
   drawList();
 
-  root.querySelectorAll("[data-bm-folder]").forEach((btn) => {
+  mountEl.querySelectorAll("[data-bm-folder]").forEach((btn) => {
     btn.addEventListener("click", () => {
       bmActiveFolder = btn.dataset.bmFolder || "__all__";
       bmRenamingFolder = false;
       bmEditingId = null;
-      renderBookmarksPage(data);
+      renderBookmarksWorkspace(mountEl, data, opts);
     });
   });
 
-  document.getElementById("bmSearchInput")?.addEventListener("input", (e) => {
+  mountEl.querySelector("#bmSearchInput")?.addEventListener("input", (e) => {
     bmSearchQuery = e.target.value;
     drawList();
   });
 
-  document.getElementById("bmSortSelect")?.addEventListener("change", (e) => {
+  mountEl.querySelector("#bmSortSelect")?.addEventListener("change", (e) => {
     bmSortBy = e.target.value || "newest";
     drawList();
   });
@@ -768,24 +785,24 @@ function renderBookmarksPage(data) {
     });
   }
 
-  document.getElementById("btnBmOpenFolder")?.addEventListener("click", () => {
+  mountEl.querySelector("#btnBmOpenFolder")?.addEventListener("click", () => {
     if (bmActiveFolder !== "__all__") send("OpenBookmarkFolder", { folder: bmActiveFolder });
   });
-  document.getElementById("btnBmRenameToggle")?.addEventListener("click", () => {
+  mountEl.querySelector("#btnBmRenameToggle")?.addEventListener("click", () => {
     bmRenamingFolder = !bmRenamingFolder;
-    renderBookmarksPage(data);
-    if (bmRenamingFolder) document.getElementById("bmRenameFolderInput")?.focus();
+    renderBookmarksWorkspace(mountEl, data, opts);
+    if (bmRenamingFolder) mountEl.querySelector("#bmRenameFolderInput")?.focus();
   });
-  document.getElementById("btnBmRenameCancel")?.addEventListener("click", () => {
+  mountEl.querySelector("#btnBmRenameCancel")?.addEventListener("click", () => {
     bmRenamingFolder = false;
-    renderBookmarksPage(data);
+    renderBookmarksWorkspace(mountEl, data, opts);
   });
-  document.getElementById("bmRenameFolderForm")?.addEventListener("submit", (e) => {
+  mountEl.querySelector("#bmRenameFolderForm")?.addEventListener("submit", (e) => {
     e.preventDefault();
-    const nextName = document.getElementById("bmRenameFolderInput")?.value?.trim() || "";
+    const nextName = mountEl.querySelector("#bmRenameFolderInput")?.value?.trim() || "";
     if (!nextName || nextName === bmActiveFolder) {
       bmRenamingFolder = false;
-      renderBookmarksPage(data);
+      renderBookmarksWorkspace(mountEl, data, opts);
       return;
     }
     const oldName = bmActiveFolder;
@@ -793,7 +810,7 @@ function renderBookmarksPage(data) {
     bmRenamingFolder = false;
     send("RenameBookmarkFolder", { old_folder: oldName, new_folder: nextName });
   });
-  const delFolderBtn = document.getElementById("btnBmDeleteFolder");
+  const delFolderBtn = mountEl.querySelector("#btnBmDeleteFolder");
   if (delFolderBtn && bmActiveFolder !== "__all__") {
     armConfirm(delFolderBtn, t("bmConfirmDeleteFolder"), () => {
       const target = bmActiveFolder;
@@ -802,24 +819,26 @@ function renderBookmarksPage(data) {
     });
   }
 
-  document.getElementById("bmAddForm").addEventListener("submit", (e) => {
+  mountEl.querySelector("#bmAddForm")?.addEventListener("submit", (e) => {
     e.preventDefault();
-    const title = document.getElementById("bmTitle").value.trim();
-    const urlEl = document.getElementById("bmUrl");
-    const errEl = document.getElementById("bmErr");
-    const folder = document.getElementById("bmFolderInput")?.value?.trim() || "Bookmarks Bar";
-    const url = urlEl.value.trim();
+    const title = mountEl.querySelector("#bmTitle")?.value.trim() || "";
+    const urlEl = mountEl.querySelector("#bmUrl");
+    const errEl = mountEl.querySelector("#bmErr");
+    const folder = mountEl.querySelector("#bmFolderInput")?.value?.trim() || "Bookmarks Bar";
+    const url = urlEl?.value.trim() || "";
     if (!url) {
-      errEl.textContent = t("bmUrlErr");
-      errEl.style.display = "block";
-      urlEl.focus();
+      if (errEl) {
+        errEl.textContent = t("bmUrlErr");
+        errEl.style.display = "block";
+      }
+      urlEl?.focus();
       return;
     }
-    errEl.style.display = "none";
+    if (errEl) errEl.style.display = "none";
     send("AddBookmark", { title: title || url, url, folder });
   });
 
-  const importBrowserBtn = document.getElementById("btnImportFromBrowser");
+  const importBrowserBtn = mountEl.querySelector("#btnImportFromBrowser");
   importBrowserBtn?.addEventListener("click", () => {
     openImportPermissionModal({
       browsers: detected,
@@ -830,8 +849,8 @@ function renderBookmarksPage(data) {
       triggerEl: importBrowserBtn,
     });
   });
-  document.getElementById("btnImportHtml")?.addEventListener("click", () => send("ImportBookmarksHtml"));
-  document.getElementById("btnExportHtml")?.addEventListener("click", () => send("ExportBookmarksHtml"));
+  mountEl.querySelector("#btnImportHtml")?.addEventListener("click", () => send("ImportBookmarksHtml"));
+  mountEl.querySelector("#btnExportHtml")?.addEventListener("click", () => send("ExportBookmarksHtml"));
 }
 
 function renderDownloadsPage(data) {

@@ -791,7 +791,7 @@ impl BrowserApp {
                 .then(|| self.adblock.read().unwrap().snapshot(tab_id, &active_host)),
             extensions: (page == "extensions").then(|| self.extensions_cache.clone()),
             history: (page == "history").then(|| self.storage.list_history(250)),
-            bookmarks: (page == "bookmarks" || page == "newtab")
+            bookmarks: (page == "bookmarks" || page == "newtab" || page == "settings")
                 .then(|| self.bookmarks_cache.clone()),
             downloads: (page == "downloads").then(|| self.downloads.clone()),
             is_default_browser_registered: (page == "settings")
@@ -841,7 +841,11 @@ impl BrowserApp {
                     })
                     .collect()
             }),
-            favicon_cache: (page == "newtab" || page == "bookmarks" || page == "history" || page == "passwords")
+            favicon_cache: (page == "newtab"
+                || page == "bookmarks"
+                || page == "history"
+                || page == "passwords"
+                || page == "settings")
                 .then(|| self.favicon_cache.clone()),
             has_pin: self.pin_hash.is_some(),
             has_sync_passphrase: self.has_sync_passphrase,
@@ -965,6 +969,17 @@ impl BrowserApp {
             .collect();
         for id in ids {
             self.push_internal_page_data(id, page);
+        }
+        if page == "bookmarks" {
+            let settings_ids: Vec<u64> = self
+                .tabs
+                .iter()
+                .filter(|t| internal_page_name(&t.url).as_deref() == Some("settings"))
+                .map(|t| t.id)
+                .collect();
+            for id in settings_ids {
+                self.push_internal_page_data(id, "settings");
+            }
         }
     }
 

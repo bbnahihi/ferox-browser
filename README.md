@@ -199,7 +199,7 @@ Registered in `src/urls.rs::INTERNAL_PAGES` and mapped from `ferox://<slug>` to 
 | `ferox://bookmarks` | Two-column Bookmark Manager with folders, live search, sorting, inline editing, bulk delete, open-folder tabs, and Netscape HTML / browser import & export |
 | `ferox://downloads` | Download queue with pause, resume, cancel, and folder reveal |
 | `ferox://passwords` | DPAPI-encrypted credential manager, password generator, and origin editor |
-| `ferox://settings` | Categorized 7-tab settings workspace with instant search, privacy/security, sync, browser importer, updater, and shortcuts reference |
+| `ferox://settings` | Categorized 8-tab settings workspace with instant search, embedded Bookmark Manager, privacy/security, sync, browser importer, updater, and shortcuts reference |
 
 ### Trying the Sample MV3 Extension
 

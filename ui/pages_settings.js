@@ -223,7 +223,7 @@ function resolveDohPreview(mode, provider, customUrl) {
 let activeSettingsTab = "general";
 let settingsSearchQuery = "";
 
-const VALID_SETTINGS_TABS = ["general", "appearance", "tabs_media", "security", "privacy", "sync", "updates"];
+const VALID_SETTINGS_TABS = ["general", "appearance", "tabs_media", "bookmarks", "security", "privacy", "sync", "updates"];
 (() => {
   try {
     const hash = (location.hash || "").replace(/^#/, "").trim();
@@ -271,6 +271,7 @@ function renderSettingsPage(data) {
     { id: "general", label: t("stTabGeneral"), icon: ICONS.settings },
     { id: "appearance", label: t("stTabAppearance"), icon: ICONS.sun },
     { id: "tabs_media", label: t("stTabTabsMedia"), icon: ICONS.layers },
+    { id: "bookmarks", label: t("stTabBookmarks"), icon: ICONS.starFilled },
     { id: "security", label: t("stTabSecurity"), icon: ICONS.shield },
     { id: "privacy", label: t("stTabPrivacy"), icon: ICONS.lock },
     { id: "sync", label: t("stTabSync"), icon: ICONS.folder },
@@ -401,19 +402,6 @@ function renderSettingsPage(data) {
                 <div class="row-meta" style="margin:3px 0 10px;">${esc(t("kwSearchSub"))}</div>
                 <div class="kw-chip-grid">
                   ${kwItems.map((k) => `<div class="kw-chip"><kbd class="kbd-pill">${esc(k.key)}</kbd><span>${esc(k.target)}</span></div>`).join("")}
-                </div>
-              </div>
-              <div class="card" data-setting-item style="display:flex;flex-direction:column;gap:10px;margin-top:10px;">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-                  <div>
-                    <div class="row-title" style="display:flex;align-items:center;gap:7px;">${ICONS.starFilled}<span>${esc(t("bmSettingsCardTitle"))}</span></div>
-                    <div class="row-meta">${esc(t("bmSettingsCardSub"))}</div>
-                  </div>
-                  <button id="btnManageBookmarksGeneral" type="button" class="btn btn-primary">${ICONS.star}<span>${esc(t("bmManageFromSettings"))}</span></button>
-                </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                  <button id="btnSettingsImportBmHtml" type="button" class="btn-sm">${ICONS.importIcon}<span>${esc(t("importHtml"))}</span></button>
-                  <button id="btnSettingsExportBmHtml" type="button" class="btn-sm">${ICONS.exportIcon}<span>${esc(t("exportHtml"))}</span></button>
                 </div>
               </div>
               <div class="row-item" data-setting-item style="margin-top:10px;">
@@ -821,6 +809,11 @@ function renderSettingsPage(data) {
               </div>
             </section>
           </form>
+
+          <!-- Bookmarks Manager Tab (outside #settingsForm to avoid nested forms) -->
+          <section class="settings-pane ${activeSettingsTab === "bookmarks" ? "active" : ""}" data-settings-pane="bookmarks" role="tabpanel">
+            <div id="settingsBookmarksMount" data-setting-item></div>
+          </section>
         </div>
       </div>
     </main>
@@ -831,6 +824,9 @@ function renderSettingsPage(data) {
   const emptyBox = document.getElementById("settingsSearchEmpty");
   const navButtons = Array.from(root.querySelectorAll("[data-settings-tab]"));
   const panes = Array.from(root.querySelectorAll("[data-settings-pane]"));
+
+  const saveBtn = document.getElementById("btnSave");
+  const unsavedBadgeEl = document.getElementById("settingsUnsavedBadge");
 
   const syncSettingsView = () => {
     const q = settingsSearchQuery.trim().toLowerCase();
@@ -863,23 +859,33 @@ function renderSettingsPage(data) {
       const activeMeta = tabsMeta.find((x) => x.id === activeSettingsTab);
       paneHeading.textContent = q ? t("stAllSearchResults") : (activeMeta ? activeMeta.label : t("stTabGeneral"));
     }
+    if (saveBtn) {
+      saveBtn.hidden = !q && activeSettingsTab === "bookmarks";
+    }
+    if (unsavedBadgeEl && !q && activeSettingsTab === "bookmarks") {
+      unsavedBadgeEl.hidden = true;
+    }
     if (emptyBox) {
       emptyBox.hidden = !q || totalVisible > 0;
     }
   };
 
+  renderBookmarksWorkspace(document.getElementById("settingsBookmarksMount"), data, { embedded: true });
+
+  const switchToSettingsTab = (tabId) => {
+    activeSettingsTab = tabId;
+    if (settingsSearchQuery) {
+      settingsSearchQuery = "";
+      if (searchInput) searchInput.value = "";
+    }
+    try {
+      history.replaceState(null, "", `#${activeSettingsTab}`);
+    } catch {}
+    syncSettingsView();
+  };
+
   navButtons.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      activeSettingsTab = btn.dataset.settingsTab || "general";
-      if (settingsSearchQuery) {
-        settingsSearchQuery = "";
-        if (searchInput) searchInput.value = "";
-      }
-      try {
-        history.replaceState(null, "", `#${activeSettingsTab}`);
-      } catch {}
-      syncSettingsView();
-    });
+    btn.addEventListener("click", () => switchToSettingsTab(btn.dataset.settingsTab || "general"));
   });
 
   searchInput?.addEventListener("input", () => {
@@ -966,10 +972,7 @@ function renderSettingsPage(data) {
   document.getElementById("btnInstallUpdate")?.addEventListener("click", () => send("DownloadAndInstallUpdate"));
   document.getElementById("btnApplyUpdate")?.addEventListener("click", () => send("ApplyPendingUpdate"));
   document.getElementById("btnManagePasswords")?.addEventListener("click", () => send("OpenInternalPage", { page: "passwords" }));
-  document.getElementById("btnManageBookmarks")?.addEventListener("click", () => send("OpenInternalPage", { page: "bookmarks" }));
-  document.getElementById("btnManageBookmarksGeneral")?.addEventListener("click", () => send("OpenInternalPage", { page: "bookmarks" }));
-  document.getElementById("btnSettingsImportBmHtml")?.addEventListener("click", () => send("ImportBookmarksHtml"));
-  document.getElementById("btnSettingsExportBmHtml")?.addEventListener("click", () => send("ExportBookmarksHtml"));
+  document.getElementById("btnManageBookmarks")?.addEventListener("click", () => switchToSettingsTab("bookmarks"));
   document.getElementById("btnMigratePasswords")?.addEventListener("click", () => send("ImportPasswordsCsv"));
   document.getElementById("btnPickSyncFolder")?.addEventListener("click", () => send("PickSyncFolder"));
   document.getElementById("btnSaveSyncPass")?.addEventListener("click", () => {
