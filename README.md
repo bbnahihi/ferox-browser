@@ -196,7 +196,7 @@ Registered in `src/urls.rs::INTERNAL_PAGES` and mapped from `ferox://<slug>` to 
 | `ferox://adblock` | Filter lists, custom rules, domain whitelist, and blocked request log |
 | `ferox://extensions` | MV3 extension installer (Unpacked / `.zip` / `.crx`) and toolbar pinning |
 | `ferox://history` | Browsing history search, deletion, and browser import |
-| `ferox://bookmarks` | Bookmark manager, Netscape HTML import/export, and bookmarks bar toggle |
+| `ferox://bookmarks` | Two-column Bookmark Manager with folders, live search, sorting, inline editing, bulk delete, open-folder tabs, and Netscape HTML / browser import & export |
 | `ferox://downloads` | Download queue with pause, resume, cancel, and folder reveal |
 | `ferox://passwords` | DPAPI-encrypted credential manager, password generator, and origin editor |
 | `ferox://settings` | Categorized 7-tab settings workspace with instant search, privacy/security, sync, browser importer, updater, and shortcuts reference |

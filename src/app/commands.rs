@@ -16,7 +16,7 @@ use crate::security::{
     normalize_password_origin, parse_passwords_universal, verify_pin, PortablePasswordRecord,
 };
 use crate::storage::ExtensionMeta;
-use crate::urls::INTERNAL_PAGES;
+use crate::urls::{looks_like_url, INTERNAL_PAGES};
 use crate::util::{extract_host, write_atomic};
 use crate::webview::{
     add_browser_extension, apply_tracking_prevention, clear_browsing_data,
@@ -96,7 +96,12 @@ impl BrowserApp {
             UiCommand::ToggleBookmark
             | UiCommand::BookmarkAllTabs
             | UiCommand::AddBookmark { .. }
+            | UiCommand::UpdateBookmark { .. }
             | UiCommand::DeleteBookmark { .. }
+            | UiCommand::DeleteBookmarksBatch { .. }
+            | UiCommand::RenameBookmarkFolder { .. }
+            | UiCommand::DeleteBookmarkFolder { .. }
+            | UiCommand::OpenBookmarkFolder { .. }
             | UiCommand::ToggleBookmarksBar
             | UiCommand::ToggleAdblockGlobal
             | UiCommand::ToggleAdblockSite { .. }
@@ -400,17 +405,112 @@ impl BrowserApp {
         match cmd {
             UiCommand::ToggleBookmark => self.toggle_current_bookmark(),
             UiCommand::BookmarkAllTabs => self.bookmark_all_open_tabs(),
-            UiCommand::AddBookmark { title, url } => {
-                let _ = self.storage.add_bookmark(&title, &url);
-                self.refresh_bookmarks_cache();
-                self.mark_shell_dirty();
-                self.refresh_open_internal_pages("bookmarks");
+            UiCommand::AddBookmark { title, url, folder } => {
+                let raw = url.trim();
+                let target_url = if !raw.contains("://") && looks_like_url(raw) {
+                    format!("https://{}", raw)
+                } else {
+                    raw.to_string()
+                };
+                if let Err(err) = self.storage.add_bookmark_with_folder(&title, &target_url, &folder) {
+                    self.send_toast(&err.to_string(), "error");
+                } else {
+                    self.refresh_bookmarks_cache();
+                    self.mark_shell_dirty();
+                    self.refresh_open_internal_pages("bookmarks");
+                    self.send_toast(self.tr("Đã lưu dấu trang", "Saved bookmark"), "success");
+                }
+            }
+            UiCommand::UpdateBookmark {
+                id,
+                title,
+                url,
+                folder,
+            } => {
+                let raw = url.trim();
+                let target_url = if !raw.contains("://") && looks_like_url(raw) {
+                    format!("https://{}", raw)
+                } else {
+                    raw.to_string()
+                };
+                match self.storage.update_bookmark(id, &title, &target_url, &folder) {
+                    Ok(()) => {
+                        self.refresh_bookmarks_cache();
+                        self.mark_shell_dirty();
+                        self.refresh_open_internal_pages("bookmarks");
+                        self.send_toast(self.tr("Đã cập nhật dấu trang", "Updated bookmark"), "success");
+                    }
+                    Err(err) => self.send_toast(&err.to_string(), "error"),
+                }
             }
             UiCommand::DeleteBookmark { id } => {
                 let _ = self.storage.delete_bookmark(id);
                 self.refresh_bookmarks_cache();
                 self.mark_shell_dirty();
                 self.refresh_open_internal_pages("bookmarks");
+            }
+            UiCommand::DeleteBookmarksBatch { ids } => {
+                if let Ok(n) = self.storage.delete_bookmarks_batch(&ids) {
+                    self.refresh_bookmarks_cache();
+                    self.mark_shell_dirty();
+                    self.refresh_open_internal_pages("bookmarks");
+                    let msg = if self.is_en() {
+                        format!("Deleted {} bookmark(s)", n)
+                    } else {
+                        format!("Đã xóa {} dấu trang", n)
+                    };
+                    self.send_toast(&msg, "info");
+                }
+            }
+            UiCommand::RenameBookmarkFolder {
+                old_folder,
+                new_folder,
+            } => {
+                if let Ok(n) = self.storage.rename_bookmark_folder(&old_folder, &new_folder) {
+                    self.refresh_bookmarks_cache();
+                    self.mark_shell_dirty();
+                    self.refresh_open_internal_pages("bookmarks");
+                    if n > 0 {
+                        self.send_toast(
+                            self.tr("Đã đổi tên thư mục dấu trang", "Renamed bookmark folder"),
+                            "success",
+                        );
+                    }
+                }
+            }
+            UiCommand::DeleteBookmarkFolder { folder } => {
+                if let Ok(n) = self.storage.delete_bookmark_folder(&folder) {
+                    self.refresh_bookmarks_cache();
+                    self.mark_shell_dirty();
+                    self.refresh_open_internal_pages("bookmarks");
+                    let msg = if self.is_en() {
+                        format!("Deleted folder ({} bookmark(s))", n)
+                    } else {
+                        format!("Đã xóa thư mục ({} dấu trang)", n)
+                    };
+                    self.send_toast(&msg, "info");
+                }
+            }
+            UiCommand::OpenBookmarkFolder { folder } => {
+                let urls: Vec<String> = self
+                    .bookmarks_cache
+                    .iter()
+                    .filter(|b| b.folder == folder)
+                    .take(15)
+                    .map(|b| b.url.clone())
+                    .collect();
+                let count = urls.len();
+                for u in urls {
+                    self.create_tab(&u, false, false, false);
+                }
+                if count > 0 {
+                    let msg = if self.is_en() {
+                        format!("Opened {} bookmark(s) in background tabs", count)
+                    } else {
+                        format!("Đã mở {} dấu trang trong các tab nền", count)
+                    };
+                    self.send_toast(&msg, "success");
+                }
             }
             UiCommand::ToggleBookmarksBar => self.toggle_bookmarks_bar(),
             UiCommand::ToggleAdblockGlobal => {

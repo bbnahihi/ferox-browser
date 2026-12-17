@@ -217,6 +217,68 @@ impl Storage {
         Ok(())
     }
 
+    pub fn update_bookmark(&self, id: i64, title: &str, url: &str, folder: &str) -> Result<()> {
+        let clean_url = url.trim();
+        if clean_url.is_empty() {
+            return Ok(());
+        }
+        let clean_title = if title.trim().is_empty() {
+            clean_url
+        } else {
+            title.trim()
+        };
+        let clean_folder = if folder.trim().is_empty() {
+            DEFAULT_BOOKMARK_FOLDER
+        } else {
+            folder.trim()
+        };
+        self.conn.execute(
+            "UPDATE bookmarks SET title = ?1, url = ?2, folder = ?3 WHERE id = ?4",
+            params![clean_title, clean_url, clean_folder, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn rename_bookmark_folder(&self, old_folder: &str, new_folder: &str) -> Result<usize> {
+        let old_f = old_folder.trim();
+        let new_f = new_folder.trim();
+        if old_f.is_empty() || new_f.is_empty() || old_f == new_f {
+            return Ok(0);
+        }
+        let n = self.conn.execute(
+            "UPDATE bookmarks SET folder = ?1 WHERE folder = ?2",
+            params![new_f, old_f],
+        )?;
+        Ok(n)
+    }
+
+    pub fn delete_bookmark_folder(&self, folder: &str) -> Result<usize> {
+        let clean = folder.trim();
+        if clean.is_empty() {
+            return Ok(0);
+        }
+        let n = self
+            .conn
+            .execute("DELETE FROM bookmarks WHERE folder = ?1", params![clean])?;
+        Ok(n)
+    }
+
+    pub fn delete_bookmarks_batch(&self, ids: &[i64]) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut total = 0usize;
+        {
+            let mut stmt = tx.prepare("DELETE FROM bookmarks WHERE id = ?1")?;
+            for &id in ids {
+                total += stmt.execute(params![id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(total)
+    }
+
     pub fn upsert_download(&self, item: &DownloadItem) -> Result<()> {
         let mut stmt = self.conn.prepare_cached(
             "INSERT INTO downloads(id, filename, url, save_path, total_bytes, received_bytes, state, started_at)

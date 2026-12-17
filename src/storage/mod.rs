@@ -167,6 +167,31 @@ mod tests {
         db.record_history("data:text/html,<script>", "Data URI").unwrap();
         db.record_history("javascript:alert(1)", "JS URI").unwrap();
         assert_eq!(db.list_history(20).len(), 1);
+
+        db.add_bookmark_with_folder("Rust", "https://rust-lang.org", "Dev")
+            .unwrap();
+        db.add_bookmark_with_folder("Docs", "https://docs.rs", "Dev")
+            .unwrap();
+        db.add_bookmark_with_folder("News", "https://news.ycombinator.com", "Reading")
+            .unwrap();
+        let all = db.list_bookmarks();
+        assert_eq!(all.len(), 3);
+        let rust_id = all.iter().find(|b| b.title == "Rust").unwrap().id;
+        db.update_bookmark(rust_id, "Rust Lang", "https://www.rust-lang.org/", "Systems")
+            .unwrap();
+        assert_eq!(
+            db.rename_bookmark_folder("Dev", "Development").unwrap(),
+            1
+        );
+        let docs_item = db
+            .list_bookmarks()
+            .into_iter()
+            .find(|b| b.title == "Docs")
+            .unwrap();
+        assert_eq!(docs_item.folder, "Development");
+        assert_eq!(db.delete_bookmarks_batch(&[docs_item.id]).unwrap(), 1);
+        assert_eq!(db.delete_bookmark_folder("Reading").unwrap(), 1);
+        assert_eq!(db.list_bookmarks().len(), 1);
     }
 
     #[test]

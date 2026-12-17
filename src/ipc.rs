@@ -489,8 +489,27 @@ pub enum UiCommand {
 
     ToggleBookmark,
     BookmarkAllTabs,
-    AddBookmark { title: String, url: String },
+    AddBookmark {
+        title: String,
+        url: String,
+        #[serde(default)]
+        folder: String,
+    },
+    UpdateBookmark {
+        id: i64,
+        title: String,
+        url: String,
+        #[serde(default)]
+        folder: String,
+    },
     DeleteBookmark { id: i64 },
+    DeleteBookmarksBatch { ids: Vec<i64> },
+    RenameBookmarkFolder {
+        old_folder: String,
+        new_folder: String,
+    },
+    DeleteBookmarkFolder { folder: String },
+    OpenBookmarkFolder { folder: String },
     ToggleBookmarksBar,
 
     ToggleAdblockGlobal,
