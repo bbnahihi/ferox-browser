@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 
 use crate::ipc::{HostEvent, OmniboxSuggestion};
-use crate::urls::{build_search_url, looks_like_url, search_engine_label, INTERNAL_PAGES};
+use crate::urls::{
+    build_search_url, looks_like_url, resolve_keyword_search, search_engine_label, INTERNAL_PAGES,
+};
 use crate::util::VIRTUAL_HOST;
 use crate::webview::{
     attach_accelerator_handler, attach_internal_message_handler, configure_chrome_webview_settings,
@@ -71,7 +73,7 @@ impl BrowserApp {
             return false;
         };
         configure_virtual_host(&wv, &self.ui_dir);
-        attach_accelerator_handler(&ctrl, self.tx.clone());
+        attach_accelerator_handler(&ctrl, self.tx.clone(), None);
         attach_internal_message_handler(&wv, self.tx.clone(), "popup");
         set_memory_target_low(&wv, true);
         configure_chrome_webview_settings(&wv);
@@ -118,6 +120,7 @@ impl BrowserApp {
         let is_media = parsed == PopupKind::Media;
         let is_omnibox = parsed == PopupKind::Omnibox;
         self.popup_kind = Some(parsed.clone());
+        self.sync_esc_intercept();
 
         if is_media {
             self.poll_media_states();
@@ -161,7 +164,7 @@ impl BrowserApp {
         }
         if self.ext_popup_ctrl.is_none() {
             if let Ok((ctrl, wv)) = create_controller_sync(&self.env, self.window.hwnd_popup, false, None) {
-                attach_accelerator_handler(&ctrl, self.tx.clone());
+                attach_accelerator_handler(&ctrl, self.tx.clone(), None);
                 set_memory_target_low(&wv, true);
                 self.ext_popup_ctrl = Some(ctrl);
                 self.ext_popup_wv = Some(wv);
@@ -177,10 +180,12 @@ impl BrowserApp {
             navigate(wv, &ext_url);
         }
         self.popup_kind = Some(PopupKind::Extension(ext_id.to_string()));
+        self.sync_esc_intercept();
     }
 
     pub(super) fn clear_popup_state(&mut self) {
         self.popup_kind = None;
+        self.sync_esc_intercept();
         self.omnibox_suggestions.clear();
         self.omnibox_selected = None;
         if let Some(ctrl) = &self.popup_ctrl {
@@ -251,6 +256,21 @@ impl BrowserApp {
         let ql = q.to_ascii_lowercase();
         let mut out = Vec::new();
         let mut seen = HashSet::new();
+
+        if let Some((kw_label, kw_query, _)) = resolve_keyword_search(q, &self.settings.language) {
+            let title = if self.is_en() {
+                format!("Search \"{}\" on {}", kw_query, kw_label)
+            } else {
+                format!("Tìm \"{}\" trên {}", kw_query, kw_label)
+            };
+            out.push(OmniboxSuggestion {
+                kind: "search".into(),
+                title,
+                url: q.to_string(),
+                tab_id: None,
+                workspace_name: None,
+            });
+        }
 
         if !q.is_empty() {
             for t in &self.tabs {
@@ -350,7 +370,7 @@ impl BrowserApp {
             }
         }
 
-        if !q.is_empty() && !looks_like_url(q) {
+        if !q.is_empty() && !looks_like_url(q) && resolve_keyword_search(q, &self.settings.language).is_none() {
             let label = search_engine_label(&self.settings.search_engine);
             let title = if self.is_en() {
                 format!("Search \"{}\" on {}", q, label)
@@ -382,6 +402,9 @@ impl BrowserApp {
             || trimmed.starts_with("about:")
         {
             return trimmed.to_string();
+        }
+        if let Some((_, _, url)) = resolve_keyword_search(trimmed, &self.settings.language) {
+            return url;
         }
         if looks_like_url(trimmed) {
             return format!("https://{}", trimmed);

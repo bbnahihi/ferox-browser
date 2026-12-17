@@ -99,6 +99,7 @@ pub struct TabEventContext {
     pub adblock: AdblockEventRefs,
     pub security_state: Arc<RwLock<RuntimeSecurityState>>,
     pub site_permissions: Arc<RwLock<HashMap<(String, String), String>>>,
+    pub esc_intercept_active: Arc<AtomicBool>,
     pub tx: EventSender,
 }
 
@@ -129,9 +130,16 @@ struct PasswordSaveBridgeMsg {
     password: String,
 }
 
+#[derive(serde::Deserialize)]
+struct OpenMiniplayerBridgeMsg {
+    #[serde(rename = "__feroxOpenMiniplayer")]
+    ferox_open_mp: bool,
+}
+
 pub fn attach_accelerator_handler(
     controller: &ICoreWebView2Controller,
     tx: EventSender,
+    esc_gate: Option<Arc<AtomicBool>>,
 ) {
     let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
@@ -150,6 +158,13 @@ pub fn attach_accelerator_handler(
                 return Ok(());
             }
             let (ctrl, shift, alt) = modifier_state();
+            if vk == 0x1B && !ctrl && !shift && !alt {
+                if let Some(gate) = &esc_gate {
+                    if !gate.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                }
+            }
             if is_browser_shortcut(vk, ctrl, shift, alt) {
                 let _ = args.SetHandled(true);
                 tx.emit(AppEvent::Shortcut {
@@ -225,6 +240,10 @@ fn attach_tab_message_handler(
                                 password: msg.password,
                             });
                         }
+                    }
+                } else if let Ok(msg) = serde_json::from_str::<OpenMiniplayerBridgeMsg>(&json) {
+                    if msg.ferox_open_mp {
+                        tx.emit(AppEvent::OpenTabMiniplayer { tab_id });
                     }
                 }
             }
@@ -392,7 +411,7 @@ pub fn wire_auxiliary_events(
     ab: &AdblockEventRefs,
     tx: EventSender,
 ) {
-    attach_accelerator_handler(controller, tx.clone());
+    attach_accelerator_handler(controller, tx.clone(), None);
     attach_adblock_handlers(0, webview, env, ab, tx.clone());
 
     unsafe {
@@ -440,7 +459,11 @@ pub fn wire_tab_events(
     env: &ICoreWebView2Environment,
     ctx: TabEventContext,
 ) {
-    attach_accelerator_handler(controller, ctx.tx.clone());
+    attach_accelerator_handler(
+        controller,
+        ctx.tx.clone(),
+        Some(Arc::clone(&ctx.esc_intercept_active)),
+    );
     attach_tab_message_handler(ctx.tab_id, webview, ctx.tx.clone());
     attach_adblock_handlers(ctx.tab_id, webview, env, &ctx.adblock, ctx.tx.clone());
 
@@ -696,7 +719,7 @@ unsafe fn attach_new_window_handler(
                                             (rc.bottom - rc.top).max(80),
                                         );
                                         set_controller_visible(&ctrl, true);
-                                        attach_accelerator_handler(&ctrl, tx_c.clone());
+                                        attach_accelerator_handler(&ctrl, tx_c.clone(), None);
                                         let _ = args_c.SetNewWindow(&wv);
                                         tx_c.emit(AppEvent::MiniplayerPopupCreated {
                                             tab_id,

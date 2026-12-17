@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use crate::adblock_engine::{compile_engine_off_thread, download_filter_lists};
 use crate::events::BgEvent;
 use crate::extensions::build_extension_info;
@@ -12,9 +14,11 @@ use crate::urls::{internal_page_name, to_display_url, to_real_url, INTERNAL_PAGE
 use crate::util::{extract_host, PERMISSION_KINDS};
 use crate::webview::{
     add_document_created_script, apply_tab_security_settings, clear_browsing_data,
-    close_controller, execute_script, go_back, go_forward, navigate, open_devtools, post_json,
-    reload, remove_document_created_script, set_zoom_factor, stop, url_origin, TabScriptKind,
+    close_controller, execute_script, go_back, go_forward, hard_reload, navigate, open_devtools,
+    post_json, reload, remove_document_created_script, set_muted, set_zoom_factor, stop,
+    url_origin, TabScriptKind,
 };
+use crate::window::copy_text_to_clipboard;
 use crate::youtube_adblock::YOUTUBE_ADBLOCK_SCRIPT;
 
 use super::BrowserApp;
@@ -189,10 +193,27 @@ impl BrowserApp {
         }
     }
 
+    pub(super) fn sync_esc_intercept(&self) {
+        let active_loading = self
+            .tabs
+            .iter()
+            .find(|t| t.id == self.active_tab_id)
+            .is_some_and(|t| t.is_loading);
+        let intercept = self.glance_open
+            || self.popup_kind.is_some()
+            || self.find_bar_open
+            || (self.window.is_fullscreen() && !self.html_fullscreen)
+            || active_loading;
+        self.esc_intercept_active
+            .store(intercept, Ordering::Relaxed);
+    }
+
     pub(super) fn toggle_fullscreen_mode(&mut self) {
         self.dismiss_floating_overlays();
+        self.html_fullscreen = false;
         self.window.toggle_fullscreen();
         self.update_layout();
+        self.sync_esc_intercept();
     }
 
     pub(super) fn sync_auxiliary_theme(&self) {
@@ -305,6 +326,11 @@ impl BrowserApp {
             "fullscreen" => self.toggle_fullscreen_mode(),
             "reopen_tab" => self.reopen_closed_tab(),
             "copy_clean_url" => self.copy_clean_url(None),
+            "copy_markdown_link" => self.copy_markdown_link(None),
+            "hard_reload" => self.hard_reload_active_tab(),
+            "mute_active_tab" => self.toggle_mute_tab(self.active_tab_id, true),
+            "bookmark_all_tabs" => self.bookmark_all_open_tabs(),
+            "close_duplicates" => self.close_duplicate_tabs(),
             "toggle_reader" => self.toggle_reader_mode(),
             "capture_visible" => self.capture_screenshot(false),
             "capture_full" => self.capture_screenshot(true),
@@ -346,6 +372,126 @@ impl BrowserApp {
     pub(super) fn reload_active_tab(&self) {
         if let Some(wv) = self.active_tab_webview() {
             reload(wv);
+        }
+    }
+
+    pub(super) fn reload_tab(&self, tab_id: u64) {
+        if let Some(wv) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .and_then(|t| t.webview.as_ref())
+        {
+            reload(wv);
+        }
+    }
+
+    pub(super) fn hard_reload_active_tab(&self) {
+        if let Some(wv) = self.active_tab_webview() {
+            hard_reload(wv);
+        }
+    }
+
+    pub(super) fn toggle_mute_tab(&mut self, tab_id: u64, show_toast: bool) {
+        let mut next_muted = None;
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            let next = !t.is_muted;
+            t.is_muted = next;
+            if let Some(wv) = &t.webview {
+                set_muted(wv, next);
+            }
+            if let Some(snap) = t.media_snapshot.as_mut() {
+                snap.is_muted = next;
+            }
+            next_muted = Some(next);
+        }
+        if let Some(muted) = next_muted {
+            self.mark_shell_dirty();
+            if show_toast {
+                let msg = if muted {
+                    self.tr("Đã tắt tiếng tab", "Muted tab")
+                } else {
+                    self.tr("Đã bật tiếng tab", "Unmuted tab")
+                };
+                self.send_toast(msg, "info");
+            }
+        }
+    }
+
+    pub(super) fn copy_markdown_link(&self, explicit_tab_id: Option<u64>) {
+        let tid = explicit_tab_id.unwrap_or(self.active_tab_id);
+        let Some((title, url)) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tid)
+            .map(|t| (t.title.clone(), t.url.clone()))
+        else {
+            return;
+        };
+        let clean = self.maybe_clean_url(&url);
+        let safe_title = title.replace('[', "(").replace(']', ")");
+        let md = format!(
+            "[{}]({})",
+            if safe_title.trim().is_empty() {
+                &clean
+            } else {
+                &safe_title
+            },
+            clean
+        );
+        if copy_text_to_clipboard(self.window.hwnd_main, &md) {
+            self.send_toast(
+                self.tr("Đã sao chép liên kết Markdown", "Copied Markdown link"),
+                "success",
+            );
+        }
+    }
+
+    pub(super) fn bookmark_all_open_tabs(&mut self) {
+        let ws_id = self.active_workspace_id.clone();
+        let mut added = 0usize;
+        let existing_urls: std::collections::HashSet<String> = self
+            .bookmarks_cache
+            .iter()
+            .map(|b| b.url.clone())
+            .collect();
+        let targets: Vec<(String, String)> = self
+            .tabs
+            .iter()
+            .filter(|t| {
+                (t.is_pinned || t.workspace_id == ws_id)
+                    && (t.url.starts_with("http://") || t.url.starts_with("https://"))
+                    && !existing_urls.contains(&t.url)
+            })
+            .map(|t| {
+                let title = if t.title.trim().is_empty() {
+                    t.url.clone()
+                } else {
+                    t.title.clone()
+                };
+                (title, t.url.clone())
+            })
+            .collect();
+        for (title, url) in targets {
+            if self.storage.add_bookmark(&title, &url).is_ok() {
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.refresh_bookmarks_cache();
+            self.mark_shell_dirty();
+            self.refresh_open_internal_pages("bookmarks");
+            let msg = if self.is_en() {
+                format!("Bookmarked {} open tab(s)", added)
+            } else {
+                format!("Đã lưu {} tab vào dấu trang", added)
+            };
+            self.send_toast(&msg, "success");
+        } else {
+            self.send_toast(
+                self.tr("Tất cả tab web đều đã có trong dấu trang", "All web tabs are already bookmarked"),
+                "info",
+            );
         }
     }
 
@@ -585,6 +731,7 @@ impl BrowserApp {
 
     pub(super) fn mark_shell_dirty(&mut self) {
         self.shell_state_dirty = true;
+        self.sync_esc_intercept();
     }
 
     pub fn flush_ui_updates(&mut self) {

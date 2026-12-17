@@ -381,9 +381,11 @@ function renderTabContext(state, tabId) {
   const folderColors = ["#3b82f6", "#22c55e", "#a855f7", "#f59e0b", "#ef4444"];
 
   root.innerHTML = `<div role="menu">
+    <button type="button" role="menuitem" class="menu-item" data-act="reload"><span class="menu-item-label">${ICONS.reload}<span>${esc(t("reloadTab"))}</span></span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="dup"><span>${esc(t("dupTab"))}</span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="move_newwin"><span class="menu-item-label">${ICONS.arrowRight}<span>${esc(t("moveTabNewWindow"))}</span></span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="copy_clean_url"><span class="menu-item-label">${ICONS.link}<span>${esc(t("copyCleanUrl"))}</span></span></button>
+    <button type="button" role="menuitem" class="menu-item" data-act="copy_md_link"><span class="menu-item-label">${ICONS.clipboard}<span>${esc(t("copyMarkdownLink"))}</span></span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="pin"><span>${esc(tab.is_pinned ? t("unpinTab") : t("pinTab"))}</span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="mute"><span>${esc(tab.is_muted ? t("unmuteTab") : t("muteTab"))}</span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="miniplayer"><span class="menu-item-label">${ICONS.pip}<span>${esc(tab.in_miniplayer ? t("mediaReturnTab") : t("mediaOpenMiniplayer"))}</span></span></button>
@@ -413,11 +415,16 @@ function renderTabContext(state, tabId) {
     ` : ""}
     <div class="menu-sep" role="separator"></div>
     <button type="button" role="menuitem" class="menu-item" data-act="reopen"><span>${esc(t("reopenTab"))}</span><span class="menu-shortcut">Ctrl+Shift+T</span></button>
+    <button type="button" role="menuitem" class="menu-item" data-act="close_dup"><span>${esc(t("closeDuplicateTabs"))}</span></button>
+    <button type="button" role="menuitem" class="menu-item" data-act="close_others"><span>${esc(t("closeOtherTabs"))}</span></button>
+    <button type="button" role="menuitem" class="menu-item" data-act="close_below"><span>${esc(t("closeTabsBelow"))}</span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="close" style="color:var(--danger);"><span>${esc(t("closeTabItem"))}</span><span class="menu-shortcut">Ctrl+W</span></button>
   </div>`;
+  root.querySelector('[data-act="reload"]').addEventListener("click", () => { send("ReloadTab", { tab_id: tabId }); send("ClosePopup"); });
   root.querySelector('[data-act="dup"]').addEventListener("click", () => { send("DuplicateTab", { tab_id: tabId }); send("ClosePopup"); });
   root.querySelector('[data-act="move_newwin"]')?.addEventListener("click", () => send("MoveTabToNewWindow", { tab_id: tabId }));
   root.querySelector('[data-act="copy_clean_url"]')?.addEventListener("click", () => { send("CopyCleanUrl", { tab_id: tabId }); send("ClosePopup"); });
+  root.querySelector('[data-act="copy_md_link"]')?.addEventListener("click", () => { send("CopyMarkdownLink", { tab_id: tabId }); send("ClosePopup"); });
   root.querySelector('[data-act="pin"]').addEventListener("click", () => { send("PinTab", { tab_id: tabId }); send("ClosePopup"); });
   root.querySelector('[data-act="mute"]').addEventListener("click", () => { send("ToggleMuteTab", { tab_id: tabId }); send("ClosePopup"); });
   root.querySelector('[data-act="miniplayer"]')?.addEventListener("click", () => send("ToggleMiniplayer", { tab_id: tabId }));
@@ -443,11 +450,14 @@ function renderTabContext(state, tabId) {
     b.addEventListener("click", () => send("MoveTabToWorkspace", { tab_id: tabId, workspace_id: b.dataset.moveWs }));
   });
   root.querySelector('[data-act="reopen"]').addEventListener("click", () => { send("ReopenClosedTab"); send("ClosePopup"); });
+  root.querySelector('[data-act="close_dup"]').addEventListener("click", () => { send("CloseDuplicateTabs"); send("ClosePopup"); });
+  root.querySelector('[data-act="close_others"]').addEventListener("click", () => { send("CloseOtherTabs", { tab_id: tabId }); send("ClosePopup"); });
+  root.querySelector('[data-act="close_below"]').addEventListener("click", () => { send("CloseTabsBelow", { tab_id: tabId }); send("ClosePopup"); });
   root.querySelector('[data-act="close"]').addEventListener("click", () => { send("CloseTab", { tab_id: tabId }); send("ClosePopup"); });
 
   const folderH = tab.is_pinned ? 0 : 102 + existingGroups.length * 32;
   const wsH = otherWss.length > 0 ? 34 + otherWss.length * 34 : 0;
-  send("ResizePopup", { width: 262, height: Math.min(700, 382 + folderH + wsH) });
+  send("ResizePopup", { width: 266, height: Math.min(720, 520 + folderH + wsH) });
 }
 
 const formatBytes = window.FEROX_FMT_BYTES;

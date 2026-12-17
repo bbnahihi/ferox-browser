@@ -127,6 +127,10 @@ pub struct BrowserSettings {
     pub sync_auto_enabled: bool,
     #[serde(default)]
     pub last_sync_at: i64,
+    #[serde(default)]
+    pub auto_pip_on_tab_switch: bool,
+    #[serde(default = "default_true")]
+    pub hover_miniplayer_btn: bool,
 }
 
 impl Default for BrowserSettings {
@@ -168,6 +172,8 @@ impl Default for BrowserSettings {
             sync_folder_path: String::new(),
             sync_auto_enabled: false,
             last_sync_at: 0,
+            auto_pip_on_tab_switch: false,
+            hover_miniplayer_btn: true,
         }
     }
 }
@@ -454,11 +460,17 @@ pub enum UiCommand {
         url: Option<String>,
         #[serde(default)]
         private: bool,
+        #[serde(default = "default_true")]
+        active: bool,
     },
     SwitchTab { tab_id: u64 },
     CloseTab { tab_id: u64 },
+    CloseOtherTabs { tab_id: u64 },
+    CloseTabsBelow { tab_id: u64 },
+    CloseDuplicateTabs,
     ReopenClosedTab,
     DuplicateTab { tab_id: u64 },
+    ReloadTab { tab_id: u64 },
     PinTab { tab_id: u64 },
     ToggleMuteTab { tab_id: u64 },
     SleepTab { tab_id: u64 },
@@ -468,10 +480,12 @@ pub enum UiCommand {
     Back,
     Forward,
     Reload,
+    HardReload,
     Stop,
     Home,
 
     ToggleBookmark,
+    BookmarkAllTabs,
     AddBookmark { title: String, url: String },
     DeleteBookmark { id: i64 },
     ToggleBookmarksBar,
@@ -553,6 +567,10 @@ pub enum UiCommand {
     MoveTabToWorkspace { tab_id: u64, workspace_id: String },
 
     CopyCleanUrl {
+        #[serde(default)]
+        tab_id: Option<u64>,
+    },
+    CopyMarkdownLink {
         #[serde(default)]
         tab_id: Option<u64>,
     },
@@ -749,6 +767,7 @@ pub enum HostEvent {
         restart_required: bool,
     },
     FocusOmnibox,
+    EscapeChrome,
     OpenFindBar,
     Toast { message: String, level: String },
     UnlockResult { ok: bool, message: String },
@@ -795,6 +814,8 @@ mod tests {
         }"#;
         let parsed: BrowserSettings = serde_json::from_str(json_default).unwrap();
         assert_eq!(parsed.accent_color, "cobalt");
+        assert!(!parsed.auto_pip_on_tab_switch);
+        assert!(parsed.hover_miniplayer_btn);
 
         let json_alias = r#"{
             "language":"en",

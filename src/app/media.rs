@@ -244,6 +244,7 @@ impl BrowserApp {
         self.miniplayer_nonce = 0;
         *self.miniplayer_pending.lock().unwrap() = None;
         self.miniplayer_reparented = false;
+        self.miniplayer_auto_opened = false;
         let popup_ctrl = self.miniplayer_popup_ctrl.take();
 
         self.window.hide_miniplayer();
@@ -291,6 +292,7 @@ impl BrowserApp {
     }
 
     pub(super) fn toggle_miniplayer(&mut self, explicit_tab_id: Option<u64>) {
+        self.miniplayer_auto_opened = false;
         if let Some(current_mp) = self.miniplayer_tab_id {
             if explicit_tab_id.is_none() || explicit_tab_id == Some(current_mp) {
                 self.exit_miniplayer(false, true);

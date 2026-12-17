@@ -220,6 +220,17 @@ function resolveDohPreview(mode, provider, customUrl) {
   return presets[provider] || presets.cloudflare;
 }
 
+let activeSettingsTab = "general";
+let settingsSearchQuery = "";
+
+const VALID_SETTINGS_TABS = ["general", "appearance", "tabs_media", "security", "privacy", "sync", "updates"];
+(() => {
+  try {
+    const hash = (location.hash || "").replace(/^#/, "").trim();
+    if (VALID_SETTINGS_TABS.includes(hash)) activeSettingsTab = hash;
+  } catch {}
+})();
+
 function renderSettingsPage(data) {
   const s = { ...data.settings };
   const autoCleanChecked = s.auto_clean_urls !== false;
@@ -255,415 +266,618 @@ function renderSettingsPage(data) {
     error: { label: t("updError"), cls: "badge-err" },
   };
   const updMeta = updStateMap[updState] || updStateMap.idle;
+
+  const tabsMeta = [
+    { id: "general", label: t("stTabGeneral"), icon: ICONS.settings },
+    { id: "appearance", label: t("stTabAppearance"), icon: ICONS.sun },
+    { id: "tabs_media", label: t("stTabTabsMedia"), icon: ICONS.layers },
+    { id: "security", label: t("stTabSecurity"), icon: ICONS.shield },
+    { id: "privacy", label: t("stTabPrivacy"), icon: ICONS.lock },
+    { id: "sync", label: t("stTabSync"), icon: ICONS.folder },
+    { id: "updates", label: t("stTabUpdates"), icon: ICONS.command },
+  ];
+  if (!VALID_SETTINGS_TABS.includes(activeSettingsTab)) activeSettingsTab = "general";
+
+  const kwItems = [
+    { key: "@g / !g", target: "Google" },
+    { key: "@yt / !yt", target: "YouTube" },
+    { key: "@gh / !gh", target: "GitHub" },
+    { key: "@w / !w", target: "Wikipedia" },
+    { key: "@ddg / !ddg", target: "DuckDuckGo" },
+    { key: "@mdn / !mdn", target: "MDN Docs" },
+    { key: "@r / !r", target: "Reddit" },
+    { key: "@npm / !npm", target: "npm" },
+  ];
+
+  const shortcutGroups = [
+    {
+      title: t("scCatNav"),
+      rows: [
+        [t("scFocusOmni"), "Ctrl+L / Alt+D / F6"],
+        [t("scPasteGo"), "Ctrl+Shift+V"],
+        [t("scReload"), "F5 / Ctrl+Shift+R"],
+        [t("scBackFwd"), "Alt+Left / Alt+Right"],
+        [t("scFind"), "Ctrl+F"],
+        [t("scSmartEsc"), "Esc"],
+      ],
+    },
+    {
+      title: t("scCatTabs"),
+      rows: [
+        [t("scNewTabClose"), "Ctrl+T / Ctrl+W / Ctrl+Shift+T"],
+        [t("scSwitchTab"), "Ctrl+Tab / Ctrl+Shift+Tab"],
+        [t("scWorkspace"), "Ctrl+Alt+Left / Right"],
+        [t("scSplit"), "Ctrl+Shift+S"],
+        [t("scBookmarkAll"), "Ctrl+D / Ctrl+Shift+D"],
+        [t("scMuteTab"), "Ctrl+M"],
+      ],
+    },
+    {
+      title: t("scCatTools"),
+      rows: [
+        [t("scMiniplayer"), "Alt+P"],
+        [t("scMediaCtrl"), "Ctrl+Shift+M"],
+        [t("scReaderSide"), "Ctrl+Alt+R / Ctrl+Alt+P"],
+        [t("scScreenshotClean"), "Ctrl+Shift+X / Ctrl+Shift+C"],
+        [t("scPalette"), "Ctrl+K / Ctrl+Shift+P"],
+      ],
+    },
+    {
+      title: t("scCatPrivacy"),
+      rows: [
+        [t("scPrivateWin"), "Ctrl+Shift+N / Ctrl+N"],
+        [t("scLockPin"), "Ctrl+Shift+L"],
+        [t("scDevFullZoom"), "F12 / F11 / Ctrl + / - / 0"],
+      ],
+    },
+  ];
+
   root.innerHTML = `
-    <main class="page-shell">
-      <form id="settingsForm">
-      <div class="page-header">
-        <div>
-          <h1 class="page-title">${ICONS.settings}<span>${esc(t("settingsTitle"))}</span></h1>
-          <div class="page-subtitle">${esc(t("settingsSub"))}</div>
-        </div>
-        <button id="btnSave" type="submit" class="btn btn-primary">${esc(t("saveSettings"))}</button>
-      </div>
-
-      <section class="section-block" style="padding-top:0;">
-        <div class="row-item">
-          <div><label for="sLang" class="row-title">${esc(t("langLabel"))}</label><div class="row-meta">${esc(t("langDesc"))}</div></div>
-          <select id="sLang" class="select-input">
-            <option value="vi" ${s.language === "vi" ? "selected" : ""}>Tiếng Việt</option>
-            <option value="en" ${s.language === "en" ? "selected" : ""}>English</option>
-          </select>
-        </div>
-        <div class="row-item">
-          <div><label for="sTheme" class="row-title">${esc(t("themeLabel"))}</label><div class="row-meta">${esc(t("themeDesc"))}</div></div>
-          <select id="sTheme" class="select-input">
-            <option value="dark" ${selectedTheme === "dark" ? "selected" : ""}>${esc(t("themeDark"))}</option>
-            <option value="light" ${selectedTheme === "light" ? "selected" : ""}>${esc(t("themeLight"))}</option>
-          </select>
-        </div>
-        <div class="personalize-card">
-          <div class="personalize-head">
-            <div>
-              <div class="row-title">${esc(t("personalizationTitle"))}</div>
-              <div class="row-meta">${esc(t("personalizationSub"))}</div>
-            </div>
+    <main class="page-shell settings-shell">
+      <div class="settings-layout">
+        <aside class="settings-nav" aria-label="${esc(t("settingsTitle"))}">
+          <div class="settings-nav-brand">
+            <h1 class="page-title">${ICONS.settings}<span>${esc(t("settingsTitle"))}</span></h1>
+            <div class="page-subtitle">${esc(t("settingsSub"))}</div>
           </div>
-          <div class="personalize-block">
-            <div class="personalize-label">${esc(t("themeModeLabel"))}</div>
-            <div class="row-meta">${esc(t("themeModeDesc"))}</div>
-            <div class="theme-cards">
-              <button type="button" class="theme-card theme-card-dark ${selectedTheme === "dark" ? "active" : ""}" data-theme-pick="dark" aria-pressed="${selectedTheme === "dark" ? "true" : "false"}">
-                <span class="theme-preview theme-preview-dark" aria-hidden="true"><span></span><span></span></span>
-                <span class="theme-card-meta">
-                  <strong>${esc(t("themeDark"))}</strong>
-                  <span>${esc(t("themeDarkDesc"))}</span>
-                </span>
-              </button>
-              <button type="button" class="theme-card theme-card-light ${selectedTheme === "light" ? "active" : ""}" data-theme-pick="light" aria-pressed="${selectedTheme === "light" ? "true" : "false"}">
-                <span class="theme-preview theme-preview-light" aria-hidden="true"><span></span><span></span></span>
-                <span class="theme-card-meta">
-                  <strong>${esc(t("themeLight"))}</strong>
-                  <span>${esc(t("themeLightDesc"))}</span>
-                </span>
-              </button>
-            </div>
+          <div class="settings-search-wrap">
+            ${ICONS.search}
+            <input id="settingsSearchInput" type="search" class="settings-search-input" value="${esc(settingsSearchQuery)}" placeholder="${esc(t("stSearchPlaceholder"))}" aria-label="${esc(t("stSearchPlaceholder"))}" />
           </div>
-          <div class="personalize-block">
-            <div class="personalize-label">${esc(t("accentColorLabel"))}</div>
-            <div class="row-meta">${esc(t("accentColorDesc"))}</div>
-            <div class="swatch-group-title">${esc(t("accentSolidLabel"))}</div>
-            <div class="swatch-grid">
-              ${solidAccents.map((a) => `
-                <button type="button" class="swatch-btn ${selectedAccent === a.id ? "active" : ""}" data-accent-pick="${esc(a.id)}" aria-pressed="${selectedAccent === a.id ? "true" : "false"}" title="${esc(t(a.nameKey))}">
-                  <span class="swatch-dot" style="background:${esc(a.stops[0])};" aria-hidden="true"></span>
-                  <span class="swatch-name">${esc(t(a.nameKey))}</span>
-                </button>
-              `).join("")}
-            </div>
-            <div class="swatch-group-title">${esc(t("accentGradientLabel"))}</div>
-            <div class="swatch-grid">
-              ${gradAccents.map((a) => `
-                <button type="button" class="swatch-btn ${selectedAccent === a.id ? "active" : ""}" data-accent-pick="${esc(a.id)}" aria-pressed="${selectedAccent === a.id ? "true" : "false"}" title="${esc(t(a.nameKey))}">
-                  <span class="swatch-dot" style="background:linear-gradient(135deg, ${esc(a.stops.join(", "))});" aria-hidden="true"></span>
-                  <span class="swatch-name">${esc(t(a.nameKey))}</span>
-                </button>
-              `).join("")}
-            </div>
-          </div>
-        </div>
-        <div class="row-item">
-          <div><label for="sSearch" class="row-title">${esc(t("searchLabel"))}</label><div class="row-meta">${esc(t("searchDesc"))}</div></div>
-          <select id="sSearch" class="select-input">
-            <option value="google" ${s.search_engine === "google" ? "selected" : ""}>Google</option>
-            <option value="duckduckgo" ${s.search_engine === "duckduckgo" ? "selected" : ""}>DuckDuckGo</option>
-            <option value="bing" ${s.search_engine === "bing" ? "selected" : ""}>Bing</option>
-            <option value="brave" ${s.search_engine === "brave" ? "selected" : ""}>Brave Search</option>
-            <option value="startpage" ${s.search_engine === "startpage" ? "selected" : ""}>Startpage</option>
-          </select>
-        </div>
-        <div class="row-item">
-          <div><label for="sHome" class="row-title">${esc(t("homeLabel"))}</label></div>
-          <input id="sHome" class="text-input" value="${esc(s.home_url)}" style="width:260px;" />
-        </div>
-        <div class="row-item">
-          <div><label for="sSleep" class="row-title">${esc(t("sleepLabel"))}</label><div class="row-meta">${esc(t("sleepDesc"))}</div></div>
-          <input id="sSleep" type="number" min="0" max="240" class="text-input" value="${s.tab_sleep_minutes}" style="width:100px;" />
-        </div>
-        <div class="row-item">
-          <label for="sRestore" class="row-title">${esc(t("restoreLabel"))}</label>
-          <span class="switch"><input id="sRestore" type="checkbox" ${s.restore_session ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <label for="sBmBar" class="row-title">${esc(t("bmBarLabel"))}</label>
-          <span class="switch"><input id="sBmBar" type="checkbox" ${s.show_bookmarks_bar ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <div><label for="sAutoHideTop" class="row-title">${esc(t("autoHideTopLabel"))}</label><div class="row-meta">${esc(t("autoHideTopDesc"))}</div></div>
-          <span class="switch"><input id="sAutoHideTop" type="checkbox" ${s.auto_hide_top_bar !== false ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <label for="sAb" class="row-title">${esc(t("abEnableLabel"))}</label>
-          <span class="switch"><input id="sAb" type="checkbox" ${s.adblock_enabled ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <label for="sCosmetic" class="row-title">${esc(t("cosmeticLabel"))}</label>
-          <span class="switch"><input id="sCosmetic" type="checkbox" ${s.cosmetic_filtering ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <div><label for="sCookieBanner" class="row-title">${esc(t("cookieBannerLabel"))}</label><div class="row-meta">${esc(t("cookieBannerDesc"))}</div></div>
-          <span class="switch"><input id="sCookieBanner" type="checkbox" ${s.block_cookie_banners !== false ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <div><label for="sAutoCleanUrl" class="row-title">${esc(t("autoCleanUrlsLabel"))}</label><div class="row-meta">${esc(t("autoCleanUrlsDesc"))}</div></div>
-          <span class="switch"><input id="sAutoCleanUrl" type="checkbox" ${autoCleanChecked ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <label for="sAutoUpd" class="row-title">${esc(t("autoUpdateLabel"))}</label>
-          <span class="switch"><input id="sAutoUpd" type="checkbox" ${s.auto_update_lists ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-      </section>
-
-      <section class="section-block">
-        <div class="section-heading">
-          <span style="display:inline-flex;align-items:center;gap:8px;">${ICONS.shield}<span>${esc(t("secSectionTitle"))}</span></span>
-          <span class="row-meta">${esc(t("secSectionSub"))}</span>
-        </div>
-
-        ${restartRequired ? `
-          <div class="restart-banner" role="status">
-            <span>${esc(t("restartBannerText"))}</span>
-            <button id="btnRestartBrowser" type="button" class="btn btn-primary">${esc(t("restartNowBtn"))}</button>
-          </div>
-        ` : ""}
-
-        <div class="card" style="display:flex;flex-direction:column;gap:12px;margin-bottom:10px;">
-          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-            <div>
-              <div class="row-title" style="display:flex;align-items:center;gap:7px;">${ICONS.dns}<span>${esc(t("dohTitle"))}</span></div>
-              <div class="row-meta">${esc(t("dohSub"))}</div>
-            </div>
-            <span id="dohModeBadge" class="badge">${esc(t("dohMode" + selectedDohMode.charAt(0).toUpperCase() + selectedDohMode.slice(1)))}</span>
-          </div>
-
-          <div class="doh-modes" role="radiogroup" aria-label="${esc(t("dohTitle"))}">
-            ${[
-              { id: "off", titleKey: "dohModeOff", descKey: "dohModeOffDesc" },
-              { id: "default", titleKey: "dohModeDefault", descKey: "dohModeDefaultDesc" },
-              { id: "increased", titleKey: "dohModeIncreased", descKey: "dohModeIncreasedDesc" },
-              { id: "max", titleKey: "dohModeMax", descKey: "dohModeMaxDesc" },
-            ].map((m) => `
-              <button type="button" class="doh-mode-card ${selectedDohMode === m.id ? "active" : ""}" data-doh-mode="${m.id}" role="radio" aria-checked="${selectedDohMode === m.id ? "true" : "false"}">
-                <strong>${esc(t(m.titleKey))}</strong>
-                <span>${esc(t(m.descKey))}</span>
+          <div class="settings-nav-list" role="tablist" aria-orientation="vertical">
+            ${tabsMeta.map((tab) => `
+              <button type="button" role="tab" class="settings-nav-btn ${activeSettingsTab === tab.id ? "active" : ""}" data-settings-tab="${tab.id}" aria-selected="${activeSettingsTab === tab.id ? "true" : "false"}">
+                ${tab.icon}
+                <span>${esc(tab.label)}</span>
               </button>
             `).join("")}
           </div>
+        </aside>
 
-          <div class="row-item" style="border-bottom:none;padding:4px 0;">
-            <label for="sDohProvider" class="row-title">${esc(t("dohProviderLabel"))}</label>
-            <select id="sDohProvider" class="select-input" ${selectedDohMode === "off" ? "disabled" : ""}>
-              <option value="cloudflare" ${selectedDohProvider === "cloudflare" ? "selected" : ""}>${esc(t("dohProviderCloudflare"))}</option>
-              <option value="quad9" ${selectedDohProvider === "quad9" ? "selected" : ""}>${esc(t("dohProviderQuad9"))}</option>
-              <option value="nextdns" ${selectedDohProvider === "nextdns" ? "selected" : ""}>${esc(t("dohProviderNextdns"))}</option>
-              <option value="adguard" ${selectedDohProvider === "adguard" ? "selected" : ""}>${esc(t("dohProviderAdguard"))}</option>
-              <option value="google" ${selectedDohProvider === "google" ? "selected" : ""}>${esc(t("dohProviderGoogle"))}</option>
-              <option value="mullvad" ${selectedDohProvider === "mullvad" ? "selected" : ""}>${esc(t("dohProviderMullvad"))}</option>
-              <option value="custom" ${selectedDohProvider === "custom" ? "selected" : ""}>${esc(t("dohProviderCustom"))}</option>
-            </select>
-          </div>
-
-          <div id="dohCustomRow" class="row-item" style="border-bottom:none;padding:0;${selectedDohMode !== "off" && (selectedDohProvider === "custom" || selectedDohProvider === "nextdns") ? "" : "display:none;"}">
-            <div>
-              <label for="sDohCustomUrl" class="row-title">${esc(t("dohCustomUrlLabel"))}</label>
-              <div class="row-meta">${esc(t("dohCustomUrlHint"))}</div>
+        <div class="settings-content">
+          <form id="settingsForm">
+            <div class="settings-topbar">
+              <div class="settings-topbar-meta">
+                <h2 id="settingsPaneHeading" class="settings-pane-heading">${esc(tabsMeta.find((x) => x.id === activeSettingsTab)?.label || t("stTabGeneral"))}</h2>
+                <span id="settingsUnsavedBadge" class="badge badge-info" hidden>${esc(t("stUnsavedBadge"))}</span>
+              </div>
+              <button id="btnSave" type="submit" class="btn btn-primary">${esc(t("saveSettings"))}</button>
             </div>
-            <input id="sDohCustomUrl" type="url" class="text-input" value="${esc(dohCustomUrl)}" placeholder="${esc(t("dohCustomUrlPlaceholder"))}" style="width:280px;" />
-          </div>
 
-          <div class="doh-endpoint-preview">
-            <span class="row-meta">${esc(t("dohActiveEndpoint"))}:</span>
-            <code id="dohEndpointPreview">${esc(resolveDohPreview(selectedDohMode, selectedDohProvider, dohCustomUrl))}</code>
-          </div>
-        </div>
+            ${restartRequired ? `
+              <div class="restart-banner" role="status">
+                <span>${esc(t("restartBannerText"))}</span>
+                <button id="btnRestartBrowser" type="button" class="btn btn-primary">${esc(t("restartNowBtn"))}</button>
+              </div>
+            ` : ""}
 
-        <div class="row-item">
-          <div><label for="sHttpsOnly" class="row-title">${esc(t("httpsOnlyLabel"))}</label><div class="row-meta">${esc(t("httpsOnlyDesc"))}</div></div>
-          <span class="switch"><input id="sHttpsOnly" type="checkbox" ${s.https_only_mode !== false ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <div><label for="sPhishing" class="row-title">${esc(t("phishingLabel"))}</label><div class="row-meta">${esc(t("phishingDesc"))}</div></div>
-          <span class="switch"><input id="sPhishing" type="checkbox" ${s.phishing_protection !== false ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <div><label for="sDownloadGuard" class="row-title">${esc(t("downloadGuardLabel"))}</label><div class="row-meta">${esc(t("downloadGuardDesc"))}</div></div>
-          <span class="switch"><input id="sDownloadGuard" type="checkbox" ${s.download_guard_enabled !== false ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <div><label for="sPopupBlocker" class="row-title">${esc(t("popupBlockerLabel"))}</label><div class="row-meta">${esc(t("popupBlockerDesc"))}</div></div>
-          <span class="switch"><input id="sPopupBlocker" type="checkbox" ${s.popup_blocker_enabled !== false ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <div><label for="sTrackingPrev" class="row-title">${esc(t("trackingPrevLabel"))}</label><div class="row-meta">${esc(t("trackingPrevDesc"))}</div></div>
-          <select id="sTrackingPrev" class="select-input">
-            <option value="off" ${s.tracking_prevention === "off" ? "selected" : ""}>${esc(t("tpOff"))}</option>
-            <option value="basic" ${s.tracking_prevention === "basic" ? "selected" : ""}>${esc(t("tpBasic"))}</option>
-            <option value="balanced" ${(s.tracking_prevention || "balanced") === "balanced" ? "selected" : ""}>${esc(t("tpBalanced"))}</option>
-            <option value="strict" ${s.tracking_prevention === "strict" ? "selected" : ""}>${esc(t("tpStrict"))}</option>
-          </select>
-        </div>
-        <div class="row-item">
-          <div><label for="sGpc" class="row-title">${esc(t("gpcLabel"))}</label><div class="row-meta">${esc(t("gpcDesc"))}</div></div>
-          <span class="switch"><input id="sGpc" type="checkbox" ${s.gpc_enabled !== false ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <div><label for="sAntiFp" class="row-title">${esc(t("antiFpLabel"))}</label><div class="row-meta">${esc(t("antiFpDesc"))}</div></div>
-          <select id="sAntiFp" class="select-input">
-            <option value="off" ${s.anti_fingerprint === "off" ? "selected" : ""}>${esc(t("afpOff"))}</option>
-            <option value="standard" ${(s.anti_fingerprint || "standard") === "standard" ? "selected" : ""}>${esc(t("afpStandard"))}</option>
-            <option value="strict" ${s.anti_fingerprint === "strict" ? "selected" : ""}>${esc(t("afpStrict"))}</option>
-          </select>
-        </div>
-        <div class="row-item">
-          <div><label for="sWebRtc" class="row-title">${esc(t("webrtcLabel"))}</label><div class="row-meta">${esc(t("webrtcDesc"))}</div></div>
-          <span class="switch"><input id="sWebRtc" type="checkbox" ${s.webrtc_ip_protection ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <div><label for="sAutofill" class="row-title">${esc(t("autofillLabel"))}</label><div class="row-meta">${esc(t("autofillDesc"))}</div></div>
-          <span class="switch"><input id="sAutofill" type="checkbox" ${s.autofill_enabled !== false ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <div><label for="sPasswordSave" class="row-title">${esc(t("passwordSaveLabel"))}</label><div class="row-meta">${esc(t("passwordSaveDesc"))}</div></div>
-          <div style="display:flex;align-items:center;gap:10px;">
-            <button id="btnManagePasswords" type="button" class="btn-sm">${esc(t("pwManageFromSettings"))}</button>
-            <span class="switch"><input id="sPasswordSave" type="checkbox" ${s.password_autosave_enabled !== false ? "checked" : ""}/><span class="slider"></span></span>
-          </div>
-        </div>
-        <div class="row-item">
-          <div><label for="sClearOnExit" class="row-title">${esc(t("clearOnExitLabel"))}</label><div class="row-meta">${esc(t("clearOnExitDesc"))}</div></div>
-          <span class="switch"><input id="sClearOnExit" type="checkbox" ${s.clear_on_exit ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <div><label for="sPinStartup" class="row-title">${esc(t("pinStartupLabel"))}</label><div class="row-meta">${esc(t("pinStartupDesc"))}</div></div>
-          <span class="switch"><input id="sPinStartup" type="checkbox" ${s.pin_lock_on_startup && hasPin ? "checked" : ""} ${hasPin ? "" : "disabled"}/><span class="slider"></span></span>
-        </div>
-      </section>
-      </form>
+            <div id="settingsSearchEmpty" class="card settings-empty-box" hidden>${esc(t("stSearchEmpty"))}</div>
 
-      <section class="section-block">
-        <div class="section-heading">
-          <span style="display:inline-flex;align-items:center;gap:8px;">${ICONS.key}<span>${esc(t("pinLockTitle"))}</span></span>
-          <span class="badge ${hasPin ? "badge-ok" : ""}">${esc(t(hasPin ? "pinStatusEnabled" : "pinStatusDisabled"))}</span>
-        </div>
-        <div class="row-meta" style="margin-bottom:10px;">${esc(t("pinLockSub"))}</div>
-        <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-          ${hasPin ? `
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-              <label for="pinCurrent" class="row-title">${esc(t("pinCurrentLabel"))}</label>
-              <input id="pinCurrent" type="password" maxlength="16" autocomplete="off" class="text-input" placeholder="${esc(t("pinPlaceholder"))}" style="width:200px;" />
-            </div>
-          ` : ""}
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-            <label for="pinNew" class="row-title">${esc(t("pinNewLabel"))}</label>
-            <input id="pinNew" type="password" maxlength="16" autocomplete="off" class="text-input" placeholder="${esc(t("pinPlaceholder"))}" style="width:200px;" />
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <button id="btnSavePin" type="button" class="btn btn-primary">${esc(t(hasPin ? "pinChangeBtn" : "pinSetBtn"))}</button>
-            ${hasPin ? `<button id="btnLockNow" type="button" class="btn">${ICONS.lock}<span>${esc(t("lockNowBtn"))}</span></button>` : ""}
-            ${hasPin ? `<button id="btnRemovePin" type="button" class="btn btn-danger">${esc(t("pinRemoveBtn"))}</button>` : ""}
-          </div>
-          <div class="row-meta">${esc(t("pinLocalNote"))}</div>
-        </div>
-      </section>
-
-      <section class="section-block">
-        <div class="section-heading">
-          <span>${esc(t("migrateTitle"))}</span>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="badge">${esc(t("migrateDetectedCount", { n: (data.detected_browsers || []).length }))}</span>
-            <button id="btnRescanBrowsers" type="button" class="btn-sm">${esc(t("migrateRescanBtn"))}</button>
-          </div>
-        </div>
-        <div class="row-meta" style="margin-bottom:10px;">${esc(t("migrateSub"))}</div>
-        <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-          ${(data.detected_browsers || []).length === 0
-            ? `<div class="row-meta">${esc(t("migrateNoBrowsers"))}</div>`
-            : `
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-                <label for="migBrowser" class="row-title">${esc(t("migrateSourceLabel"))}</label>
-                <select id="migBrowser" class="select-input">
-                  ${(data.detected_browsers || []).map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("")}
+            <!-- 1. General -->
+            <section class="settings-pane ${activeSettingsTab === "general" ? "active" : ""}" data-settings-pane="general" role="tabpanel">
+              <div class="row-item" data-setting-item>
+                <div><label for="sLang" class="row-title">${esc(t("langLabel"))}</label><div class="row-meta">${esc(t("langDesc"))}</div></div>
+                <select id="sLang" class="select-input">
+                  <option value="vi" ${s.language === "vi" ? "selected" : ""}>Tiếng Việt</option>
+                  <option value="en" ${s.language === "en" ? "selected" : ""}>English</option>
                 </select>
               </div>
-              <label class="clear-opt"><input id="migBm" type="checkbox" checked /><span>${esc(t("migrateBookmarksOpt"))}</span></label>
-              <label class="clear-opt"><input id="migHist" type="checkbox" checked /><span>${esc(t("migrateHistoryOpt"))}</span></label>
-              <div id="migLocatedFiles" class="mig-files-box"></div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button id="btnMigrateNow" type="button" class="btn btn-primary">${ICONS.importIcon}<span>${esc(t("migrateBtn"))}</span></button>
-                <button id="btnMigratePasswords" type="button" class="btn">${ICONS.key}<span>${esc(t("migratePasswordsBtn"))}</span></button>
+              <div class="row-item" data-setting-item>
+                <div><label for="sSearch" class="row-title">${esc(t("searchLabel"))}</label><div class="row-meta">${esc(t("searchDesc"))}</div></div>
+                <select id="sSearch" class="select-input">
+                  <option value="google" ${s.search_engine === "google" ? "selected" : ""}>Google</option>
+                  <option value="duckduckgo" ${s.search_engine === "duckduckgo" ? "selected" : ""}>DuckDuckGo</option>
+                  <option value="bing" ${s.search_engine === "bing" ? "selected" : ""}>Bing</option>
+                  <option value="brave" ${s.search_engine === "brave" ? "selected" : ""}>Brave Search</option>
+                  <option value="startpage" ${s.search_engine === "startpage" ? "selected" : ""}>Startpage</option>
+                </select>
               </div>
-            `}
-        </div>
-      </section>
+              <div class="row-item" data-setting-item>
+                <div><label for="sHome" class="row-title">${esc(t("homeLabel"))}</label></div>
+                <input id="sHome" class="text-input" value="${esc(s.home_url)}" style="width:260px;" />
+              </div>
+              <div class="card" data-setting-item style="margin-top:12px;">
+                <div class="row-title">${esc(t("kwSearchTitle"))}</div>
+                <div class="row-meta" style="margin:3px 0 10px;">${esc(t("kwSearchSub"))}</div>
+                <div class="kw-chip-grid">
+                  ${kwItems.map((k) => `<div class="kw-chip"><kbd class="kbd-pill">${esc(k.key)}</kbd><span>${esc(k.target)}</span></div>`).join("")}
+                </div>
+              </div>
+              <div class="row-item" data-setting-item style="margin-top:10px;">
+                <div>
+                  <div class="row-title">${esc(t("defaultBrowserTitle"))}</div>
+                  <div class="row-meta">${esc(t("defaultBrowserSub"))}</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <span class="badge">${esc(data.is_default_browser_registered ? t("defaultBrowserRegistered") : t("defaultBrowserNotRegistered"))}</span>
+                  <button id="btnRegDefault" type="button" class="btn">${esc(t("setDefaultBrowser"))}</button>
+                </div>
+              </div>
+            </section>
 
-      <section class="section-block">
-        <div class="section-heading">
-          <span>${esc(t("syncTitle"))}</span>
-          <span class="badge ${data.has_sync_passphrase ? "badge-ok" : ""}">${esc(t(data.has_sync_passphrase ? "syncPassSaved" : "syncPassNotSet"))}</span>
-        </div>
-        <div class="row-meta" style="margin-bottom:10px;white-space:normal;">${esc(t("syncSub"))}</div>
-        <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-            <div style="min-width:0;flex:1;">
-              <div class="row-title">${esc(t("syncFolderLabel"))}</div>
-              <div class="perm-file-path" style="margin-top:4px;">${esc(s.sync_folder_path || t("syncFolderEmpty"))}</div>
-            </div>
-            <button id="btnPickSyncFolder" type="button" class="btn">${ICONS.folder}<span>${esc(t("syncPickFolderBtn"))}</span></button>
-          </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-            <label for="syncPassInput" class="row-title">${esc(t("syncPassphraseLabel"))}</label>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              <input id="syncPassInput" type="password" autocomplete="off" class="text-input" placeholder="${esc(t("syncPassphrasePlaceholder"))}" style="width:220px;" />
-              <button id="btnSaveSyncPass" type="button" class="btn btn-primary">${esc(t("syncSavePassBtn"))}</button>
-              ${data.has_sync_passphrase ? `<button id="btnClearSyncPass" type="button" class="btn btn-danger">${esc(t("syncClearPassBtn"))}</button>` : ""}
-            </div>
-          </div>
-          <div class="row-item" style="border-bottom:none;padding:4px 0 0;">
-            <div><label for="sSyncAuto" class="row-title">${esc(t("syncAutoLabel"))}</label><div class="row-meta">${esc(t("syncAutoDesc"))}</div></div>
-            <span class="switch"><input id="sSyncAuto" type="checkbox" ${s.sync_auto_enabled ? "checked" : ""}/><span class="slider"></span></span>
-          </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-            <div class="row-meta">${esc(t("syncLastAt"))}: <strong>${esc(s.last_sync_at ? fmtDate(s.last_sync_at) : t("syncNever"))}</strong></div>
-            <button id="btnSyncNow" type="button" class="btn btn-primary">${ICONS.reload}<span>${esc(t("syncNowBtn"))}</span></button>
-          </div>
-        </div>
-      </section>
+            <!-- 2. Appearance -->
+            <section class="settings-pane ${activeSettingsTab === "appearance" ? "active" : ""}" data-settings-pane="appearance" role="tabpanel">
+              <div class="row-item" data-setting-item>
+                <div><label for="sTheme" class="row-title">${esc(t("themeLabel"))}</label><div class="row-meta">${esc(t("themeDesc"))}</div></div>
+                <select id="sTheme" class="select-input">
+                  <option value="dark" ${selectedTheme === "dark" ? "selected" : ""}>${esc(t("themeDark"))}</option>
+                  <option value="light" ${selectedTheme === "light" ? "selected" : ""}>${esc(t("themeLight"))}</option>
+                </select>
+              </div>
+              <div class="personalize-card" data-setting-item>
+                <div class="personalize-head">
+                  <div>
+                    <div class="row-title">${esc(t("personalizationTitle"))}</div>
+                    <div class="row-meta">${esc(t("personalizationSub"))}</div>
+                  </div>
+                </div>
+                <div class="personalize-block">
+                  <div class="personalize-label">${esc(t("themeModeLabel"))}</div>
+                  <div class="row-meta">${esc(t("themeModeDesc"))}</div>
+                  <div class="theme-cards">
+                    <button type="button" class="theme-card theme-card-dark ${selectedTheme === "dark" ? "active" : ""}" data-theme-pick="dark" aria-pressed="${selectedTheme === "dark" ? "true" : "false"}">
+                      <span class="theme-preview theme-preview-dark" aria-hidden="true"><span></span><span></span></span>
+                      <span class="theme-card-meta">
+                        <strong>${esc(t("themeDark"))}</strong>
+                        <span>${esc(t("themeDarkDesc"))}</span>
+                      </span>
+                    </button>
+                    <button type="button" class="theme-card theme-card-light ${selectedTheme === "light" ? "active" : ""}" data-theme-pick="light" aria-pressed="${selectedTheme === "light" ? "true" : "false"}">
+                      <span class="theme-preview theme-preview-light" aria-hidden="true"><span></span><span></span></span>
+                      <span class="theme-card-meta">
+                        <strong>${esc(t("themeLight"))}</strong>
+                        <span>${esc(t("themeLightDesc"))}</span>
+                      </span>
+                    </button>
+                  </div>
+                </div>
+                <div class="personalize-block">
+                  <div class="personalize-label">${esc(t("accentColorLabel"))}</div>
+                  <div class="row-meta">${esc(t("accentColorDesc"))}</div>
+                  <div class="swatch-group-title">${esc(t("accentSolidLabel"))}</div>
+                  <div class="swatch-grid">
+                    ${solidAccents.map((a) => `
+                      <button type="button" class="swatch-btn ${selectedAccent === a.id ? "active" : ""}" data-accent-pick="${esc(a.id)}" aria-pressed="${selectedAccent === a.id ? "true" : "false"}" title="${esc(t(a.nameKey))}">
+                        <span class="swatch-dot" style="background:${esc(a.stops[0])};" aria-hidden="true"></span>
+                        <span class="swatch-name">${esc(t(a.nameKey))}</span>
+                      </button>
+                    `).join("")}
+                  </div>
+                  <div class="swatch-group-title">${esc(t("accentGradientLabel"))}</div>
+                  <div class="swatch-grid">
+                    ${gradAccents.map((a) => `
+                      <button type="button" class="swatch-btn ${selectedAccent === a.id ? "active" : ""}" data-accent-pick="${esc(a.id)}" aria-pressed="${selectedAccent === a.id ? "true" : "false"}" title="${esc(t(a.nameKey))}">
+                        <span class="swatch-dot" style="background:linear-gradient(135deg, ${esc(a.stops.join(", "))});" aria-hidden="true"></span>
+                        <span class="swatch-name">${esc(t(a.nameKey))}</span>
+                      </button>
+                    `).join("")}
+                  </div>
+                </div>
+              </div>
+              <div class="row-item" data-setting-item>
+                <label for="sBmBar" class="row-title">${esc(t("bmBarLabel"))}</label>
+                <span class="switch"><input id="sBmBar" type="checkbox" ${s.show_bookmarks_bar ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sAutoHideTop" class="row-title">${esc(t("autoHideTopLabel"))}</label><div class="row-meta">${esc(t("autoHideTopDesc"))}</div></div>
+                <span class="switch"><input id="sAutoHideTop" type="checkbox" ${s.auto_hide_top_bar !== false ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+            </section>
 
-      <section class="section-block">
-        <div class="section-heading">
-          <span>${esc(t("updatesTitle"))}</span>
-          <span class="badge">v${esc(appVersion)}</span>
-        </div>
-        <div class="row-meta" style="margin-bottom:10px;">${esc(t("updatesSub"))}</div>
-        <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-            <div style="min-width:0;flex:1;">
-              <div class="row-title">${esc(t("currentVersion"))}: v${esc(appVersion)}${latestVer ? ` &rarr; ${esc(t("latestVersion"))}: v${esc(latestVer)}` : ""}</div>
-              <div class="row-meta" style="margin-top:2px;white-space:normal;">${esc(updMsg || updMeta.label)}</div>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="badge ${updMeta.cls}">${esc(updMeta.label)}</span>
-              <button id="btnCheckUpdates" type="button" class="btn" ${isUpdBusy ? "disabled" : ""}>${ICONS.reload}<span>${esc(t("checkUpdates"))}</span></button>
-              ${updState === "ready"
-                ? `<button id="btnApplyUpdate" type="button" class="btn btn-primary">${ICONS.download}<span>${esc(t("restartToUpdate"))}</span></button>`
-                : canInstall ? `<button id="btnInstallUpdate" type="button" class="btn btn-primary" ${isUpdBusy ? "disabled" : ""}>${ICONS.download}<span>${esc(t("downloadInstallUpdate"))}</span></button>` : ""}
-            </div>
-          </div>
-          <div class="row-item" style="border-bottom:none;padding:6px 0 0;">
-            <div><label for="sAutoUpdateApp" class="row-title">${esc(t("autoUpdateAppLabel"))}</label><div class="row-meta">${esc(t("autoUpdateAppDesc"))}</div></div>
-            <span class="switch"><input id="sAutoUpdateApp" type="checkbox" ${s.auto_update_app !== false ? "checked" : ""}/><span class="slider"></span></span>
-          </div>
-          ${releaseNotes ? `
-            <div class="update-notes-box">
-              <div class="row-meta" style="font-weight:600;margin-bottom:4px;">${esc(t("releaseNotes"))}</div>
-              <div class="update-notes-text">${esc(releaseNotes)}</div>
-            </div>
-          ` : ""}
-        </div>
-      </section>
+            <!-- 3. Tabs & Media -->
+            <section class="settings-pane ${activeSettingsTab === "tabs_media" ? "active" : ""}" data-settings-pane="tabs_media" role="tabpanel">
+              <div class="row-item" data-setting-item>
+                <label for="sRestore" class="row-title">${esc(t("restoreLabel"))}</label>
+                <span class="switch"><input id="sRestore" type="checkbox" ${s.restore_session ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sSleep" class="row-title">${esc(t("sleepLabel"))}</label><div class="row-meta">${esc(t("sleepDesc"))}</div></div>
+                <input id="sSleep" type="number" min="0" max="240" class="text-input" value="${s.tab_sleep_minutes}" style="width:100px;" />
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sAutoPip" class="row-title">${esc(t("autoPipLabel"))}</label><div class="row-meta">${esc(t("autoPipDesc"))}</div></div>
+                <span class="switch"><input id="sAutoPip" type="checkbox" ${s.auto_pip_on_tab_switch ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sHoverPip" class="row-title">${esc(t("hoverPipLabel"))}</label><div class="row-meta">${esc(t("hoverPipDesc"))}</div></div>
+                <span class="switch"><input id="sHoverPip" type="checkbox" ${s.hover_miniplayer_btn !== false ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+            </section>
 
-      <section class="section-block">
-        <div class="row-item">
-          <div>
-            <div class="row-title">${esc(t("defaultBrowserTitle"))}</div>
-            <div class="row-meta">${esc(t("defaultBrowserSub"))}</div>
-          </div>
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <span class="badge">${esc(data.is_default_browser_registered ? t("defaultBrowserRegistered") : t("defaultBrowserNotRegistered"))}</span>
-            <button id="btnRegDefault" type="button" class="btn">${esc(t("setDefaultBrowser"))}</button>
-          </div>
-        </div>
-      </section>
+            <!-- 4. AdBlock & Security -->
+            <section class="settings-pane ${activeSettingsTab === "security" ? "active" : ""}" data-settings-pane="security" role="tabpanel">
+              <div class="row-item" data-setting-item>
+                <label for="sAb" class="row-title">${esc(t("abEnableLabel"))}</label>
+                <span class="switch"><input id="sAb" type="checkbox" ${s.adblock_enabled ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+              <div class="row-item" data-setting-item>
+                <label for="sCosmetic" class="row-title">${esc(t("cosmeticLabel"))}</label>
+                <span class="switch"><input id="sCosmetic" type="checkbox" ${s.cosmetic_filtering ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sCookieBanner" class="row-title">${esc(t("cookieBannerLabel"))}</label><div class="row-meta">${esc(t("cookieBannerDesc"))}</div></div>
+                <span class="switch"><input id="sCookieBanner" type="checkbox" ${s.block_cookie_banners !== false ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sAutoCleanUrl" class="row-title">${esc(t("autoCleanUrlsLabel"))}</label><div class="row-meta">${esc(t("autoCleanUrlsDesc"))}</div></div>
+                <span class="switch"><input id="sAutoCleanUrl" type="checkbox" ${autoCleanChecked ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+              <div class="row-item" data-setting-item>
+                <label for="sAutoUpd" class="row-title">${esc(t("autoUpdateLabel"))}</label>
+                <span class="switch"><input id="sAutoUpd" type="checkbox" ${s.auto_update_lists ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
 
-      <section class="section-block">
-        <div class="section-heading">
-          <span>${esc(t("clearDataTitle"))}</span>
-          <span class="row-meta">${esc(t("clearDataSub"))}</span>
+              <div class="card" data-setting-item style="display:flex;flex-direction:column;gap:12px;margin:12px 0;">
+                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                  <div>
+                    <div class="row-title" style="display:flex;align-items:center;gap:7px;">${ICONS.dns}<span>${esc(t("dohTitle"))}</span></div>
+                    <div class="row-meta">${esc(t("dohSub"))}</div>
+                  </div>
+                  <span id="dohModeBadge" class="badge">${esc(t("dohMode" + selectedDohMode.charAt(0).toUpperCase() + selectedDohMode.slice(1)))}</span>
+                </div>
+                <div class="doh-modes" role="radiogroup" aria-label="${esc(t("dohTitle"))}">
+                  ${[
+                    { id: "off", titleKey: "dohModeOff", descKey: "dohModeOffDesc" },
+                    { id: "default", titleKey: "dohModeDefault", descKey: "dohModeDefaultDesc" },
+                    { id: "increased", titleKey: "dohModeIncreased", descKey: "dohModeIncreasedDesc" },
+                    { id: "max", titleKey: "dohModeMax", descKey: "dohModeMaxDesc" },
+                  ].map((m) => `
+                    <button type="button" class="doh-mode-card ${selectedDohMode === m.id ? "active" : ""}" data-doh-mode="${m.id}" role="radio" aria-checked="${selectedDohMode === m.id ? "true" : "false"}">
+                      <strong>${esc(t(m.titleKey))}</strong>
+                      <span>${esc(t(m.descKey))}</span>
+                    </button>
+                  `).join("")}
+                </div>
+                <div class="row-item" style="border-bottom:none;padding:4px 0;">
+                  <label for="sDohProvider" class="row-title">${esc(t("dohProviderLabel"))}</label>
+                  <select id="sDohProvider" class="select-input" ${selectedDohMode === "off" ? "disabled" : ""}>
+                    <option value="cloudflare" ${selectedDohProvider === "cloudflare" ? "selected" : ""}>${esc(t("dohProviderCloudflare"))}</option>
+                    <option value="quad9" ${selectedDohProvider === "quad9" ? "selected" : ""}>${esc(t("dohProviderQuad9"))}</option>
+                    <option value="nextdns" ${selectedDohProvider === "nextdns" ? "selected" : ""}>${esc(t("dohProviderNextdns"))}</option>
+                    <option value="adguard" ${selectedDohProvider === "adguard" ? "selected" : ""}>${esc(t("dohProviderAdguard"))}</option>
+                    <option value="google" ${selectedDohProvider === "google" ? "selected" : ""}>${esc(t("dohProviderGoogle"))}</option>
+                    <option value="mullvad" ${selectedDohProvider === "mullvad" ? "selected" : ""}>${esc(t("dohProviderMullvad"))}</option>
+                    <option value="custom" ${selectedDohProvider === "custom" ? "selected" : ""}>${esc(t("dohProviderCustom"))}</option>
+                  </select>
+                </div>
+                <div id="dohCustomRow" class="row-item" style="border-bottom:none;padding:0;${selectedDohMode !== "off" && (selectedDohProvider === "custom" || selectedDohProvider === "nextdns") ? "" : "display:none;"}">
+                  <div>
+                    <label for="sDohCustomUrl" class="row-title">${esc(t("dohCustomUrlLabel"))}</label>
+                    <div class="row-meta">${esc(t("dohCustomUrlHint"))}</div>
+                  </div>
+                  <input id="sDohCustomUrl" type="url" class="text-input" value="${esc(dohCustomUrl)}" placeholder="${esc(t("dohCustomUrlPlaceholder"))}" style="width:280px;" />
+                </div>
+                <div class="doh-endpoint-preview">
+                  <span class="row-meta">${esc(t("dohActiveEndpoint"))}:</span>
+                  <code id="dohEndpointPreview">${esc(resolveDohPreview(selectedDohMode, selectedDohProvider, dohCustomUrl))}</code>
+                </div>
+              </div>
+
+              <div class="row-item" data-setting-item>
+                <div><label for="sHttpsOnly" class="row-title">${esc(t("httpsOnlyLabel"))}</label><div class="row-meta">${esc(t("httpsOnlyDesc"))}</div></div>
+                <span class="switch"><input id="sHttpsOnly" type="checkbox" ${s.https_only_mode !== false ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sPhishing" class="row-title">${esc(t("phishingLabel"))}</label><div class="row-meta">${esc(t("phishingDesc"))}</div></div>
+                <span class="switch"><input id="sPhishing" type="checkbox" ${s.phishing_protection !== false ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sDownloadGuard" class="row-title">${esc(t("downloadGuardLabel"))}</label><div class="row-meta">${esc(t("downloadGuardDesc"))}</div></div>
+                <span class="switch"><input id="sDownloadGuard" type="checkbox" ${s.download_guard_enabled !== false ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sPopupBlocker" class="row-title">${esc(t("popupBlockerLabel"))}</label><div class="row-meta">${esc(t("popupBlockerDesc"))}</div></div>
+                <span class="switch"><input id="sPopupBlocker" type="checkbox" ${s.popup_blocker_enabled !== false ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+            </section>
+
+            <!-- 5. Privacy & Passwords -->
+            <section class="settings-pane ${activeSettingsTab === "privacy" ? "active" : ""}" data-settings-pane="privacy" role="tabpanel">
+              <div class="row-item" data-setting-item>
+                <div><label for="sTrackingPrev" class="row-title">${esc(t("trackingPrevLabel"))}</label><div class="row-meta">${esc(t("trackingPrevDesc"))}</div></div>
+                <select id="sTrackingPrev" class="select-input">
+                  <option value="off" ${s.tracking_prevention === "off" ? "selected" : ""}>${esc(t("tpOff"))}</option>
+                  <option value="basic" ${s.tracking_prevention === "basic" ? "selected" : ""}>${esc(t("tpBasic"))}</option>
+                  <option value="balanced" ${(s.tracking_prevention || "balanced") === "balanced" ? "selected" : ""}>${esc(t("tpBalanced"))}</option>
+                  <option value="strict" ${s.tracking_prevention === "strict" ? "selected" : ""}>${esc(t("tpStrict"))}</option>
+                </select>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sGpc" class="row-title">${esc(t("gpcLabel"))}</label><div class="row-meta">${esc(t("gpcDesc"))}</div></div>
+                <span class="switch"><input id="sGpc" type="checkbox" ${s.gpc_enabled !== false ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sAntiFp" class="row-title">${esc(t("antiFpLabel"))}</label><div class="row-meta">${esc(t("antiFpDesc"))}</div></div>
+                <select id="sAntiFp" class="select-input">
+                  <option value="off" ${s.anti_fingerprint === "off" ? "selected" : ""}>${esc(t("afpOff"))}</option>
+                  <option value="standard" ${(s.anti_fingerprint || "standard") === "standard" ? "selected" : ""}>${esc(t("afpStandard"))}</option>
+                  <option value="strict" ${s.anti_fingerprint === "strict" ? "selected" : ""}>${esc(t("afpStrict"))}</option>
+                </select>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sWebRtc" class="row-title">${esc(t("webrtcLabel"))}</label><div class="row-meta">${esc(t("webrtcDesc"))}</div></div>
+                <span class="switch"><input id="sWebRtc" type="checkbox" ${s.webrtc_ip_protection ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sAutofill" class="row-title">${esc(t("autofillLabel"))}</label><div class="row-meta">${esc(t("autofillDesc"))}</div></div>
+                <span class="switch"><input id="sAutofill" type="checkbox" ${s.autofill_enabled !== false ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sPasswordSave" class="row-title">${esc(t("passwordSaveLabel"))}</label><div class="row-meta">${esc(t("passwordSaveDesc"))}</div></div>
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <button id="btnManagePasswords" type="button" class="btn-sm">${esc(t("pwManageFromSettings"))}</button>
+                  <span class="switch"><input id="sPasswordSave" type="checkbox" ${s.password_autosave_enabled !== false ? "checked" : ""}/><span class="slider"></span></span>
+                </div>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sClearOnExit" class="row-title">${esc(t("clearOnExitLabel"))}</label><div class="row-meta">${esc(t("clearOnExitDesc"))}</div></div>
+                <span class="switch"><input id="sClearOnExit" type="checkbox" ${s.clear_on_exit ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sPinStartup" class="row-title">${esc(t("pinStartupLabel"))}</label><div class="row-meta">${esc(t("pinStartupDesc"))}</div></div>
+                <span class="switch"><input id="sPinStartup" type="checkbox" ${s.pin_lock_on_startup && hasPin ? "checked" : ""} ${hasPin ? "" : "disabled"}/><span class="slider"></span></span>
+              </div>
+
+              <div class="card" data-setting-item style="display:flex;flex-direction:column;gap:10px;margin-top:12px;">
+                <div class="section-heading" style="margin-bottom:0;">
+                  <span style="display:inline-flex;align-items:center;gap:8px;">${ICONS.key}<span>${esc(t("pinLockTitle"))}</span></span>
+                  <span class="badge ${hasPin ? "badge-ok" : ""}">${esc(t(hasPin ? "pinStatusEnabled" : "pinStatusDisabled"))}</span>
+                </div>
+                <div class="row-meta">${esc(t("pinLockSub"))}</div>
+                ${hasPin ? `
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                    <label for="pinCurrent" class="row-title">${esc(t("pinCurrentLabel"))}</label>
+                    <input id="pinCurrent" type="password" maxlength="16" autocomplete="off" class="text-input" placeholder="${esc(t("pinPlaceholder"))}" style="width:200px;" />
+                  </div>
+                ` : ""}
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                  <label for="pinNew" class="row-title">${esc(t("pinNewLabel"))}</label>
+                  <input id="pinNew" type="password" maxlength="16" autocomplete="off" class="text-input" placeholder="${esc(t("pinPlaceholder"))}" style="width:200px;" />
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <button id="btnSavePin" type="button" class="btn btn-primary">${esc(t(hasPin ? "pinChangeBtn" : "pinSetBtn"))}</button>
+                  ${hasPin ? `<button id="btnLockNow" type="button" class="btn">${ICONS.lock}<span>${esc(t("lockNowBtn"))}</span></button>` : ""}
+                  ${hasPin ? `<button id="btnRemovePin" type="button" class="btn btn-danger">${esc(t("pinRemoveBtn"))}</button>` : ""}
+                </div>
+                <div class="row-meta">${esc(t("pinLocalNote"))}</div>
+              </div>
+
+              <div class="card" data-setting-item style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
+                <div class="section-heading" style="margin-bottom:2px;">
+                  <span>${esc(t("clearDataTitle"))}</span>
+                  <span class="row-meta">${esc(t("clearDataSub"))}</span>
+                </div>
+                <label class="clear-opt"><input id="cdHist" type="checkbox" checked /><span>${esc(t("clearHistoryOpt"))}</span></label>
+                <label class="clear-opt"><input id="cdDl" type="checkbox" /><span>${esc(t("clearDownloadsOpt"))}</span></label>
+                <label class="clear-opt"><input id="cdCookies" type="checkbox" /><span>${esc(t("clearCookiesOpt"))}</span></label>
+                <label class="clear-opt"><input id="cdCache" type="checkbox" checked /><span>${esc(t("clearCacheOpt"))}</span></label>
+                <label class="clear-opt"><input id="cdSite" type="checkbox" /><span>${esc(t("clearSiteDataOpt"))}</span></label>
+                <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;">
+                  <button id="btnClearData" type="button" class="btn btn-danger">${esc(t("clearDataBtn"))}</button>
+                  <button id="btnBurnSession" type="button" class="btn btn-danger">${ICONS.flame}<span>${esc(t("burnSessionBtn"))}</span></button>
+                </div>
+                <div class="row-meta">${esc(t("burnSessionSub"))}</div>
+              </div>
+            </section>
+
+            <!-- 6. Sync & Import -->
+            <section class="settings-pane ${activeSettingsTab === "sync" ? "active" : ""}" data-settings-pane="sync" role="tabpanel">
+              <div class="card" data-setting-item style="display:flex;flex-direction:column;gap:10px;margin-bottom:12px;">
+                <div class="section-heading" style="margin-bottom:0;">
+                  <span>${esc(t("syncTitle"))}</span>
+                  <span class="badge ${data.has_sync_passphrase ? "badge-ok" : ""}">${esc(t(data.has_sync_passphrase ? "syncPassSaved" : "syncPassNotSet"))}</span>
+                </div>
+                <div class="row-meta" style="white-space:normal;">${esc(t("syncSub"))}</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                  <div style="min-width:0;flex:1;">
+                    <div class="row-title">${esc(t("syncFolderLabel"))}</div>
+                    <div class="perm-file-path" style="margin-top:4px;">${esc(s.sync_folder_path || t("syncFolderEmpty"))}</div>
+                  </div>
+                  <button id="btnPickSyncFolder" type="button" class="btn">${ICONS.folder}<span>${esc(t("syncPickFolderBtn"))}</span></button>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                  <label for="syncPassInput" class="row-title">${esc(t("syncPassphraseLabel"))}</label>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                    <input id="syncPassInput" type="password" autocomplete="off" class="text-input" placeholder="${esc(t("syncPassphrasePlaceholder"))}" style="width:220px;" />
+                    <button id="btnSaveSyncPass" type="button" class="btn btn-primary">${esc(t("syncSavePassBtn"))}</button>
+                    ${data.has_sync_passphrase ? `<button id="btnClearSyncPass" type="button" class="btn btn-danger">${esc(t("syncClearPassBtn"))}</button>` : ""}
+                  </div>
+                </div>
+                <div class="row-item" style="border-bottom:none;padding:4px 0 0;">
+                  <div><label for="sSyncAuto" class="row-title">${esc(t("syncAutoLabel"))}</label><div class="row-meta">${esc(t("syncAutoDesc"))}</div></div>
+                  <span class="switch"><input id="sSyncAuto" type="checkbox" ${s.sync_auto_enabled ? "checked" : ""}/><span class="slider"></span></span>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                  <div class="row-meta">${esc(t("syncLastAt"))}: <strong>${esc(s.last_sync_at ? fmtDate(s.last_sync_at) : t("syncNever"))}</strong></div>
+                  <button id="btnSyncNow" type="button" class="btn btn-primary">${ICONS.reload}<span>${esc(t("syncNowBtn"))}</span></button>
+                </div>
+              </div>
+
+              <div class="card" data-setting-item style="display:flex;flex-direction:column;gap:10px;">
+                <div class="section-heading" style="margin-bottom:0;">
+                  <span>${esc(t("migrateTitle"))}</span>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="badge">${esc(t("migrateDetectedCount", { n: (data.detected_browsers || []).length }))}</span>
+                    <button id="btnRescanBrowsers" type="button" class="btn-sm">${esc(t("migrateRescanBtn"))}</button>
+                  </div>
+                </div>
+                <div class="row-meta">${esc(t("migrateSub"))}</div>
+                ${(data.detected_browsers || []).length === 0
+                  ? `<div style="display:flex;flex-direction:column;gap:8px;">
+                      <div class="row-meta">${esc(t("migrateNoBrowsers"))}</div>
+                      <div><button id="btnMigratePasswords" type="button" class="btn">${ICONS.key}<span>${esc(t("migratePasswordsBtn"))}</span></button></div>
+                    </div>`
+                  : `
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                      <label for="migBrowser" class="row-title">${esc(t("migrateSourceLabel"))}</label>
+                      <select id="migBrowser" class="select-input">
+                        ${(data.detected_browsers || []).map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("")}
+                      </select>
+                    </div>
+                    <label class="clear-opt"><input id="migBm" type="checkbox" checked /><span>${esc(t("migrateBookmarksOpt"))}</span></label>
+                    <label class="clear-opt"><input id="migHist" type="checkbox" checked /><span>${esc(t("migrateHistoryOpt"))}</span></label>
+                    <div id="migLocatedFiles" class="mig-files-box"></div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                      <button id="btnMigrateNow" type="button" class="btn btn-primary">${ICONS.importIcon}<span>${esc(t("migrateBtn"))}</span></button>
+                      <button id="btnMigratePasswords" type="button" class="btn">${ICONS.key}<span>${esc(t("migratePasswordsBtn"))}</span></button>
+                    </div>
+                  `}
+              </div>
+            </section>
+
+            <!-- 7. Updates & Shortcuts -->
+            <section class="settings-pane ${activeSettingsTab === "updates" ? "active" : ""}" data-settings-pane="updates" role="tabpanel">
+              <div class="card" data-setting-item style="display:flex;flex-direction:column;gap:10px;margin-bottom:12px;">
+                <div class="section-heading" style="margin-bottom:0;">
+                  <span>${esc(t("updatesTitle"))}</span>
+                  <span class="badge">v${esc(appVersion)}</span>
+                </div>
+                <div class="row-meta">${esc(t("aboutBrowserName"))} &mdash; ${esc(t("updatesSub"))}</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                  <div style="min-width:0;flex:1;">
+                    <div class="row-title">${esc(t("currentVersion"))}: v${esc(appVersion)}${latestVer ? ` &rarr; ${esc(t("latestVersion"))}: v${esc(latestVer)}` : ""}</div>
+                    <div class="row-meta" style="margin-top:2px;white-space:normal;">${esc(updMsg || updMeta.label)}</div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="badge ${updMeta.cls}">${esc(updMeta.label)}</span>
+                    <button id="btnCheckUpdates" type="button" class="btn" ${isUpdBusy ? "disabled" : ""}>${ICONS.reload}<span>${esc(t("checkUpdates"))}</span></button>
+                    ${updState === "ready"
+                      ? `<button id="btnApplyUpdate" type="button" class="btn btn-primary">${ICONS.download}<span>${esc(t("restartToUpdate"))}</span></button>`
+                      : canInstall ? `<button id="btnInstallUpdate" type="button" class="btn btn-primary" ${isUpdBusy ? "disabled" : ""}>${ICONS.download}<span>${esc(t("downloadInstallUpdate"))}</span></button>` : ""}
+                  </div>
+                </div>
+                <div class="row-item" style="border-bottom:none;padding:6px 0 0;">
+                  <div><label for="sAutoUpdateApp" class="row-title">${esc(t("autoUpdateAppLabel"))}</label><div class="row-meta">${esc(t("autoUpdateAppDesc"))}</div></div>
+                  <span class="switch"><input id="sAutoUpdateApp" type="checkbox" ${s.auto_update_app !== false ? "checked" : ""}/><span class="slider"></span></span>
+                </div>
+                ${releaseNotes ? `
+                  <div class="update-notes-box">
+                    <div class="row-meta" style="font-weight:600;margin-bottom:4px;">${esc(t("releaseNotes"))}</div>
+                    <div class="update-notes-text">${esc(releaseNotes)}</div>
+                  </div>
+                ` : ""}
+              </div>
+
+              <div class="card" data-setting-item>
+                <div class="section-heading" style="margin-bottom:4px;">
+                  <span>${esc(t("shortcutsTitle"))}</span>
+                </div>
+                <div class="row-meta" style="margin-bottom:12px;">${esc(t("shortcutsSub"))}</div>
+                <div class="shortcuts-grid">
+                  ${shortcutGroups.map((g) => `
+                    <div class="shortcut-group-card">
+                      <div class="shortcut-group-title">${esc(g.title)}</div>
+                      <div class="shortcut-rows">
+                        ${g.rows.map(([desc, keys]) => `
+                          <div class="shortcut-row">
+                            <span>${esc(desc)}</span>
+                            <kbd class="kbd-pill">${esc(keys)}</kbd>
+                          </div>
+                        `).join("")}
+                      </div>
+                    </div>
+                  `).join("")}
+                </div>
+              </div>
+            </section>
+          </form>
         </div>
-        <div class="card" style="display:flex;flex-direction:column;gap:8px;">
-          <label class="clear-opt"><input id="cdHist" type="checkbox" checked /><span>${esc(t("clearHistoryOpt"))}</span></label>
-          <label class="clear-opt"><input id="cdDl" type="checkbox" /><span>${esc(t("clearDownloadsOpt"))}</span></label>
-          <label class="clear-opt"><input id="cdCookies" type="checkbox" /><span>${esc(t("clearCookiesOpt"))}</span></label>
-          <label class="clear-opt"><input id="cdCache" type="checkbox" checked /><span>${esc(t("clearCacheOpt"))}</span></label>
-          <label class="clear-opt"><input id="cdSite" type="checkbox" /><span>${esc(t("clearSiteDataOpt"))}</span></label>
-          <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;">
-            <button id="btnClearData" type="button" class="btn btn-danger">${esc(t("clearDataBtn"))}</button>
-            <button id="btnBurnSession" type="button" class="btn btn-danger">${ICONS.flame}<span>${esc(t("burnSessionBtn"))}</span></button>
-          </div>
-          <div class="row-meta">${esc(t("burnSessionSub"))}</div>
-        </div>
-      </section>
+      </div>
     </main>
   `;
+
+  const searchInput = document.getElementById("settingsSearchInput");
+  const paneHeading = document.getElementById("settingsPaneHeading");
+  const emptyBox = document.getElementById("settingsSearchEmpty");
+  const navButtons = Array.from(root.querySelectorAll("[data-settings-tab]"));
+  const panes = Array.from(root.querySelectorAll("[data-settings-pane]"));
+
+  const syncSettingsView = () => {
+    const q = settingsSearchQuery.trim().toLowerCase();
+    let totalVisible = 0;
+    panes.forEach((pane) => {
+      const paneId = pane.dataset.settingsPane;
+      const items = Array.from(pane.querySelectorAll("[data-setting-item]"));
+      if (!q) {
+        items.forEach((it) => it.classList.remove("settings-search-hidden"));
+        pane.classList.toggle("active", paneId === activeSettingsTab);
+        pane.classList.remove("search-active");
+      } else {
+        let paneVisible = 0;
+        items.forEach((it) => {
+          const hit = (it.textContent || "").toLowerCase().includes(q);
+          it.classList.toggle("settings-search-hidden", !hit);
+          if (hit) paneVisible++;
+        });
+        totalVisible += paneVisible;
+        pane.classList.remove("active");
+        pane.classList.toggle("search-active", paneVisible > 0);
+      }
+    });
+    navButtons.forEach((btn) => {
+      const isActive = !q && btn.dataset.settingsTab === activeSettingsTab;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", isActive ? "true" : "false");
+    });
+    if (paneHeading) {
+      const activeMeta = tabsMeta.find((x) => x.id === activeSettingsTab);
+      paneHeading.textContent = q ? t("stAllSearchResults") : (activeMeta ? activeMeta.label : t("stTabGeneral"));
+    }
+    if (emptyBox) {
+      emptyBox.hidden = !q || totalVisible > 0;
+    }
+  };
+
+  navButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeSettingsTab = btn.dataset.settingsTab || "general";
+      if (settingsSearchQuery) {
+        settingsSearchQuery = "";
+        if (searchInput) searchInput.value = "";
+      }
+      try {
+        history.replaceState(null, "", `#${activeSettingsTab}`);
+      } catch {}
+      syncSettingsView();
+    });
+  });
+
+  searchInput?.addEventListener("input", () => {
+    settingsSearchQuery = searchInput.value;
+    syncSettingsView();
+  });
+
+  syncSettingsView();
+
+  const unsavedBadge = document.getElementById("settingsUnsavedBadge");
+  const markUnsaved = () => {
+    if (unsavedBadge) unsavedBadge.hidden = false;
+  };
+  document.getElementById("settingsForm")?.addEventListener("change", (e) => {
+    if (e.target && e.target.id && e.target.id !== "settingsSearchInput" && !String(e.target.id).startsWith("cd") && !String(e.target.id).startsWith("mig") && !String(e.target.id).startsWith("pin") && e.target.id !== "syncPassInput") {
+      markUnsaved();
+    }
+  });
 
   document.getElementById("btnRescanBrowsers")?.addEventListener("click", () => send("RescanBrowsers"));
 
@@ -773,6 +987,7 @@ function renderSettingsPage(data) {
         b.setAttribute("aria-checked", active ? "true" : "false");
       });
       syncDohUi();
+      markUnsaved();
     });
   });
   dohProviderEl?.addEventListener("change", syncDohUi);
@@ -818,6 +1033,8 @@ function renderSettingsPage(data) {
     restore_session: document.getElementById("sRestore").checked,
     show_bookmarks_bar: document.getElementById("sBmBar").checked,
     auto_hide_top_bar: document.getElementById("sAutoHideTop").checked,
+    auto_pip_on_tab_switch: document.getElementById("sAutoPip").checked,
+    hover_miniplayer_btn: document.getElementById("sHoverPip").checked,
     adblock_enabled: document.getElementById("sAb").checked,
     cosmetic_filtering: document.getElementById("sCosmetic").checked,
     block_cookie_banners: document.getElementById("sCookieBanner").checked,
@@ -889,6 +1106,7 @@ function renderSettingsPage(data) {
     const nextSettings = collectUpdatedSettings();
     window.FEROX_APPLY_APPEARANCE(nextSettings);
     send("SaveSettings", { settings: nextSettings });
+    if (unsavedBadge) unsavedBadge.hidden = true;
   });
 }
 

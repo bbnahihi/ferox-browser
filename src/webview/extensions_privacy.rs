@@ -191,6 +191,20 @@ pub fn apply_tab_security_settings(
     }
 }
 
+pub fn hard_reload(webview: &ICoreWebView2) {
+    let method_w = w!("Page.reload");
+    let params_w = w!("{\"ignoreCache\":true}");
+    let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+    unsafe {
+        if webview
+            .CallDevToolsProtocolMethod(method_w, params_w, &handler)
+            .is_err()
+        {
+            let _ = webview.Reload();
+        }
+    }
+}
+
 pub fn clear_origin_storage_cdp(webview: &ICoreWebView2, origin: &str) {
     if origin.is_empty() {
         return;

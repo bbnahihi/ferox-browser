@@ -22,7 +22,7 @@ use crate::webview::{
     add_browser_extension, apply_tracking_prevention, clear_browsing_data,
     clear_origin_storage_cdp, clear_site_cookies, download_cancel, download_pause,
     download_resume, execute_find_in_page, execute_script, post_json, remove_extension,
-    set_controller_bounds, set_extension_enabled, set_muted, url_origin,
+    set_controller_bounds, set_extension_enabled, url_origin,
 };
 use crate::window::{copy_text_to_clipboard, open_shell_path, show_in_explorer};
 
@@ -75,8 +75,12 @@ impl BrowserApp {
             | UiCommand::UngroupTab { .. }
             | UiCommand::SwitchTab { .. }
             | UiCommand::CloseTab { .. }
+            | UiCommand::CloseOtherTabs { .. }
+            | UiCommand::CloseTabsBelow { .. }
+            | UiCommand::CloseDuplicateTabs
             | UiCommand::ReopenClosedTab
             | UiCommand::DuplicateTab { .. }
+            | UiCommand::ReloadTab { .. }
             | UiCommand::PinTab { .. }
             | UiCommand::ToggleMuteTab { .. }
             | UiCommand::SleepTab { .. }
@@ -85,10 +89,12 @@ impl BrowserApp {
             | UiCommand::Back
             | UiCommand::Forward
             | UiCommand::Reload
+            | UiCommand::HardReload
             | UiCommand::Stop
             | UiCommand::Home => self.cmd_tabs_and_nav(cmd),
 
             UiCommand::ToggleBookmark
+            | UiCommand::BookmarkAllTabs
             | UiCommand::AddBookmark { .. }
             | UiCommand::DeleteBookmark { .. }
             | UiCommand::ToggleBookmarksBar
@@ -166,6 +172,7 @@ impl BrowserApp {
             | UiCommand::DeleteWorkspace { .. }
             | UiCommand::MoveTabToWorkspace { .. }
             | UiCommand::CopyCleanUrl { .. }
+            | UiCommand::CopyMarkdownLink { .. }
             | UiCommand::ToggleSplitView
             | UiCommand::SplitWithTab { .. }
             | UiCommand::SwapSplitPanes
@@ -229,10 +236,14 @@ impl BrowserApp {
 
     fn cmd_tabs_and_nav(&mut self, cmd: UiCommand) {
         match cmd {
-            UiCommand::NewTab { url, private } => {
+            UiCommand::NewTab {
+                url,
+                private,
+                active,
+            } => {
                 self.close_popup();
                 let target = url.unwrap_or_else(|| self.settings.home_url.clone());
-                self.create_tab(&target, private, true, false);
+                self.create_tab(&target, private, active, false);
             }
             UiCommand::NewWindow { url } => {
                 self.close_popup();
@@ -346,16 +357,11 @@ impl BrowserApp {
                 self.session_dirty = true;
                 self.mark_shell_dirty();
             }
-            UiCommand::ToggleMuteTab { tab_id } => {
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                    let next = !t.is_muted;
-                    t.is_muted = next;
-                    if let Some(wv) = &t.webview {
-                        set_muted(wv, next);
-                    }
-                }
-                self.mark_shell_dirty();
-            }
+            UiCommand::ToggleMuteTab { tab_id } => self.toggle_mute_tab(tab_id, false),
+            UiCommand::ReloadTab { tab_id } => self.reload_tab(tab_id),
+            UiCommand::CloseOtherTabs { tab_id } => self.close_other_tabs(tab_id),
+            UiCommand::CloseTabsBelow { tab_id } => self.close_tabs_below(tab_id),
+            UiCommand::CloseDuplicateTabs => self.close_duplicate_tabs(),
             UiCommand::SleepTab { tab_id } => self.sleep_tab_by_id(tab_id),
             UiCommand::ReorderTab { tab_id, to_index } => {
                 if let Some(from) = self.tabs.iter().position(|t| t.id == tab_id) {
@@ -380,6 +386,7 @@ impl BrowserApp {
             UiCommand::Back => self.go_back(),
             UiCommand::Forward => self.go_forward(),
             UiCommand::Reload => self.reload_active_tab(),
+            UiCommand::HardReload => self.hard_reload_active_tab(),
             UiCommand::Stop => self.stop_active_tab(),
             UiCommand::Home => {
                 let home = self.settings.home_url.clone();
@@ -392,6 +399,7 @@ impl BrowserApp {
     fn cmd_bookmarks_and_adblock(&mut self, cmd: UiCommand) {
         match cmd {
             UiCommand::ToggleBookmark => self.toggle_current_bookmark(),
+            UiCommand::BookmarkAllTabs => self.bookmark_all_open_tabs(),
             UiCommand::AddBookmark { title, url } => {
                 let _ = self.storage.add_bookmark(&title, &url);
                 self.refresh_bookmarks_cache();
@@ -741,6 +749,7 @@ impl BrowserApp {
         let prev_autofill = self.settings.autofill_enabled;
         let prev_pw_save = self.settings.password_autosave_enabled;
         let prev_auto_update_app = self.settings.auto_update_app;
+        let prev_hover_pip = self.settings.hover_miniplayer_btn;
 
         self.settings = settings;
         let _ = self.storage.save_settings(&self.settings);
@@ -775,6 +784,18 @@ impl BrowserApp {
             || prev_pw_save != self.settings.password_autosave_enabled
         {
             self.sync_tab_security_settings();
+        }
+        if prev_hover_pip != self.settings.hover_miniplayer_btn {
+            let js = if self.settings.hover_miniplayer_btn {
+                "window.__feroxHoverPipEnabled = true;"
+            } else {
+                "window.__feroxHoverPipEnabled = false; window.__feroxHideHoverPip && window.__feroxHideHoverPip();"
+            };
+            for t in &self.tabs {
+                if let Some(wv) = &t.webview {
+                    execute_script(wv, js);
+                }
+            }
         }
 
         if prev_adblock != self.settings.adblock_enabled
@@ -862,6 +883,10 @@ impl BrowserApp {
             UiCommand::CopyCleanUrl { tab_id } => {
                 self.close_popup();
                 self.copy_clean_url(tab_id);
+            }
+            UiCommand::CopyMarkdownLink { tab_id } => {
+                self.close_popup();
+                self.copy_markdown_link(tab_id);
             }
             UiCommand::ToggleSplitView => {
                 self.close_popup();

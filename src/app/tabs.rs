@@ -209,6 +209,8 @@ pub(super) struct ClosedTabEntry {
     pub title: String,
     pub is_pinned: bool,
     pub workspace_id: String,
+    pub group_name: String,
+    pub group_color: String,
 }
 
 impl BrowserApp {
@@ -334,6 +336,7 @@ impl BrowserApp {
                 adblock: self.adblock_event_refs(),
                 security_state: self.security_state.clone(),
                 site_permissions: self.site_permissions.clone(),
+                esc_intercept_active: Arc::clone(&self.esc_intercept_active),
                 tx: self.tx.clone(),
             },
         );
@@ -342,6 +345,9 @@ impl BrowserApp {
         }
         if muted {
             set_muted(wv, true);
+        }
+        if !self.settings.hover_miniplayer_btn {
+            add_document_created_script_fire_and_forget(wv, "window.__feroxHoverPipEnabled = false;");
         }
         add_document_created_script_fire_and_forget(wv, MEDIA_BRIDGE_SCRIPT);
         if !private {
@@ -537,6 +543,26 @@ impl BrowserApp {
         else {
             return;
         };
+
+        let prev_tab_id = self.active_tab_id;
+        if prev_tab_id != tab_id {
+            if self.miniplayer_tab_id == Some(tab_id) && self.miniplayer_auto_opened {
+                self.exit_miniplayer(false, false);
+            } else if self.settings.auto_pip_on_tab_switch && self.miniplayer_tab_id.is_none() {
+                let should_auto_pip = self.tabs.iter().any(|t| {
+                    t.id == prev_tab_id
+                        && !t.is_sleeping
+                        && !t.url.starts_with("ferox://")
+                        && t.media_snapshot
+                            .as_ref()
+                            .is_some_and(|s| s.has_video && s.is_playing)
+                });
+                if should_auto_pip {
+                    self.miniplayer_auto_opened = true;
+                    self.enter_miniplayer(prev_tab_id);
+                }
+            }
+        }
 
         if !target_pinned
             && target_ws != self.active_workspace_id
@@ -799,6 +825,8 @@ impl BrowserApp {
                 title: removed.title,
                 is_pinned: removed.is_pinned,
                 workspace_id: removed.workspace_id.clone(),
+                group_name: removed.group_name,
+                group_color: removed.group_color,
             });
             if self.closed_tabs.len() > 25 {
                 self.closed_tabs.remove(0);
@@ -843,6 +871,10 @@ impl BrowserApp {
             let id = self.create_tab_in_workspace(&entry.url, false, true, entry.is_pinned, &ws);
             if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                 t.title = entry.title;
+                if !entry.is_pinned {
+                    t.group_name = entry.group_name;
+                    t.group_color = entry.group_color;
+                }
             }
             self.mark_shell_dirty();
         }
@@ -892,6 +924,121 @@ impl BrowserApp {
             return;
         };
         self.switch_tab(target);
+    }
+
+    pub(super) fn close_other_tabs(&mut self, keep_tab_id: u64) {
+        let Some(ws_id) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == keep_tab_id)
+            .map(|t| t.workspace_id.clone())
+        else {
+            return;
+        };
+        let ids: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|t| t.id != keep_tab_id && !t.is_pinned && t.workspace_id == ws_id)
+            .map(|t| t.id)
+            .collect();
+        let count = ids.len();
+        if count == 0 {
+            self.send_toast(
+                self.tr("Không có tab nào khác để đóng", "No other tabs to close"),
+                "info",
+            );
+            return;
+        }
+        self.switch_tab(keep_tab_id);
+        for id in ids {
+            self.close_tab(id);
+        }
+        let msg = if self.is_en() {
+            format!("Closed {} other tab(s)", count)
+        } else {
+            format!("Đã đóng {} tab khác", count)
+        };
+        self.send_toast(&msg, "info");
+    }
+
+    pub(super) fn close_tabs_below(&mut self, from_tab_id: u64) {
+        let Some((pos, ws_id)) = self
+            .tabs
+            .iter()
+            .enumerate()
+            .find(|(_, t)| t.id == from_tab_id)
+            .map(|(i, t)| (i, t.workspace_id.clone()))
+        else {
+            return;
+        };
+        let ids: Vec<u64> = self
+            .tabs
+            .iter()
+            .skip(pos + 1)
+            .filter(|t| !t.is_pinned && t.workspace_id == ws_id)
+            .map(|t| t.id)
+            .collect();
+        let count = ids.len();
+        if count == 0 {
+            self.send_toast(
+                self.tr("Không có tab nào bên dưới để đóng", "No tabs below to close"),
+                "info",
+            );
+            return;
+        }
+        for id in ids {
+            self.close_tab(id);
+        }
+        let msg = if self.is_en() {
+            format!("Closed {} tab(s) below", count)
+        } else {
+            format!("Đã đóng {} tab bên dưới", count)
+        };
+        self.send_toast(&msg, "info");
+    }
+
+    pub(super) fn close_duplicate_tabs(&mut self) {
+        let ws_id = self.active_workspace_id.clone();
+        let mut seen = std::collections::HashSet::new();
+        if let Some(active) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
+            if !active.url.starts_with("ferox://newtab") && !active.url.is_empty() {
+                let norm = active.url.trim_end_matches('/').to_string();
+                seen.insert(norm);
+            }
+        }
+        let mut dup_ids = Vec::new();
+        for t in &self.tabs {
+            if t.id == self.active_tab_id {
+                continue;
+            }
+            if !t.is_pinned && t.workspace_id != ws_id {
+                continue;
+            }
+            if t.url.starts_with("ferox://newtab") || t.url.is_empty() {
+                continue;
+            }
+            let norm = t.url.trim_end_matches('/').to_string();
+            if !seen.insert(norm) && !t.is_pinned {
+                dup_ids.push(t.id);
+            }
+        }
+        let count = dup_ids.len();
+        if count == 0 {
+            self.send_toast(
+                self.tr("Không tìm thấy tab trùng lặp", "No duplicate tabs found"),
+                "info",
+            );
+            return;
+        }
+        for id in dup_ids {
+            self.close_tab(id);
+        }
+        let msg = if self.is_en() {
+            format!("Closed {} duplicate tab(s)", count)
+        } else {
+            format!("Đã đóng {} tab trùng lặp", count)
+        };
+        self.send_toast(&msg, "success");
     }
 
     pub(super) fn save_session(&mut self) {

@@ -246,12 +246,17 @@ function createVtabEntry(tab) {
 
 function renderWorkspaceChrome(s) {
   const workspaces = s.workspaces || [];
-  const activeWs = workspaces.find((w) => w.id === s.active_workspace_id) || workspaces[0];
+  const activeWsId = s.active_workspace_id || "default";
+  const activeWs = workspaces.find((w) => w.id === activeWsId) || workspaces[0];
   if (activeWs) {
     document.documentElement.style.setProperty("--ws-accent", activeWs.color || "#3b82f6");
     dom.wsIcon.style.color = activeWs.color || "#3b82f6";
     dom.wsIcon.innerHTML = wsIconSvg(activeWs.icon);
     dom.wsName.textContent = activeWs.name;
+  }
+  if (dom.wsTabCount) {
+    const wsTabCount = (s.tabs || []).filter((x) => !x.is_pinned && (x.workspace_id || "default") === activeWsId).length;
+    dom.wsTabCount.textContent = String(wsTabCount);
   }
 
   dom.wsStrip.innerHTML = "";
@@ -811,5 +816,11 @@ function renderSidebar(s, lang) {
   knownTabIds = new Set(s.tabs.map((x) => x.id));
   initializedTabs = true;
 }
+
+dom.vtabsList?.addEventListener("dblclick", (e) => {
+  if (e.target === dom.vtabsList) {
+    send("NewTab", { url: null, private: false });
+  }
+});
 
 send("ShellReady");

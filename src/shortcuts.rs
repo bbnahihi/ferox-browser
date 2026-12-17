@@ -32,6 +32,9 @@ pub enum BrowserShortcut {
     ZoomReset,
     Print,
     Reload,
+    HardReload,
+    ToggleMuteActiveTab,
+    BookmarkAllTabs,
     OpenDevTools,
     ToggleFullscreen,
     GoBack,
@@ -47,11 +50,14 @@ pub fn match_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Bro
         (true, false, false, 0x57) => Some(BrowserShortcut::CloseTab),
         (true, true, false, 0x54) => Some(BrowserShortcut::ReopenClosedTab),
         (true, true, false, 0x4E) => Some(BrowserShortcut::NewPrivateTab),
-        (true, false, false, 0x4C) => Some(BrowserShortcut::FocusOmnibox),
+        (true, false, false, 0x4C) | (false, false, true, 0x44) | (false, false, false, 0x75) => {
+            Some(BrowserShortcut::FocusOmnibox)
+        }
         (true, false, false, 0x46) => Some(BrowserShortcut::FindInPage),
         (true, false, false, 0x48) => Some(BrowserShortcut::OpenHistory),
         (true, false, false, 0x4A) => Some(BrowserShortcut::OpenDownloads),
         (true, false, false, 0x44) => Some(BrowserShortcut::ToggleBookmark),
+        (true, true, false, 0x44) => Some(BrowserShortcut::BookmarkAllTabs),
         (true, true, false, 0x4F) => Some(BrowserShortcut::OpenBookmarks),
         (true, true, false, 0x42) => Some(BrowserShortcut::ToggleBookmarksBar),
         (true, false, false, 0x4B) | (true, true, false, 0x50) => {
@@ -63,6 +69,7 @@ pub fn match_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Bro
         (true, false, true, 0x52) => Some(BrowserShortcut::ToggleReaderMode),
         (true, true, false, 0x58) => Some(BrowserShortcut::CaptureScreenshot),
         (true, false, true, 0x50) => Some(BrowserShortcut::ToggleSidePanel),
+        (true, false, false, 0x4D) => Some(BrowserShortcut::ToggleMuteActiveTab),
         (true, true, false, 0x4D) => Some(BrowserShortcut::OpenMediaControls),
         (true, true, false, 0x43) => Some(BrowserShortcut::CopyCleanUrl),
         (false, false, true, 0x50) => Some(BrowserShortcut::ToggleMiniplayer),
@@ -77,6 +84,9 @@ pub fn match_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Bro
         (true, _, false, 0xBD | 0x6D) => Some(BrowserShortcut::ZoomOut),
         (true, false, false, 0x30 | 0x60) => Some(BrowserShortcut::ZoomReset),
         (true, false, false, 0x50) => Some(BrowserShortcut::Print),
+        (true, true, false, 0x52) | (true, false, false, 0x74) => {
+            Some(BrowserShortcut::HardReload)
+        }
         (true, false, false, 0x52) | (false, false, false, 0x74) => Some(BrowserShortcut::Reload),
         (true, true, false, 0x49) | (false, false, false, 0x7B) => {
             Some(BrowserShortcut::OpenDevTools)
@@ -91,4 +101,21 @@ pub fn match_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Bro
 
 pub fn is_browser_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> bool {
     match_shortcut(vk, ctrl, shift, alt).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_standard_qol_shortcuts() {
+        assert_eq!(match_shortcut(0x4C, true, false, false), Some(BrowserShortcut::FocusOmnibox));
+        assert_eq!(match_shortcut(0x44, false, false, true), Some(BrowserShortcut::FocusOmnibox));
+        assert_eq!(match_shortcut(0x75, false, false, false), Some(BrowserShortcut::FocusOmnibox));
+        assert_eq!(match_shortcut(0x52, true, true, false), Some(BrowserShortcut::HardReload));
+        assert_eq!(match_shortcut(0x74, true, false, false), Some(BrowserShortcut::HardReload));
+        assert_eq!(match_shortcut(0x4D, true, false, false), Some(BrowserShortcut::ToggleMuteActiveTab));
+        assert_eq!(match_shortcut(0x44, true, true, false), Some(BrowserShortcut::BookmarkAllTabs));
+        assert_eq!(match_shortcut(0x1B, false, false, false), Some(BrowserShortcut::Escape));
+    }
 }

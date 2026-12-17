@@ -102,6 +102,7 @@ pub struct BrowserApp {
     pub(super) miniplayer_nonce_seq: u64,
     pub(super) miniplayer_popup_ctrl: Option<ICoreWebView2Controller>,
     pub(super) miniplayer_reparented: bool,
+    pub(super) miniplayer_auto_opened: bool,
     pub(super) miniplayer_pending: Arc<Mutex<Option<(u64, u64)>>>,
     pub(super) glance_ctrl: Option<ICoreWebView2Controller>,
     pub(super) glance_wv: Option<ICoreWebView2>,
@@ -154,6 +155,8 @@ pub struct BrowserApp {
     pub(super) pending_password_save: Option<PendingPasswordSave>,
     pub(super) has_sync_passphrase: bool,
     pub(super) is_locked: bool,
+    pub(super) esc_intercept_active: Arc<AtomicBool>,
+    pub(super) html_fullscreen: bool,
     pub(super) restart_required: bool,
     pub(super) restart_requested: Arc<AtomicBool>,
     pub(super) dev_mode: bool,
@@ -209,7 +212,7 @@ impl BrowserApp {
 
         let (shell_ctrl, shell_wv) = create_controller_sync(&env, window.hwnd_shell, false, None)?;
         configure_virtual_host(&shell_wv, &ui_dir);
-        attach_accelerator_handler(&shell_ctrl, tx.clone());
+        attach_accelerator_handler(&shell_ctrl, tx.clone(), None);
         attach_internal_message_handler(&shell_wv, tx.clone(), "shell");
         set_memory_target_low(&shell_wv, true);
         configure_chrome_webview_settings(&shell_wv);
@@ -272,6 +275,7 @@ impl BrowserApp {
             miniplayer_nonce_seq: 1,
             miniplayer_popup_ctrl: None,
             miniplayer_reparented: false,
+            miniplayer_auto_opened: false,
             miniplayer_pending: Arc::new(Mutex::new(None)),
             glance_ctrl: None,
             glance_wv: None,
@@ -324,6 +328,8 @@ impl BrowserApp {
             pending_password_save: None,
             has_sync_passphrase,
             is_locked: initial_locked,
+            esc_intercept_active: Arc::new(AtomicBool::new(false)),
+            html_fullscreen: false,
             restart_required: false,
             restart_requested,
             dev_mode,

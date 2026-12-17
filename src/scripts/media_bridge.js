@@ -20,6 +20,127 @@
     if (t && (t.tagName === 'VIDEO' || t.tagName === 'AUDIO')) lastActiveEl = t;
   }, true);
 
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  function createSvg(doc, width, height, specs, extraAttrs) {
+    const svg = doc.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('width', String(width));
+    svg.setAttribute('height', String(height));
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const attrs = extraAttrs || {};
+    if (attrs.fill !== undefined) svg.setAttribute('fill', attrs.fill);
+    else svg.setAttribute('fill', 'none');
+    if (attrs.stroke !== undefined) svg.setAttribute('stroke', attrs.stroke);
+    if (attrs.strokeWidth !== undefined) svg.setAttribute('stroke-width', String(attrs.strokeWidth));
+    if (attrs.strokeLinecap) svg.setAttribute('stroke-linecap', attrs.strokeLinecap);
+    if (attrs.strokeLinejoin) svg.setAttribute('stroke-linejoin', attrs.strokeLinejoin);
+
+    for (let i = 0; i < specs.length; i++) {
+      const [tag, nodeAttrs] = specs[i];
+      const child = doc.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(nodeAttrs)) {
+        child.setAttribute(k, String(v));
+      }
+      svg.appendChild(child);
+    }
+    return svg;
+  }
+
+  function svgPipIcon(doc, w, h) {
+    return createSvg(doc, w || 15, h || 15, [
+      ['rect', { x: 2, y: 4, width: 20, height: 15, rx: 2 }],
+      ['rect', { x: 11, y: 10, width: 9, height: 7, rx: 1, fill: 'currentColor', stroke: 'none' }]
+    ], { stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' });
+  }
+
+  function svgPlayIcon(doc) {
+    return createSvg(doc, 20, 20, [
+      ['polygon', { points: '6 4 20 12 6 20 6 4' }]
+    ], { fill: 'currentColor' });
+  }
+
+  function svgPauseIcon(doc) {
+    return createSvg(doc, 20, 20, [
+      ['rect', { x: 6, y: 4, width: 4, height: 16 }],
+      ['rect', { x: 14, y: 4, width: 4, height: 16 }]
+    ], { fill: 'currentColor' });
+  }
+
+  function svgVolIcon(doc) {
+    return createSvg(doc, 15, 15, [
+      ['polygon', { points: '11 5 6 9 2 9 2 15 6 15 11 19 11 5' }],
+      ['path', { d: 'M15.5 8.5a5 5 0 0 1 0 7' }]
+    ], { stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' });
+  }
+
+  function svgMuteIcon(doc) {
+    return createSvg(doc, 15, 15, [
+      ['polygon', { points: '11 5 6 9 2 9 2 15 6 15 11 19 11 5' }],
+      ['line', { x1: 22, y1: 9, x2: 16, y2: 15 }],
+      ['line', { x1: 16, y1: 9, x2: 22, y2: 15 }]
+    ], { stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' });
+  }
+
+  function svgPinIcon(doc) {
+    return createSvg(doc, 14, 14, [
+      ['path', { d: 'M12 17v5' }],
+      ['path', { d: 'M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z' }]
+    ], { stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' });
+  }
+
+  function svgReturnIcon(doc) {
+    return createSvg(doc, 14, 14, [
+      ['polyline', { points: '9 14 4 9 9 4' }],
+      ['path', { d: 'M20 20v-7a4 4 0 0 0-4-4H4' }]
+    ], { stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' });
+  }
+
+  function svgCloseIcon(doc) {
+    return createSvg(doc, 14, 14, [
+      ['line', { x1: 18, y1: 6, x2: 6, y2: 18 }],
+      ['line', { x1: 6, y1: 6, x2: 18, y2: 18 }]
+    ], { stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' });
+  }
+
+  function svgBack10Icon(doc) {
+    return createSvg(doc, 16, 16, [
+      ['path', { d: 'M3 12a9 9 0 1 0 3-6.7L3 8' }],
+      ['polyline', { points: '3 3 3 8 8 8' }]
+    ], { stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' });
+  }
+
+  function svgFwd10Icon(doc) {
+    return createSvg(doc, 16, 16, [
+      ['path', { d: 'M21 12a9 9 0 1 1-3-6.7L21 8' }],
+      ['polyline', { points: '21 3 21 8 16 8' }]
+    ], { stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' });
+  }
+
+  function svgPrevIcon(doc) {
+    return createSvg(doc, 14, 14, [
+      ['polygon', { points: '19 20 9 12 19 4 19 20' }],
+      ['rect', { x: 5, y: 4, width: 2.2, height: 16 }]
+    ], { fill: 'currentColor' });
+  }
+
+  function svgNextIcon(doc) {
+    return createSvg(doc, 14, 14, [
+      ['polygon', { points: '5 4 15 12 5 20 5 4' }],
+      ['rect', { x: 16.8, y: 4, width: 2.2, height: 16 }]
+    ], { fill: 'currentColor' });
+  }
+
+  function setBtnIcon(doc, btn, iconFactory) {
+    if (!btn) return;
+    const svg = iconFactory(doc);
+    if (typeof btn.replaceChildren === 'function') {
+      btn.replaceChildren(svg);
+    } else {
+      while (btn.firstChild) btn.removeChild(btn.firstChild);
+      btn.appendChild(svg);
+    }
+  }
 
   function collectMediaElements(root, out) {
     if (!root || !root.querySelectorAll) return;
@@ -254,6 +375,7 @@
   let mpAdoptMeta = null;
   let mpPageCleanup = null;
   let mpWatcherCleanup = null;
+  let mpAdoptWatchdog = null;
   let hudCleanup = null;
 
   function postMp(act) {
@@ -265,6 +387,11 @@
   }
 
   function clearMiniplayerMarkup() {
+    if (mpAdoptWatchdog) {
+      clearTimeout(mpAdoptWatchdog);
+      mpAdoptWatchdog = null;
+    }
+
     if (mpMode === 'adopt' && mpVideoEl && mpAdoptMeta) {
       const wasPlaying = !mpVideoEl.paused && !mpVideoEl.ended;
       try {
@@ -420,19 +547,25 @@
     ph.id = 'ferox-page-mp-placeholder';
     const labelText = mpLangEn ? 'Playing in Miniplayer' : 'Đang phát trong Miniplayer';
     const btnText = mpLangEn ? 'Return to tab' : 'Đưa về tab';
-    ph.innerHTML = `
-      <span class="fmp-ph-icon" aria-hidden="true">
-        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="2" y="4" width="20" height="15" rx="2"/>
-          <rect x="11" y="10" width="9" height="7" rx="1" fill="currentColor" stroke="none"/>
-        </svg>
-      </span>
-      <span class="fmp-ph-label"></span>
-      <button type="button" id="ferox-page-mp-return"></button>
-    `;
-    ph.querySelector('.fmp-ph-label').textContent = labelText;
-    const retBtn = ph.querySelector('#ferox-page-mp-return');
+
+    const iconSpan = document.createElement('span');
+    iconSpan.className = 'fmp-ph-icon';
+    iconSpan.setAttribute('aria-hidden', 'true');
+    iconSpan.appendChild(svgPipIcon(document, 28, 28));
+
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'fmp-ph-label';
+    labelSpan.textContent = labelText;
+
+    const retBtn = document.createElement('button');
+    retBtn.type = 'button';
+    retBtn.id = 'ferox-page-mp-return';
     retBtn.textContent = btnText;
+
+    ph.appendChild(iconSpan);
+    ph.appendChild(labelSpan);
+    ph.appendChild(retBtn);
+
     retBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -544,6 +677,20 @@
     return h > 0 ? `${h}:${pad(m)}:${pad(rem)}` : `${m}:${pad(rem)}`;
   }
 
+  function makeButton(doc, id, cls, title, iconNode, textLabel) {
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    if (id) btn.id = id;
+    if (cls) btn.className = cls;
+    if (title) {
+      btn.title = title;
+      btn.setAttribute('aria-label', title);
+    }
+    if (iconNode) btn.appendChild(iconNode);
+    if (textLabel !== undefined) btn.textContent = textLabel;
+    return btn;
+  }
+
   function buildHoverHud(targetWin, targetDoc) {
     const tWin = targetWin || window;
     const tDoc = targetDoc || document;
@@ -578,92 +725,120 @@
       live: 'TRỰC TIẾP'
     };
 
-    const svgPlay = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
-    const svgPause = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>';
-    const svgVol = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>';
-    const svgMute = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>';
+    const hitEl = tDoc.createElement('div');
+    hitEl.id = 'fmp-hit';
+    hitEl.className = 'fmp-hit';
 
-    hud.innerHTML = `
-      <div id="fmp-hit" class="fmp-hit"></div>
-      <div id="fmp-top" class="fmp-top">
-        <span id="fmp-title" class="fmp-title"></span>
-        <div class="fmp-top-btns">
-          <button type="button" id="fmp-pin" class="fmp-icon-btn" title="${L.pin}" aria-label="${L.pin}">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z"/></svg>
-          </button>
-          <button type="button" id="fmp-ret" class="fmp-icon-btn" title="${L.ret}" aria-label="${L.ret}">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
-          </button>
-          <button type="button" id="fmp-close" class="fmp-icon-btn fmp-close" title="${L.close}" aria-label="${L.close}">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-          </button>
-        </div>
-      </div>
-      <div class="fmp-center">
-        <button type="button" id="fmp-b10" class="fmp-circle-btn" title="${L.back10}" aria-label="${L.back10}">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/></svg>
-        </button>
-        <button type="button" id="fmp-play" class="fmp-circle-btn fmp-play-lg" title="${L.play}" aria-label="${L.play}">${svgPlay}</button>
-        <button type="button" id="fmp-f10" class="fmp-circle-btn" title="${L.fwd10}" aria-label="${L.fwd10}">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
-        </button>
-      </div>
-      <div id="fmp-bottom" class="fmp-bottom">
-        <input id="fmp-seek" class="fmp-seek" type="range" min="0" max="100" step="0.5" value="0" aria-label="Timeline" />
-        <div class="fmp-bar">
-          <span id="fmp-time" class="fmp-time">0:00 / 0:00</span>
-          <div class="fmp-bar-right">
-            <button type="button" id="fmp-prev" class="fmp-icon-btn" title="${L.prev}" aria-label="${L.prev}">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="19 20 9 12 19 4 19 20"/><rect x="5" y="4" width="2.2" height="16"/></svg>
-            </button>
-            <button type="button" id="fmp-next" class="fmp-icon-btn" title="${L.next}" aria-label="${L.next}">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 4 15 12 5 20 5 4"/><rect x="16.8" y="4" width="2.2" height="16"/></svg>
-            </button>
-            <button type="button" id="fmp-mute" class="fmp-icon-btn" title="${L.mute}" aria-label="${L.mute}">${svgVol}</button>
-            <input id="fmp-vol" class="fmp-vol" type="range" min="0" max="100" step="1" value="100" aria-label="${L.vol}" />
-            <button type="button" id="fmp-rate" class="fmp-rate-btn" title="${L.speed}" aria-label="${L.speed}">1x</button>
-          </div>
-        </div>
-      </div>
-    `;
+    const topEl = tDoc.createElement('div');
+    topEl.id = 'fmp-top';
+    topEl.className = 'fmp-top';
 
+    const titleEl = tDoc.createElement('span');
+    titleEl.id = 'fmp-title';
+    titleEl.className = 'fmp-title';
+
+    const topBtns = tDoc.createElement('div');
+    topBtns.className = 'fmp-top-btns';
+    const pinBtn = makeButton(tDoc, 'fmp-pin', 'fmp-icon-btn', L.pin, svgPinIcon(tDoc));
+    const retBtn = makeButton(tDoc, 'fmp-ret', 'fmp-icon-btn', L.ret, svgReturnIcon(tDoc));
+    const closeBtn = makeButton(tDoc, 'fmp-close', 'fmp-icon-btn fmp-close', L.close, svgCloseIcon(tDoc));
+    topBtns.appendChild(pinBtn);
+    topBtns.appendChild(retBtn);
+    topBtns.appendChild(closeBtn);
+    topEl.appendChild(titleEl);
+    topEl.appendChild(topBtns);
+
+    const centerEl = tDoc.createElement('div');
+    centerEl.className = 'fmp-center';
+    const b10Btn = makeButton(tDoc, 'fmp-b10', 'fmp-circle-btn', L.back10, svgBack10Icon(tDoc));
+    const playBtn = makeButton(tDoc, 'fmp-play', 'fmp-circle-btn fmp-play-lg', L.play, svgPlayIcon(tDoc));
+    const f10Btn = makeButton(tDoc, 'fmp-f10', 'fmp-circle-btn', L.fwd10, svgFwd10Icon(tDoc));
+    centerEl.appendChild(b10Btn);
+    centerEl.appendChild(playBtn);
+    centerEl.appendChild(f10Btn);
+
+    const bottomEl = tDoc.createElement('div');
+    bottomEl.id = 'fmp-bottom';
+    bottomEl.className = 'fmp-bottom';
+
+    const seekEl = tDoc.createElement('input');
+    seekEl.id = 'fmp-seek';
+    seekEl.className = 'fmp-seek';
+    seekEl.type = 'range';
+    seekEl.min = '0';
+    seekEl.max = '100';
+    seekEl.step = '0.5';
+    seekEl.value = '0';
+    seekEl.setAttribute('aria-label', 'Timeline');
+
+    const barEl = tDoc.createElement('div');
+    barEl.className = 'fmp-bar';
+
+    const timeEl = tDoc.createElement('span');
+    timeEl.id = 'fmp-time';
+    timeEl.className = 'fmp-time';
+    timeEl.textContent = '0:00 / 0:00';
+
+    const barRight = tDoc.createElement('div');
+    barRight.className = 'fmp-bar-right';
+    const prevBtn = makeButton(tDoc, 'fmp-prev', 'fmp-icon-btn', L.prev, svgPrevIcon(tDoc));
+    const nextBtn = makeButton(tDoc, 'fmp-next', 'fmp-icon-btn', L.next, svgNextIcon(tDoc));
+    const muteBtn = makeButton(tDoc, 'fmp-mute', 'fmp-icon-btn', L.mute, svgVolIcon(tDoc));
+
+    const volEl = tDoc.createElement('input');
+    volEl.id = 'fmp-vol';
+    volEl.className = 'fmp-vol';
+    volEl.type = 'range';
+    volEl.min = '0';
+    volEl.max = '100';
+    volEl.step = '1';
+    volEl.value = '100';
+    volEl.setAttribute('aria-label', L.vol);
+
+    const rateBtn = makeButton(tDoc, 'fmp-rate', 'fmp-rate-btn', L.speed, null, '1x');
+
+    barRight.appendChild(prevBtn);
+    barRight.appendChild(nextBtn);
+    barRight.appendChild(muteBtn);
+    barRight.appendChild(volEl);
+    barRight.appendChild(rateBtn);
+    barEl.appendChild(timeEl);
+    barEl.appendChild(barRight);
+    bottomEl.appendChild(seekEl);
+    bottomEl.appendChild(barEl);
+
+    hud.appendChild(hitEl);
+    hud.appendChild(topEl);
+    hud.appendChild(centerEl);
+    hud.appendChild(bottomEl);
     tDoc.documentElement.appendChild(hud);
-
-    const hitEl = tDoc.getElementById('fmp-hit');
-    const topEl = tDoc.getElementById('fmp-top');
-    const titleEl = tDoc.getElementById('fmp-title');
-    const pinBtn = tDoc.getElementById('fmp-pin');
-    const retBtn = tDoc.getElementById('fmp-ret');
-    const closeBtn = tDoc.getElementById('fmp-close');
-    const b10Btn = tDoc.getElementById('fmp-b10');
-    const playBtn = tDoc.getElementById('fmp-play');
-    const f10Btn = tDoc.getElementById('fmp-f10');
-    const seekEl = tDoc.getElementById('fmp-seek');
-    const timeEl = tDoc.getElementById('fmp-time');
-    const prevBtn = tDoc.getElementById('fmp-prev');
-    const nextBtn = tDoc.getElementById('fmp-next');
-    const muteBtn = tDoc.getElementById('fmp-mute');
-    const volEl = tDoc.getElementById('fmp-vol');
-    const rateBtn = tDoc.getElementById('fmp-rate');
 
     let hideTimer = null;
     let scrubbing = false;
     let downState = null;
     let suppressClickUntil = 0;
+    let lastPlayState = null;
+    let lastMuteState = null;
 
     const syncHudState = () => {
       const snap = readSnapshot();
       if (!snap) return;
       const tText = snap.title || '';
       if (titleEl.textContent !== tText) titleEl.textContent = tText;
-      playBtn.innerHTML = snap.is_playing ? svgPause : svgPlay;
-      muteBtn.innerHTML = snap.is_muted ? svgMute : svgVol;
+      if (lastPlayState !== snap.is_playing) {
+        lastPlayState = snap.is_playing;
+        setBtnIcon(tDoc, playBtn, snap.is_playing ? svgPauseIcon : svgPlayIcon);
+      }
+      if (lastMuteState !== snap.is_muted) {
+        lastMuteState = snap.is_muted;
+        setBtnIcon(tDoc, muteBtn, snap.is_muted ? svgMuteIcon : svgVolIcon);
+      }
       pinBtn.classList.toggle('pinned', Boolean(mpPinned));
 
       if (!scrubbing) {
         if (snap.is_live || snap.duration <= 0) {
           seekEl.disabled = true;
-          seekEl.value = 0;
+          seekEl.value = '0';
           timeEl.textContent = snap.is_live ? L.live : fmtHudTime(snap.current_time);
         } else {
           seekEl.disabled = false;
@@ -823,7 +998,7 @@
       e.stopPropagation();
       const snap = readSnapshot();
       const cur = snap ? snap.playback_rate : 1;
-      let idx = rates.findIndex((r) => Math.abs(r - cur) < 0.05);
+      const idx = rates.findIndex((r) => Math.abs(r - cur) < 0.05);
       const next = rates[(idx + 1) % rates.length];
       runAction('set_rate', next);
       showHud();
@@ -1055,6 +1230,7 @@
     mpPinned = isPinned !== false;
     mpLangEn = Boolean(langEn);
     mpActive = true;
+    hideHoverPipButton();
 
     const hudCss = buildHudCss();
     const video = pickBestVideo();
@@ -1067,329 +1243,369 @@
         win = null;
       }
       if (win && win.document) {
-        mpWin = win;
-        mpVideoEl = video;
-        const pDoc = win.document;
         try {
-          pDoc.title = 'Ferox Miniplayer';
-        } catch(_) {}
-
-        const pStyle = pDoc.createElement('style');
-        pStyle.textContent = `
-          html, body {
-            margin: 0 !important;
-            padding: 0 !important;
-            width: 100% !important;
-            height: 100% !important;
-            overflow: hidden !important;
-            background: #000 !important;
-          }
-          #fmp-stage {
-            position: fixed !important;
-            inset: 0 !important;
-            width: 100% !important;
-            height: 100% !important;
-            background: #000 !important;
-            overflow: hidden !important;
-          }
-          #fmp-poster, #fmp-mirror-video {
-            position: absolute !important;
-            inset: 0 !important;
-            width: 100% !important;
-            height: 100% !important;
-            object-fit: contain !important;
-            background: #000 !important;
-          }
-          #fmp-poster {
-            z-index: 1 !important;
-            pointer-events: none !important;
-          }
-          #fmp-mirror-video {
-            z-index: 2 !important;
-          }
-          #fmp-captions {
-            position: absolute !important;
-            left: 50% !important;
-            bottom: 14px !important;
-            transform: translateX(-50%) !important;
-            z-index: 3 !important;
-            max-width: 92% !important;
-            padding: 4px 10px !important;
-            border-radius: 6px !important;
-            background: rgba(8, 8, 12, 0.78) !important;
-            color: #ffffff !important;
-            font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif !important;
-            font-size: 13px !important;
-            font-weight: 500 !important;
-            line-height: 1.35 !important;
-            text-align: center !important;
-            white-space: pre-line !important;
-            pointer-events: none !important;
-            text-shadow: 0 1px 2px rgba(0,0,0,0.85) !important;
-            transition: bottom 180ms ease !important;
-            display: none !important;
-          }
-          html[data-ferox-mp-hud="1"] #fmp-captions {
-            bottom: 66px !important;
-          }
-          #fmp-captions.has-text {
-            display: block !important;
-          }
-          ${hudCss}
-        `;
-        (pDoc.head || pDoc.documentElement).appendChild(pStyle);
-
-        const stage = pDoc.createElement('div');
-        stage.id = 'fmp-stage';
-        const poster = pDoc.createElement('canvas');
-        poster.id = 'fmp-poster';
-        const mirrorVid = pDoc.createElement('video');
-        mirrorVid.id = 'fmp-mirror-video';
-        mirrorVid.autoplay = true;
-        mirrorVid.muted = true;
-        mirrorVid.playsInline = true;
-        const captionsEl = pDoc.createElement('div');
-        captionsEl.id = 'fmp-captions';
-        captionsEl.setAttribute('aria-live', 'off');
-        stage.appendChild(poster);
-        stage.appendChild(mirrorVid);
-        stage.appendChild(captionsEl);
-        if (pDoc.body) {
-          pDoc.body.innerHTML = '';
-          pDoc.body.appendChild(stage);
-        } else {
-          pDoc.documentElement.appendChild(stage);
-        }
-
-        const paintPoster = (srcVid) => {
+          mpWin = win;
+          mpVideoEl = video;
+          const pDoc = win.document;
           try {
-            if (!srcVid || !srcVid.videoWidth || !srcVid.videoHeight) return;
-            poster.width = srcVid.videoWidth;
-            poster.height = srcVid.videoHeight;
-            const ctx = poster.getContext('2d');
-            if (ctx) {
-              ctx.drawImage(srcVid, 0, 0, poster.width, poster.height);
-              poster.style.display = 'block';
-            }
+            pDoc.title = 'Ferox Miniplayer';
           } catch(_) {}
-        };
 
-        const attachStream = (srcVid) => {
-          if (mpStream) {
-            try { mpStream.getTracks().forEach((t) => { try { t.stop(); } catch(_) {} }); } catch(_) {}
-            mpStream = null;
-          }
-          try {
-            const capFn = srcVid.captureStream || srcVid.mozCaptureStream;
-            if (typeof capFn !== 'function') return false;
-            const raw = capFn.call(srcVid);
-            if (!raw) return false;
-            const vTracks = raw.getVideoTracks ? raw.getVideoTracks() : [];
-            if (!vTracks || vTracks.length === 0) return false;
-            mpStream = new MediaStream(vTracks);
-            mirrorVid.srcObject = mpStream;
-            const hidePosterWhenLive = () => {
-              if (!srcVid.paused || mirrorVid.readyState >= 2) {
-                poster.style.display = 'none';
-              }
-            };
-            mirrorVid.onplaying = hidePosterWhenLive;
-            mirrorVid.onloadeddata = hidePosterWhenLive;
-            const p = mirrorVid.play();
-            if (p && typeof p.catch === 'function') p.catch(() => {});
-            return true;
-          } catch(_) {
-            return false;
-          }
-        };
-
-        const setupCaptionMirror = (srcVideo) => {
-          const applyCaptionText = (rawText) => {
-            const text = String(rawText || '').replace(/\r\n/g, '\n').trim();
-            if (captionsEl.textContent !== text) {
-              captionsEl.textContent = text;
+          const pStyle = pDoc.createElement('style');
+          pStyle.textContent = `
+            html, body {
+              margin: 0 !important;
+              padding: 0 !important;
+              width: 100% !important;
+              height: 100% !important;
+              overflow: hidden !important;
+              background: #000 !important;
             }
-            captionsEl.classList.toggle('has-text', text.length > 0);
+            #fmp-stage {
+              position: fixed !important;
+              inset: 0 !important;
+              width: 100% !important;
+              height: 100% !important;
+              background: #000 !important;
+              overflow: hidden !important;
+            }
+            #fmp-poster, #fmp-mirror-video {
+              position: absolute !important;
+              inset: 0 !important;
+              width: 100% !important;
+              height: 100% !important;
+              object-fit: contain !important;
+              background: #000 !important;
+            }
+            #fmp-poster {
+              z-index: 1 !important;
+              pointer-events: none !important;
+            }
+            #fmp-mirror-video {
+              z-index: 2 !important;
+            }
+            #fmp-captions {
+              position: absolute !important;
+              left: 50% !important;
+              bottom: 14px !important;
+              transform: translateX(-50%) !important;
+              z-index: 3 !important;
+              max-width: 92% !important;
+              padding: 4px 10px !important;
+              border-radius: 6px !important;
+              background: rgba(8, 8, 12, 0.78) !important;
+              color: #ffffff !important;
+              font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif !important;
+              font-size: 13px !important;
+              font-weight: 500 !important;
+              line-height: 1.35 !important;
+              text-align: center !important;
+              white-space: pre-line !important;
+              pointer-events: none !important;
+              text-shadow: 0 1px 2px rgba(0,0,0,0.85) !important;
+              transition: bottom 180ms ease !important;
+              display: none !important;
+            }
+            html[data-ferox-mp-hud="1"] #fmp-captions {
+              bottom: 66px !important;
+            }
+            #fmp-captions.has-text {
+              display: block !important;
+            }
+            ${hudCss}
+          `;
+          (pDoc.head || pDoc.documentElement).appendChild(pStyle);
+
+          const stage = pDoc.createElement('div');
+          stage.id = 'fmp-stage';
+          const poster = pDoc.createElement('canvas');
+          poster.id = 'fmp-poster';
+          const mirrorVid = pDoc.createElement('video');
+          mirrorVid.id = 'fmp-mirror-video';
+          mirrorVid.autoplay = true;
+          mirrorVid.muted = true;
+          mirrorVid.playsInline = true;
+          const captionsEl = pDoc.createElement('div');
+          captionsEl.id = 'fmp-captions';
+          captionsEl.setAttribute('aria-live', 'off');
+          stage.appendChild(poster);
+          stage.appendChild(mirrorVid);
+          stage.appendChild(captionsEl);
+
+          if (pDoc.body) {
+            if (typeof pDoc.body.replaceChildren === 'function') {
+              pDoc.body.replaceChildren(stage);
+            } else {
+              while (pDoc.body.firstChild) pDoc.body.removeChild(pDoc.body.firstChild);
+              pDoc.body.appendChild(stage);
+            }
+          } else {
+            pDoc.documentElement.appendChild(stage);
+          }
+
+          const paintPoster = (srcVid) => {
+            try {
+              if (!srcVid || !srcVid.videoWidth || !srcVid.videoHeight) return;
+              poster.width = srcVid.videoWidth;
+              poster.height = srcVid.videoHeight;
+              const ctx = poster.getContext('2d');
+              if (ctx) {
+                ctx.drawImage(srcVid, 0, 0, poster.width, poster.height);
+                poster.style.display = 'block';
+              }
+            } catch(_) {}
           };
 
-          const ytPlayerEl = document.querySelector('#movie_player');
-          const readYtCaptions = () => {
-            if (!ytPlayerEl) return '';
-            const lines = ytPlayerEl.querySelectorAll('.ytp-caption-window-container .caption-visual-line');
-            if (!lines || lines.length === 0) return '';
-            const out = [];
-            for (let i = 0; i < lines.length; i++) {
-              const segs = lines[i].querySelectorAll('.ytp-caption-segment');
-              let lineText = '';
-              if (segs && segs.length > 0) {
-                for (let j = 0; j < segs.length; j++) {
-                  lineText += segs[j].textContent || '';
+          const attachStream = (srcVid) => {
+            if (mpStream) {
+              try { mpStream.getTracks().forEach((t) => { try { t.stop(); } catch(_) {} }); } catch(_) {}
+              mpStream = null;
+            }
+            try {
+              const capFn = srcVid.captureStream || srcVid.mozCaptureStream;
+              if (typeof capFn !== 'function') return false;
+              const raw = capFn.call(srcVid);
+              if (!raw) return false;
+              const vTracks = raw.getVideoTracks ? raw.getVideoTracks() : [];
+              if (!vTracks || vTracks.length === 0) return false;
+              mpStream = new MediaStream(vTracks);
+              mirrorVid.srcObject = mpStream;
+              const hidePosterWhenLive = () => {
+                if (!srcVid.paused && mirrorVid.readyState >= 2 && mirrorVid.videoWidth > 0) {
+                  poster.style.display = 'none';
                 }
-              } else {
-                lineText = lines[i].textContent || '';
+              };
+              const showPosterOnPause = () => {
+                paintPoster(srcVid);
+              };
+              mirrorVid.onplaying = hidePosterWhenLive;
+              mirrorVid.onloadeddata = hidePosterWhenLive;
+              srcVid.onpause = showPosterOnPause;
+              const p = mirrorVid.play();
+              if (p && typeof p.catch === 'function') p.catch(() => {});
+              return true;
+            } catch(_) {
+              return false;
+            }
+          };
+
+          const setupCaptionMirror = (srcVideo) => {
+            const applyCaptionText = (rawText) => {
+              const text = String(rawText || '').replace(/\r\n/g, '\n').trim();
+              if (captionsEl.textContent !== text) {
+                captionsEl.textContent = text;
               }
-              lineText = lineText.trim();
-              if (lineText) out.push(lineText);
-            }
-            return out.join('\n');
-          };
+              captionsEl.classList.toggle('has-text', text.length > 0);
+            };
 
-          const readTrackCaptions = () => {
-            if (!srcVideo || !srcVideo.textTracks) return '';
-            const tracks = srcVideo.textTracks;
-            const out = [];
-            for (let i = 0; i < tracks.length; i++) {
-              const track = tracks[i];
-              if (!track || track.mode !== 'showing') continue;
-              const cues = track.activeCues;
-              if (!cues) continue;
-              for (let j = 0; j < cues.length; j++) {
-                const txt = cues[j] && cues[j].text ? String(cues[j].text).trim() : '';
-                if (txt) out.push(txt);
+            const ytPlayerEl = document.querySelector('#movie_player');
+            const readYtCaptions = () => {
+              if (!ytPlayerEl) return '';
+              const lines = ytPlayerEl.querySelectorAll('.ytp-caption-window-container .caption-visual-line');
+              if (!lines || lines.length === 0) return '';
+              const out = [];
+              for (let i = 0; i < lines.length; i++) {
+                const segs = lines[i].querySelectorAll('.ytp-caption-segment');
+                let lineText = '';
+                if (segs && segs.length > 0) {
+                  for (let j = 0; j < segs.length; j++) {
+                    lineText += segs[j].textContent || '';
+                  }
+                } else {
+                  lineText = lines[i].textContent || '';
+                }
+                lineText = lineText.trim();
+                if (lineText) out.push(lineText);
               }
+              return out.join('\n');
+            };
+
+            const readTrackCaptions = () => {
+              if (!srcVideo || !srcVideo.textTracks) return '';
+              const tracks = srcVideo.textTracks;
+              const out = [];
+              for (let i = 0; i < tracks.length; i++) {
+                const track = tracks[i];
+                if (!track || track.mode !== 'showing') continue;
+                const cues = track.activeCues;
+                if (!cues) continue;
+                for (let j = 0; j < cues.length; j++) {
+                  const txt = cues[j] && cues[j].text ? String(cues[j].text).trim() : '';
+                  if (txt) out.push(txt);
+                }
+              }
+              return out.join('\n');
+            };
+
+            const syncCaptions = () => {
+              const ytText = readYtCaptions();
+              applyCaptionText(ytText || readTrackCaptions());
+            };
+
+            let ytObserver = null;
+            if (ytPlayerEl && typeof MutationObserver === 'function') {
+              ytObserver = new MutationObserver(syncCaptions);
+              try {
+                ytObserver.observe(ytPlayerEl, { childList: true, subtree: true, characterData: true });
+              } catch(_) {}
             }
-            return out.join('\n');
-          };
 
-          const syncCaptions = () => {
-            const ytText = readYtCaptions();
-            applyCaptionText(ytText || readTrackCaptions());
-          };
-
-          let ytObserver = null;
-          if (ytPlayerEl && typeof MutationObserver === 'function') {
-            ytObserver = new MutationObserver(syncCaptions);
-            try {
-              ytObserver.observe(ytPlayerEl, { childList: true, subtree: true, characterData: true });
-            } catch(_) {}
-          }
-
-          const attachedTracks = [];
-          const attachTrack = (track) => {
-            if (!track || attachedTracks.indexOf(track) !== -1) return;
-            try {
-              track.addEventListener('cuechange', syncCaptions);
-              attachedTracks.push(track);
-            } catch(_) {}
-          };
-          if (srcVideo && srcVideo.textTracks) {
-            for (let i = 0; i < srcVideo.textTracks.length; i++) {
-              attachTrack(srcVideo.textTracks[i]);
-            }
-          }
-          const onTrackListChange = () => {
+            const attachedTracks = [];
+            const attachTrack = (track) => {
+              if (!track || attachedTracks.indexOf(track) !== -1) return;
+              try {
+                track.addEventListener('cuechange', syncCaptions);
+                attachedTracks.push(track);
+              } catch(_) {}
+            };
             if (srcVideo && srcVideo.textTracks) {
               for (let i = 0; i < srcVideo.textTracks.length; i++) {
                 attachTrack(srcVideo.textTracks[i]);
               }
             }
-            syncCaptions();
-          };
-          if (srcVideo && srcVideo.textTracks && typeof srcVideo.textTracks.addEventListener === 'function') {
-            try {
-              srcVideo.textTracks.addEventListener('addtrack', onTrackListChange);
-              srcVideo.textTracks.addEventListener('change', syncCaptions);
-            } catch(_) {}
-          }
-
-          syncCaptions();
-
-          return () => {
-            if (ytObserver) {
-              try { ytObserver.disconnect(); } catch(_) {}
-            }
-            for (let i = 0; i < attachedTracks.length; i++) {
-              try { attachedTracks[i].removeEventListener('cuechange', syncCaptions); } catch(_) {}
-            }
-            if (srcVideo && srcVideo.textTracks && typeof srcVideo.textTracks.removeEventListener === 'function') {
+            const onTrackListChange = () => {
+              if (srcVideo && srcVideo.textTracks) {
+                for (let i = 0; i < srcVideo.textTracks.length; i++) {
+                  attachTrack(srcVideo.textTracks[i]);
+                }
+              }
+              syncCaptions();
+            };
+            if (srcVideo && srcVideo.textTracks && typeof srcVideo.textTracks.addEventListener === 'function') {
               try {
-                srcVideo.textTracks.removeEventListener('addtrack', onTrackListChange);
-                srcVideo.textTracks.removeEventListener('change', syncCaptions);
+                srcVideo.textTracks.addEventListener('addtrack', onTrackListChange);
+                srcVideo.textTracks.addEventListener('change', syncCaptions);
               } catch(_) {}
             }
-            applyCaptionText('');
-          };
-        };
 
-        paintPoster(video);
-        let captionCleanup = setupCaptionMirror(video);
-        const attachWatcherCleanup = (srcChangeHandler) => {
-          const onPageHide = () => {
-            try { if (mpWin && !mpWin.closed) mpWin.close(); } catch(_) {}
+            syncCaptions();
+
+            return () => {
+              if (ytObserver) {
+                try { ytObserver.disconnect(); } catch(_) {}
+              }
+              for (let i = 0; i < attachedTracks.length; i++) {
+                try { attachedTracks[i].removeEventListener('cuechange', syncCaptions); } catch(_) {}
+              }
+              if (srcVideo && srcVideo.textTracks && typeof srcVideo.textTracks.removeEventListener === 'function') {
+                try {
+                  srcVideo.textTracks.removeEventListener('addtrack', onTrackListChange);
+                  srcVideo.textTracks.removeEventListener('change', syncCaptions);
+                } catch(_) {}
+              }
+              applyCaptionText('');
+            };
           };
-          if (srcChangeHandler) {
-            document.addEventListener('loadedmetadata', srcChangeHandler, true);
-            document.addEventListener('loadeddata', srcChangeHandler, true);
-            document.addEventListener('playing', srcChangeHandler, true);
-          }
-          window.addEventListener('pagehide', onPageHide);
-          mpWatcherCleanup = () => {
+
+          paintPoster(video);
+          let captionCleanup = setupCaptionMirror(video);
+          const attachWatcherCleanup = (srcChangeHandler) => {
+            const onPageHide = () => {
+              try { if (mpWin && !mpWin.closed) mpWin.close(); } catch(_) {}
+            };
             if (srcChangeHandler) {
-              document.removeEventListener('loadedmetadata', srcChangeHandler, true);
-              document.removeEventListener('loadeddata', srcChangeHandler, true);
-              document.removeEventListener('playing', srcChangeHandler, true);
+              document.addEventListener('loadedmetadata', srcChangeHandler, true);
+              document.addEventListener('loadeddata', srcChangeHandler, true);
+              document.addEventListener('playing', srcChangeHandler, true);
             }
-            window.removeEventListener('pagehide', onPageHide);
-            if (typeof captionCleanup === 'function') {
-              try { captionCleanup(); } catch(_) {}
-              captionCleanup = null;
+            window.addEventListener('pagehide', onPageHide);
+            mpWatcherCleanup = () => {
+              if (srcChangeHandler) {
+                document.removeEventListener('loadedmetadata', srcChangeHandler, true);
+                document.removeEventListener('loadeddata', srcChangeHandler, true);
+                document.removeEventListener('playing', srcChangeHandler, true);
+              }
+              window.removeEventListener('pagehide', onPageHide);
+              if (typeof captionCleanup === 'function') {
+                try { captionCleanup(); } catch(_) {}
+                captionCleanup = null;
+              }
+            };
+          };
+
+          const switchToAdopt = (targetVideo) => {
+            if (mpAdoptWatchdog) {
+              clearTimeout(mpAdoptWatchdog);
+              mpAdoptWatchdog = null;
+            }
+            if (mpStream) {
+              try { mpStream.getTracks().forEach((t) => { try { t.stop(); } catch(_) {} }); } catch(_) {}
+              mpStream = null;
+            }
+            mirrorVid.srcObject = null;
+            mpMode = 'adopt';
+            poster.style.display = 'none';
+            mirrorVid.style.display = 'none';
+            const wasPlaying = !targetVideo.paused && !targetVideo.ended;
+            mpAdoptMeta = {
+              parent: targetVideo.parentNode,
+              nextSibling: targetVideo.nextSibling,
+              cssText: targetVideo.style.cssText,
+              hadControls: targetVideo.hasAttribute('controls')
+            };
+            mountPagePlaceholder(targetVideo, true);
+            if (targetVideo.hasAttribute('controls')) {
+              targetVideo.removeAttribute('controls');
+            }
+            targetVideo.style.cssText = 'position:absolute!important;inset:0!important;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;object-fit:contain!important;background:#000!important;z-index:2!important;';
+            stage.appendChild(targetVideo);
+            if (wasPlaying) {
+              try {
+                const p = targetVideo.play();
+                if (p && typeof p.catch === 'function') p.catch(() => {});
+              } catch(_) {}
             }
           };
-        };
 
-        if (attachStream(video)) {
-          mpMode = 'stream';
-          mountPagePlaceholder(video, false);
+          if (attachStream(video)) {
+            mpMode = 'stream';
+            mountPagePlaceholder(video, false);
 
-          const onSrcChange = () => {
-            if (mpMode !== 'stream') return;
-            const latest = pickBestVideo();
-            if (!latest) return;
-            const tracksEnded = !mpStream || mpStream.getVideoTracks().every((t) => t.readyState === 'ended');
-            if (latest !== mpVideoEl || tracksEnded) {
-              const switched = latest !== mpVideoEl;
-              mpVideoEl = latest;
-              paintPoster(latest);
-              if (attachStream(latest)) {
-                mountPagePlaceholder(latest, false);
+            mpAdoptWatchdog = setTimeout(() => {
+              mpAdoptWatchdog = null;
+              if (!mpActive || mpMode !== 'stream' || !mpVideoEl || !mpVideoEl.isConnected) return;
+              if (!mpVideoEl.paused && !mpVideoEl.ended && (mirrorVid.videoWidth === 0 || mirrorVid.readyState < 2)) {
+                switchToAdopt(mpVideoEl);
               }
-              if (switched) {
-                if (typeof captionCleanup === 'function') {
-                  try { captionCleanup(); } catch(_) {}
+            }, 700);
+
+            const onSrcChange = () => {
+              if (mpMode !== 'stream') return;
+              const latest = pickBestVideo();
+              if (!latest) return;
+              const tracksEnded = !mpStream || mpStream.getVideoTracks().every((t) => t.readyState === 'ended');
+              if (latest !== mpVideoEl || tracksEnded) {
+                const switched = latest !== mpVideoEl;
+                mpVideoEl = latest;
+                paintPoster(latest);
+                if (attachStream(latest)) {
+                  mountPagePlaceholder(latest, false);
+                } else {
+                  switchToAdopt(latest);
                 }
-                captionCleanup = setupCaptionMirror(latest);
+                if (switched) {
+                  if (typeof captionCleanup === 'function') {
+                    try { captionCleanup(); } catch(_) {}
+                  }
+                  captionCleanup = setupCaptionMirror(latest);
+                }
               }
-            }
-          };
-          attachWatcherCleanup(onSrcChange);
-        } else {
-          mpMode = 'adopt';
-          poster.style.display = 'none';
-          mirrorVid.style.display = 'none';
-          const wasPlaying = !video.paused && !video.ended;
-          mpAdoptMeta = {
-            parent: video.parentNode,
-            nextSibling: video.nextSibling,
-            cssText: video.style.cssText,
-            hadControls: video.hasAttribute('controls')
-          };
-          mountPagePlaceholder(video, true);
-          if (video.hasAttribute('controls')) {
-            video.removeAttribute('controls');
+            };
+            attachWatcherCleanup(onSrcChange);
+          } else {
+            switchToAdopt(video);
+            attachWatcherCleanup(null);
           }
-          video.style.cssText = 'position:absolute!important;inset:0!important;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;object-fit:contain!important;background:#000!important;z-index:2!important;';
-          stage.appendChild(video);
-          if (wasPlaying) {
-            try {
-              const p = video.play();
-              if (p && typeof p.catch === 'function') p.catch(() => {});
-            } catch(_) {}
-          }
-          attachWatcherCleanup(null);
-        }
 
-        buildHoverHud(win, pDoc);
-        return readSnapshot();
+          buildHoverHud(win, pDoc);
+          return readSnapshot();
+        } catch(_) {
+          clearMiniplayerMarkup();
+          mpNonce = Number(nonce) || 0;
+          mpPinned = isPinned !== false;
+          mpLangEn = Boolean(langEn);
+          mpActive = true;
+        }
       }
     }
 
@@ -1503,6 +1719,196 @@
     return readSnapshot();
   }
 
+  // --- Floating video hover Miniplayer trigger ---
+  let hoverBtn = null;
+  let hoverTargetVideo = null;
+  let hoverHideTimer = null;
+  let hoverRafPending = false;
+  let hoverOverBtn = false;
+  let lastPointerX = -1;
+  let lastPointerY = -1;
+
+  function ensureHoverPipButton() {
+    if (hoverBtn && hoverBtn.isConnected) return hoverBtn;
+    if (!document.getElementById('ferox-pip-hover-style')) {
+      const st = document.createElement('style');
+      st.id = 'ferox-pip-hover-style';
+      st.textContent = `
+        #ferox-pip-hover-btn {
+          position: fixed !important;
+          z-index: 2147483645 !important;
+          display: inline-flex !important;
+          align-items: center !important;
+          gap: 6px !important;
+          height: 30px !important;
+          padding: 0 11px !important;
+          border-radius: 999px !important;
+          border: 1px solid rgba(255, 255, 255, 0.22) !important;
+          background: rgba(14, 16, 23, 0.82) !important;
+          backdrop-filter: blur(12px) !important;
+          -webkit-backdrop-filter: blur(12px) !important;
+          color: #f8fafc !important;
+          font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif !important;
+          font-size: 12px !important;
+          font-weight: 600 !important;
+          line-height: 1 !important;
+          cursor: pointer !important;
+          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4) !important;
+          opacity: 0 !important;
+          transform: translate(-50%, -4px) !important;
+          pointer-events: none !important;
+          transition: opacity 140ms ease, transform 140ms ease, background-color 140ms ease !important;
+          user-select: none !important;
+        }
+        #ferox-pip-hover-btn.visible {
+          opacity: 1 !important;
+          transform: translate(-50%, 0) !important;
+          pointer-events: auto !important;
+        }
+        #ferox-pip-hover-btn:hover {
+          background: rgba(37, 99, 235, 0.94) !important;
+          border-color: rgba(147, 197, 253, 0.55) !important;
+        }
+      `;
+      (document.head || document.documentElement).appendChild(st);
+    }
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'ferox-pip-hover-btn';
+    const isEn = (document.documentElement.lang || '').toLowerCase().startsWith('en');
+    const lblText = 'Miniplayer';
+    btn.title = isEn ? 'Open in Miniplayer (Alt+P)' : 'Mở trong Miniplayer (Alt+P)';
+    btn.setAttribute('aria-label', btn.title);
+    btn.appendChild(svgPipIcon(document, 14, 14));
+    const span = document.createElement('span');
+    span.textContent = lblText;
+    btn.appendChild(span);
+
+    btn.addEventListener('mouseenter', () => {
+      hoverOverBtn = true;
+      clearTimeout(hoverHideTimer);
+    });
+    btn.addEventListener('mouseleave', () => {
+      hoverOverBtn = false;
+      scheduleHoverHide(800);
+    });
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (hoverTargetVideo && hoverTargetVideo.isConnected) {
+        lastActiveEl = hoverTargetVideo;
+      }
+      hideHoverPipButton();
+      try {
+        window.chrome?.webview?.postMessage?.({ __feroxOpenMiniplayer: true });
+      } catch(_) {}
+    });
+
+    (document.body || document.documentElement).appendChild(btn);
+    hoverBtn = btn;
+    return btn;
+  }
+
+  function hideHoverPipButton() {
+    clearTimeout(hoverHideTimer);
+    hoverOverBtn = false;
+    hoverTargetVideo = null;
+    if (hoverBtn) {
+      hoverBtn.classList.remove('visible');
+    }
+  }
+
+  function scheduleHoverHide(delayMs) {
+    clearTimeout(hoverHideTimer);
+    hoverHideTimer = setTimeout(() => {
+      if (!hoverOverBtn) hideHoverPipButton();
+    }, delayMs || 2500);
+  }
+
+  function findHoveredVideo(x, y) {
+    const all = [];
+    collectMediaElements(document, all);
+    let best = null;
+    let bestArea = 0;
+    for (let i = 0; i < all.length; i++) {
+      const el = all[i];
+      if (el.tagName !== 'VIDEO' || !isUsableMedia(el)) continue;
+      let rect;
+      try {
+        rect = el.getBoundingClientRect();
+      } catch(_) {
+        continue;
+      }
+      if (rect.width < 220 || rect.height < 140) continue;
+      const cs = window.getComputedStyle ? getComputedStyle(el) : null;
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) continue;
+      if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+        const area = rect.width * rect.height;
+        if (area >= bestArea) {
+          best = { el, rect };
+          bestArea = area;
+        }
+      }
+    }
+    return best;
+  }
+
+  function updateHoverPipAtPointer() {
+    hoverRafPending = false;
+    if (window.__feroxHoverPipEnabled === false || mpActive || document.fullscreenElement) {
+      hideHoverPipButton();
+      return;
+    }
+    if (hoverOverBtn && hoverTargetVideo && hoverTargetVideo.isConnected) {
+      clearTimeout(hoverHideTimer);
+      return;
+    }
+    const found = findHoveredVideo(lastPointerX, lastPointerY);
+    if (!found) {
+      if (!hoverOverBtn) hideHoverPipButton();
+      return;
+    }
+    const btn = ensureHoverPipButton();
+    hoverTargetVideo = found.el;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+    const cx = Math.min(vw - 70, Math.max(70, found.rect.left + found.rect.width / 2));
+    const ty = Math.min(vh - 42, Math.max(10, found.rect.top + 12));
+    btn.style.left = `${Math.round(cx)}px`;
+    btn.style.top = `${Math.round(ty)}px`;
+    btn.classList.add('visible');
+    scheduleHoverHide(2500);
+  }
+
+  document.addEventListener('pointermove', (e) => {
+    lastPointerX = e.clientX;
+    lastPointerY = e.clientY;
+    if (!hoverRafPending) {
+      hoverRafPending = true;
+      requestAnimationFrame(updateHoverPipAtPointer);
+    }
+  }, true);
+
+  document.addEventListener('mouseleave', () => {
+    if (!hoverOverBtn) hideHoverPipButton();
+  });
+  window.addEventListener('scroll', () => {
+    if (hoverTargetVideo && hoverBtn && hoverBtn.classList.contains('visible')) {
+      const r = hoverTargetVideo.getBoundingClientRect();
+      if (r.bottom < 40 || r.top > window.innerHeight - 20) {
+        hideHoverPipButton();
+      } else if (!hoverRafPending) {
+        hoverRafPending = true;
+        requestAnimationFrame(updateHoverPipAtPointer);
+      }
+    }
+  }, true);
+  document.addEventListener('fullscreenchange', () => {
+    if (document.fullscreenElement) hideHoverPipButton();
+  });
+
+  window.__feroxHideHoverPip = hideHoverPipButton;
   window.__feroxMedia = {
     snapshot: readSnapshot,
     action: runAction,

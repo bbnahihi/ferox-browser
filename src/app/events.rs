@@ -178,8 +178,10 @@ impl BrowserApp {
                 if self.top_chrome_overlay.is_floating_or_animating() {
                     self.hide_floating_top_chrome_immediately();
                 }
+                self.html_fullscreen = fs;
                 self.window.set_fullscreen(fs);
                 self.update_layout();
+                self.sync_esc_intercept();
             }
             AppEvent::DownloadStarted {
                 id,
@@ -345,6 +347,10 @@ impl BrowserApp {
             },
             AppEvent::MiniplayerBridge { tab_id, nonce, act } => {
                 self.on_miniplayer_bridge(tab_id, nonce, &act);
+            }
+            AppEvent::OpenTabMiniplayer { tab_id } => {
+                self.miniplayer_auto_opened = false;
+                self.enter_miniplayer(tab_id);
             }
             AppEvent::MiniplayerPopupCreated {
                 tab_id,
@@ -738,19 +744,36 @@ impl BrowserApp {
         self.mark_shell_dirty();
         if let Some(page) = internal_page_name(&display) {
             self.push_internal_page_data(tab_id, &page);
-        } else if self.miniplayer_tab_id == Some(tab_id) && self.miniplayer_reparented {
-            let is_pinned = self.window.is_miniplayer_topmost();
-            let script = build_enter_miniplayer_script(self.miniplayer_nonce, is_pinned, self.is_en());
+        } else {
             if let Some(wv) = self
                 .tabs
                 .iter()
                 .find(|t| t.id == tab_id)
                 .and_then(|t| t.webview.as_ref())
             {
-                execute_media_script(wv, &script, tab_id, self.tx.clone());
+                execute_script(
+                    wv,
+                    if self.settings.hover_miniplayer_btn {
+                        "window.__feroxHoverPipEnabled = true;"
+                    } else {
+                        "window.__feroxHoverPipEnabled = false; window.__feroxHideHoverPip && window.__feroxHideHoverPip();"
+                    },
+                );
             }
-        } else {
-            self.query_tab_media(tab_id);
+            if self.miniplayer_tab_id == Some(tab_id) && self.miniplayer_reparented {
+                let is_pinned = self.window.is_miniplayer_topmost();
+                let script = build_enter_miniplayer_script(self.miniplayer_nonce, is_pinned, self.is_en());
+                if let Some(wv) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .and_then(|t| t.webview.as_ref())
+                {
+                    execute_media_script(wv, &script, tab_id, self.tx.clone());
+                }
+            } else {
+                self.query_tab_media(tab_id);
+            }
         }
     }
 
@@ -1264,6 +1287,7 @@ impl BrowserApp {
                 self.create_tab("ferox://downloads", false, true, false);
             }
             BrowserShortcut::ToggleBookmark => self.toggle_current_bookmark(),
+            BrowserShortcut::BookmarkAllTabs => self.bookmark_all_open_tabs(),
             BrowserShortcut::OpenBookmarks => {
                 self.create_tab("ferox://bookmarks", false, true, false);
             }
@@ -1275,6 +1299,7 @@ impl BrowserApp {
             BrowserShortcut::ToggleReaderMode => self.toggle_reader_mode(),
             BrowserShortcut::CaptureScreenshot => self.capture_screenshot(false),
             BrowserShortcut::ToggleSidePanel => self.toggle_side_panel(),
+            BrowserShortcut::ToggleMuteActiveTab => self.toggle_mute_tab(self.active_tab_id, true),
             BrowserShortcut::OpenMediaControls => self.open_media_controls_popup(),
             BrowserShortcut::CopyCleanUrl => self.copy_clean_url(None),
             BrowserShortcut::ToggleMiniplayer => self.toggle_miniplayer(None),
@@ -1287,6 +1312,7 @@ impl BrowserApp {
             BrowserShortcut::ZoomReset => self.set_zoom(1.0),
             BrowserShortcut::Print => self.print_active_tab(),
             BrowserShortcut::Reload => self.reload_active_tab(),
+            BrowserShortcut::HardReload => self.hard_reload_active_tab(),
             BrowserShortcut::OpenDevTools => self.open_devtools(),
             BrowserShortcut::ToggleFullscreen => self.toggle_fullscreen_mode(),
             BrowserShortcut::GoBack => self.go_back(),
@@ -1298,10 +1324,32 @@ impl BrowserApp {
                     self.close_popup();
                 } else if self.find_bar_open {
                     self.close_find_bar();
-                } else if self.window.is_fullscreen() {
+                } else if self.window.is_fullscreen() && !self.html_fullscreen {
                     self.window.set_fullscreen(false);
                     self.update_layout();
+                } else if self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == self.active_tab_id)
+                    .is_some_and(|t| t.is_loading)
+                {
+                    self.stop_active_tab();
+                } else if self.chrome_input_focused {
+                    self.chrome_input_focused = false;
+                    self.send_chrome_event(&HostEvent::EscapeChrome);
+                    if self.top_chrome_overlay.is_floating_or_animating() {
+                        self.hide_floating_top_chrome_immediately();
+                    }
+                    if let Some(ctrl) = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == self.active_tab_id)
+                        .and_then(|t| t.controller.as_ref())
+                    {
+                        move_focus_programmatic(ctrl);
+                    }
                 }
+                self.sync_esc_intercept();
             }
         }
     }

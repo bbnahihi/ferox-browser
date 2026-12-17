@@ -414,6 +414,7 @@ impl BrowserApp {
         self.glance_url = clean.to_string();
         self.glance_title = clean.to_string();
         self.glance_open = true;
+        self.sync_esc_intercept();
 
         if let Some(wv) = &self.glance_wv {
             resume_webview(wv);
@@ -437,6 +438,7 @@ impl BrowserApp {
             return;
         }
         self.glance_open = false;
+        self.sync_esc_intercept();
         self.window.hide_glance();
         if let Some(ctrl) = &self.glance_ctrl {
             set_controller_visible(ctrl, false);

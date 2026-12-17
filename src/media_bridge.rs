@@ -97,6 +97,9 @@ mod tests {
         assert!(MEDIA_BRIDGE_SCRIPT.contains("ferox_glance_url"));
         assert!(MEDIA_BRIDGE_SCRIPT.contains("fmp-captions"));
         assert!(MEDIA_BRIDGE_SCRIPT.contains("ytp-caption-window-container"));
+        assert!(!MEDIA_BRIDGE_SCRIPT.contains("innerHTML"));
+        assert!(MEDIA_BRIDGE_SCRIPT.contains("ferox-pip-hover-btn"));
+        assert!(MEDIA_BRIDGE_SCRIPT.contains("__feroxOpenMiniplayer"));
     }
 
     #[test]

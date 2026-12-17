@@ -35,8 +35,9 @@ pub use self::extensions_privacy::{
     add_document_created_script_fire_and_forget, apply_tab_security_settings,
     apply_tracking_prevention, capture_screenshot_cdp, clear_browsing_data,
     clear_origin_storage_cdp, clear_site_cookies, execute_media_exit_script_and_close,
-    execute_media_script, get_profile7, refresh_extensions, remove_document_created_script,
-    remove_extension, set_extension_enabled, url_origin, TabScriptKind,
+    execute_media_script, get_profile7, hard_reload, refresh_extensions,
+    remove_document_created_script, remove_extension, set_extension_enabled, url_origin,
+    TabScriptKind,
 };
 
 pub struct RuntimeSecurityState {

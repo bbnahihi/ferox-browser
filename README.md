@@ -89,9 +89,9 @@ Instead of bundling a separate Chromium binary or delegating storage and content
 - **Network & Cosmetic AdBlock (`adblock` `0.13.7`)**: Evaluates subresources in `WebResourceRequested`, injects cosmetic CSS rules on page load, ships offline baseline filters in `assets/default_filters.txt`, and refreshes 8 built-in filter lists (`EasyList`, `EasyPrivacy`, `Peter Lowe's Ad & Tracking List`, `uBlock Origin Quick Fixes`, `EasyList Cookie`, `URLHaus Malware Filter`, `Phishing Army Blocklist`, and `uBlock Origin Badware Risks`). Dedicated YouTube handling (`src/scripts/youtube_adblock.js`) strips `adPlacements`, `playerAds`, and `adSlots` payloads and mutes/fast-forwards SSAI streams. Whitelists, custom Adblock Plus rules, and blocked logs live at `ferox://adblock`.
 - **Chrome & Edge Extensions (Manifest V3)**: Enables `AreBrowserExtensionsEnabled` on the WebView2 profile, installs unpacked folders, `.zip`/`.crx` archives, or extensions directly from Chrome Web Store detail URLs / 32-character IDs (`src/extensions.rs`, `ferox://extensions`, and `#btnInstallWebstore` in the omnibox), displays pinned extension icons on the toolbar, and opens `chrome-extension://<id>/<default_popup>`. Includes `sample-extensions/dark-boost`.
 - **Password Manager v2 (`ferox://passwords`, `src/security.rs`, `src/scripts/password_bridge.js`)**: Encrypts stored passwords per Windows user with DPAPI (`CryptProtectData` / `CryptUnprotectData` using `CRYPTPROTECT_UI_FORBIDDEN`) in SQLite table `saved_passwords`, disables WebView2's built-in prompt, traverses open Shadow DOM roots and 2-step logins (`sessionStorage` fallback), imports `.csv`/`.json` exports from Zen, Firefox, Chrome, Edge, Brave, Cốc Cốc, Vivaldi, Opera, Bitwarden, 1Password, and KeePass (`parse_passwords_universal`), and exports/restores AES-256-GCM encrypted backups (`.feroxpass`, PBKDF2-HMAC-SHA256 `100,000` rounds).
-- **Multi-Window, Workspaces, Tab Folders & Split View**: Launches independent browser windows sharing the SQLite WAL database (`Ctrl+N`, `--new-window`, or tab context *Move tab to new window*), groups non-pinned tabs into collapsible colored Tab Folders (`ui/shell_sidebar.js`), organizes vertical tabs into Workspaces (`Ctrl+Alt+Left` / `Ctrl+Alt+Right`), renders two tabs side by side in Split View (`Ctrl+Shift+S`), auto-hides top chrome (`Ctrl+Alt+T`), and includes Command Palette (`Ctrl+K` / `Ctrl+Shift+P`), Side Panel (`Ctrl+Alt+P`), Reader Mode (`Ctrl+Alt+R`), Glance link preview, Clean URL copy (`Ctrl+Shift+C`), InPrivate tabs (`Ctrl+Shift+N`), Browser Lock (`Ctrl+Shift+L`), and inactive Tab Sleeping.
+- **Multi-Window, Workspaces, Tab Folders & Split View**: Launches independent browser windows sharing the SQLite WAL database (`Ctrl+N`, `--new-window`, or tab context *Move tab to new window*), groups non-pinned tabs into collapsible colored Tab Folders (`ui/shell_sidebar.js`), organizes vertical tabs into Workspaces (`Ctrl+Alt+Left` / `Ctrl+Alt+Right`), renders two tabs side by side in Split View (`Ctrl+Shift+S`), auto-hides top chrome (`Ctrl+Alt+T`), supports bulk tab QoL (*Close Other Tabs*, *Close Tabs Below*, *Close Duplicate Tabs*, *Reload Tab*, *Copy Markdown Link*, *Bookmark All Open Tabs*, middle-click Home/Bookmarks, double-click empty tab space, and restored Tab Folders on `Ctrl+Shift+T`), Omnibox keyword search (`@g`, `@yt`, `@gh`, `@w`, `@ddg`, `@mdn`, `@r`, `@npm`) plus Paste & Go (`Ctrl+Shift+V`), and includes Command Palette (`Ctrl+K` / `Ctrl+Shift+P`), Side Panel (`Ctrl+Alt+P`), Reader Mode (`Ctrl+Alt+R`), Glance link preview, Clean URL copy (`Ctrl+Shift+C`), InPrivate tabs (`Ctrl+Shift+N`), Browser Lock (`Ctrl+Shift+L`), and inactive Tab Sleeping.
 - **Encrypted Folder Sync (`src/sync.rs`)**: Synchronizes bookmarks, passwords, workspaces, web panels, AdBlock rules/whitelists, and portable settings into a shared local or cloud-synced directory (`ferox-sync-v1.feroxsync`, encrypted with AES-256-GCM + PBKDF2-HMAC-SHA256), merging additions and newer password timestamps automatically on startup and primary window close when `sync_auto_enabled` is turned on.
-- **Frameless Video Miniplayer & Media Bar**: Controls playback and volume from `#zenMediaBar` at the bottom of the sidebar (`Ctrl+Shift+M`) or detaches active video into a borderless Always-on-Top Miniplayer (`Alt+P`) supporting drag-anywhere movement, 8-edge resizing, and hover HUD/timeline controls while the source page remains interactive.
+- **Frameless Video Miniplayer, Hover Trigger & Auto-PiP**: Controls playback and volume from `#zenMediaBar` at the bottom of the sidebar (`Ctrl+Shift+M`), pops out videos from a floating hover pill (`hover_miniplayer_btn`) or `Alt+P`, and optionally auto-detaches playing video when switching tabs (`auto_pip_on_tab_switch`), returning smoothly when navigating back. Supports drag-anywhere movement, 8-edge resizing, and hover HUD controls with Trusted Types–compliant pure DOM construction (`src/scripts/media_bridge.js`).
 - **Silent Automatic Updates (`src/updater.rs` & `installer/ferox-browser.iss`)**: Checks GitHub Releases 8 seconds after launch and every 6 hours when `auto_update_app` is enabled, downloads the installer, verifies its SHA-256 hash against `SHA256SUMS.txt`, and executes Inno Setup silently (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS`, adding `/relaunch=1` when applying immediately or omitting it to apply quietly on window exit).
 - **Windows Integration & Browser Importer**: Enforces single-instance execution via Win32 mutex and forwards external URLs or local files over `WM_COPYDATA` (`src/os_integration.rs`). Registers under Windows Default Apps and discovers profiles via Registry (`StartMenuInternet`) and AppData (`src/importer/`) for Zen, Firefox, Cốc Cốc, Edge, Brave, Chrome, Comet, Vivaldi, Opera, and Arc, requiring explicit confirmation before reading temporary file copies. Supports Netscape Bookmarks HTML import/export.
 - **Local Persistence & Bilingual Interface**: Stores history, bookmarks, downloads, workspaces, sessions, web panels, and credentials in `%LOCALAPPDATA%\Ferox\FeroxBrowser\data\ferox.db` (SQLite WAL mode) with Vietnamese (default) and English translations and Dark/Light themes.
@@ -193,7 +193,7 @@ Registered in `src/urls.rs::INTERNAL_PAGES` and mapped from `ferox://<slug>` to 
 | `ferox://bookmarks` | Bookmark manager, Netscape HTML import/export, and bookmarks bar toggle |
 | `ferox://downloads` | Download queue with pause, resume, cancel, and folder reveal |
 | `ferox://passwords` | DPAPI-encrypted credential manager, password generator, and origin editor |
-| `ferox://settings` | General settings, privacy/cookie cleanup, browser importer, and updater |
+| `ferox://settings` | Categorized 7-tab settings workspace with instant search, privacy/security, sync, browser importer, updater, and shortcuts reference |
 
 ### Trying the Sample MV3 Extension
 
@@ -222,23 +222,27 @@ Defined in `src/shortcuts.rs::match_shortcut`:
 | `Ctrl+Shift+X` | Capture screenshot |
 | `Ctrl+Shift+M` | Open Media Controls popup |
 | `Ctrl+Shift+C` | Copy cleaned URL (strips tracking parameters) |
+| `Ctrl+M` | Mute or unmute active tab |
 | `Alt+P` | Toggle borderless Video Miniplayer |
 | `Ctrl+Alt+Left` / `Ctrl+Alt+Right` | Switch to previous / next Workspace |
 | `Ctrl+1` .. `Ctrl+9` | Switch to tab 1–9 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycle tabs forward / backward |
-| `Ctrl+L` | Focus omnibox |
+| `Ctrl+L` / `Alt+D` / `F6` | Focus omnibox |
+| `Ctrl+Shift+V` | Paste & Go (inside omnibox) |
 | `Ctrl+F` | Find in page |
 | `Ctrl+D` | Toggle bookmark for active tab |
+| `Ctrl+Shift+D` | Bookmark all open web tabs in active workspace |
 | `Ctrl+Shift+O` | Open `ferox://bookmarks` |
 | `Ctrl+Shift+B` | Toggle bookmarks bar |
 | `Ctrl+H` / `Ctrl+J` | Open `ferox://history` / `ferox://downloads` |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / Zoom out / Reset zoom |
 | `Ctrl+P` | Print page |
 | `F5` / `Ctrl+R` | Reload active tab |
+| `Ctrl+Shift+R` / `Ctrl+F5` | Hard reload active tab (bypass cache) |
 | `F11` | Toggle fullscreen |
 | `F12` / `Ctrl+Shift+I` | Open DevTools |
 | `Alt+Left` / `Alt+Right` | Navigate back / forward |
-| `Esc` | Dismiss active popup, find bar, or fullscreen |
+| `Esc` | Smart Escape: dismiss Glance / popup / find bar / F11 fullscreen, stop active load, escape omnibox, or pass cleanly through to webpage dialogs and HTML5 fullscreen video |
 
 ---
 

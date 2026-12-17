@@ -78,6 +78,7 @@ const dom = {
   btnWorkspace: el("btnWorkspace"),
   wsIcon: el("wsIcon"),
   wsName: el("wsName"),
+  wsTabCount: el("wsTabCount"),
   wsChevron: el("wsChevron"),
   zenMediaBar: el("zenMediaBar"),
   wsStrip: el("wsStrip"),
@@ -524,6 +525,12 @@ function renderBookmarksBar(s) {
     pill.appendChild(label);
     pill.title = b.url;
     pill.addEventListener("click", () => send("Navigate", { input: b.url }));
+    pill.addEventListener("auxclick", (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        send("NewTab", { url: b.url, private: false, active: false });
+      }
+    });
     frag.appendChild(pill);
   });
   bar.appendChild(frag);
@@ -593,6 +600,12 @@ dom.btnReload.addEventListener("click", () => {
   send(active?.is_loading ? "Stop" : "Reload");
 });
 dom.btnHome.addEventListener("click", () => send("Home"));
+dom.btnHome.addEventListener("auxclick", (e) => {
+  if (e.button === 1) {
+    e.preventDefault();
+    send("NewTab", { url: state?.settings?.home_url || null, private: false, active: true });
+  }
+});
 dom.zoomPill.addEventListener("click", () => send("ZoomReset"));
 dom.btnInstallWebstore?.addEventListener("click", () => {
   const active = state?.tabs?.find((x) => x.id === state.active_tab_id);
@@ -678,8 +691,21 @@ omni.addEventListener("keydown", (e) => {
     clearTimeout(omniboxInputTimer);
     send("OmniboxSubmit", { input: omni.value });
     omni.blur();
+  } else if (e.ctrlKey && e.shiftKey && (e.key === "V" || e.key === "v")) {
+    e.preventDefault();
+    clearTimeout(omniboxInputTimer);
+    navigator.clipboard?.readText?.().then((txt) => {
+      const clean = (txt || "").trim();
+      if (clean) {
+        omni.value = clean;
+        send("Navigate", { input: clean });
+        omni.blur();
+      }
+    }).catch(() => {});
   } else if (e.key === "Escape") {
     clearTimeout(omniboxInputTimer);
+    const activeTab = state?.tabs?.find((x) => x.id === state.active_tab_id);
+    if (activeTab) omni.value = activeTab.display_url ?? activeTab.url ?? "";
     send("ClosePopup");
     omni.blur();
   }
@@ -756,6 +782,17 @@ window.chrome.webview.addEventListener("message", (ev) => {
   if (msg.type === "FocusOmnibox") {
     omni.focus();
     omni.select();
+  }
+  if (msg.type === "EscapeChrome") {
+    clearTimeout(omniboxInputTimer);
+    const activeTab = state?.tabs?.find((x) => x.id === state.active_tab_id);
+    if (activeTab && !omniboxFocused) {
+      omni.value = activeTab.display_url ?? activeTab.url ?? "";
+    } else if (activeTab) {
+      omni.value = activeTab.display_url ?? activeTab.url ?? "";
+    }
+    send("ClosePopup");
+    omni.blur();
   }
   if (msg.type === "OpenFindBar") {
     setTimeout(() => { findInput.focus(); findInput.select(); }, 30);

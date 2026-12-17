@@ -217,6 +217,9 @@ pub enum AppEvent {
         username: String,
         password: String,
     },
+    OpenTabMiniplayer {
+        tab_id: u64,
+    },
 }
 
 pub enum BgEvent {

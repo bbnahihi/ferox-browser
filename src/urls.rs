@@ -185,3 +185,69 @@ pub fn build_search_url(engine: &str, query: &str) -> String {
     let encoded = url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>();
     format!("{}{}", find_search_engine(engine).url_prefix, encoded)
 }
+
+/// Resolve bang/mention search keywords such as `@yt lofi` or `!gh rust`.
+/// Returns `(engine_label, query_text, full_url)`.
+pub fn resolve_keyword_search(raw: &str, lang: &str) -> Option<(&'static str, String, String)> {
+    let trimmed = raw.trim();
+    let split_idx = trimmed.find(char::is_whitespace)?;
+    let prefix = &trimmed[..split_idx];
+    let query = trimmed[split_idx..].trim();
+    if query.is_empty() {
+        return None;
+    }
+    let key = prefix.to_ascii_lowercase();
+    let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+    let (label, url) = match key.as_str() {
+        "@g" | "!g" => ("Google", format!("https://www.google.com/search?q={}", encoded)),
+        "@yt" | "!yt" => (
+            "YouTube",
+            format!("https://www.youtube.com/results?search_query={}", encoded),
+        ),
+        "@gh" | "!gh" => ("GitHub", format!("https://github.com/search?q={}", encoded)),
+        "@w" | "!w" => {
+            let host = if lang == "vi" {
+                "vi.wikipedia.org"
+            } else {
+                "en.wikipedia.org"
+            };
+            (
+                "Wikipedia",
+                format!("https://{}/w/index.php?search={}", host, encoded),
+            )
+        }
+        "@ddg" | "!ddg" => ("DuckDuckGo", format!("https://duckduckgo.com/?q={}", encoded)),
+        "@mdn" | "!mdn" => (
+            "MDN",
+            format!("https://developer.mozilla.org/en-US/search?q={}", encoded),
+        ),
+        "@r" | "!r" => ("Reddit", format!("https://www.reddit.com/search/?q={}", encoded)),
+        "@npm" | "!npm" => ("npm", format!("https://www.npmjs.com/search?q={}", encoded)),
+        _ => return None,
+    };
+    Some((label, query.to_string(), url))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_resolve_keyword_search() {
+        let (lbl, q, url) = resolve_keyword_search("@yt lo fi", "vi").unwrap();
+        assert_eq!(lbl, "YouTube");
+        assert_eq!(q, "lo fi");
+        assert_eq!(url, "https://www.youtube.com/results?search_query=lo+fi");
+
+        let (lbl_w, _, url_w_vi) = resolve_keyword_search("!W rust", "vi").unwrap();
+        assert_eq!(lbl_w, "Wikipedia");
+        assert!(url_w_vi.starts_with("https://vi.wikipedia.org/w/index.php?search=rust"));
+
+        let (_, _, url_w_en) = resolve_keyword_search("@w rust", "en").unwrap();
+        assert!(url_w_en.starts_with("https://en.wikipedia.org/w/index.php?search=rust"));
+
+        assert!(resolve_keyword_search("@yt   ", "en").is_none());
+        assert!(resolve_keyword_search("regular query", "en").is_none());
+        assert!(resolve_keyword_search("@unknown test", "en").is_none());
+    }
+}
