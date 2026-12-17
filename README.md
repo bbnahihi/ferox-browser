@@ -34,8 +34,9 @@ Trình duyệt web viết bằng **Rust** trên Windows, sử dụng nhân **Chr
 
 ## Tải bản phát hành (Releases)
 
-Tải sẵn file thực thi đơn (`ferox-browser-v1.0.0-windows-x64.exe`) hoặc bản Portable `.zip` (kèm extension mẫu và tệp kiểm tra `SHA256SUMS.txt`) cho Windows 10/11 (x64) tại:
-- [GitHub Releases](https://github.com/bbnahihi/ferox-browser/releases/latest)
+Tải cho Windows 10/11 (x64) tại [GitHub Releases](https://github.com/bbnahihi/ferox-browser/releases/latest):
+- **Bộ cài đặt Windows (Khuyên dùng):** `FeroxBrowser-Setup-1.0.0-windows-x64.exe` (tự tạo lối tắt Start Menu/Desktop, đăng ký Windows Default Apps và hỗ trợ gỡ cài đặt chuẩn).
+- **Bản chạy ngay (Portable):** `ferox-browser-v1.0.0-windows-x64.exe` hoặc `ferox-browser-v1.0.0-windows-x64.zip` (kèm extension mẫu), cùng tệp kiểm tra `SHA256SUMS.txt`.
 
 ## Cách build và chạy
 
@@ -50,6 +51,9 @@ cargo build --release
 
 # Khởi chạy trình duyệt
 .\target\release\ferox-browser.exe
+
+# (Tùy chọn) Đóng gói bộ cài đặt Windows bằng Inno Setup 6
+iscc installer\ferox-browser.iss
 ```
 
 ## Thử nhanh Extension mẫu
