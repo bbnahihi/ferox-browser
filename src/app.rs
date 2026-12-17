@@ -32,6 +32,7 @@ use crate::media_bridge::{
 };
 use crate::os_integration::{open_default_apps_settings, register_default_browser};
 use crate::storage::{ExtensionMeta, Storage, StoredSessionTab};
+use crate::url_cleaner::clean_tracking_url;
 use crate::webview::{
     add_browser_extension, add_document_created_script,
     add_document_created_script_fire_and_forget, attach_accelerator_handler,
@@ -42,12 +43,12 @@ use crate::webview::{
     refresh_extensions, remove_document_created_script, remove_extension, resume_webview,
     set_controller_bounds, set_controller_bounds_rect, set_controller_parent,
     set_controller_visible, set_extension_enabled, set_memory_target_low, try_suspend_webview,
-    url_origin, wire_tab_events, VIRTUAL_HOST,
+    url_origin, wire_glance_events, wire_tab_events, VIRTUAL_HOST,
 };
 use crate::window::{
-    open_shell_path, show_in_explorer, BrowserWindow, MiniplayerAction, TIMER_MEDIA_POLL,
-    TIMER_SESSION_SAVE, TIMER_SIDEBAR_ANIM, TIMER_SIDEBAR_HOVER, TIMER_TAB_SLEEP,
-    TIMER_TOP_CHROME_ANIM, TIMER_TOP_CHROME_HOVER,
+    copy_text_to_clipboard, open_shell_path, show_in_explorer, BrowserWindow, GlanceAction,
+    MiniplayerAction, TIMER_MEDIA_POLL, TIMER_SESSION_SAVE, TIMER_SIDEBAR_ANIM,
+    TIMER_SIDEBAR_HOVER, TIMER_TAB_SLEEP, TIMER_TOP_CHROME_ANIM, TIMER_TOP_CHROME_HOVER,
 };
 use crate::youtube_adblock::YOUTUBE_ADBLOCK_SCRIPT;
 
@@ -204,6 +205,14 @@ pub enum AppEvent {
         controller: ICoreWebView2Controller,
         webview: ICoreWebView2,
     },
+    OpenGlance {
+        url: String,
+    },
+    GlanceCommand(GlanceAction),
+    GlanceNavUpdated {
+        url: String,
+        title: String,
+    },
 }
 
 struct TabState {
@@ -294,7 +303,14 @@ pub struct BrowserApp {
     miniplayer_popup_ctrl: Option<ICoreWebView2Controller>,
     miniplayer_popup_wv: Option<ICoreWebView2>,
     miniplayer_reparented: bool,
+    miniplayer_auto_opened: bool,
     miniplayer_pending: Arc<Mutex<Option<(u64, u64)>>>,
+    glance_ctrl: Option<ICoreWebView2Controller>,
+    glance_wv: Option<ICoreWebView2>,
+    glance_profile: Option<String>,
+    glance_url: String,
+    glance_title: String,
+    glance_open: bool,
     last_maximized: bool,
     omnibox_suggestions: Vec<OmniboxSuggestion>,
     omnibox_selected: Option<usize>,
@@ -445,7 +461,14 @@ impl BrowserApp {
             miniplayer_popup_ctrl: None,
             miniplayer_popup_wv: None,
             miniplayer_reparented: false,
+            miniplayer_auto_opened: false,
             miniplayer_pending: Arc::new(Mutex::new(None)),
+            glance_ctrl: None,
+            glance_wv: None,
+            glance_profile: None,
+            glance_url: String::new(),
+            glance_title: String::new(),
+            glance_open: false,
             last_maximized: initial_maximized,
             omnibox_suggestions: Vec::new(),
             omnibox_selected: None,
@@ -785,6 +808,11 @@ impl BrowserApp {
             self.hide_floating_top_chrome_immediately();
         }
         self.update_layout();
+        if let Some((gw, gh)) = self.window.reposition_glance_if_visible() {
+            if let Some(ctrl) = &self.glance_ctrl {
+                set_controller_bounds(ctrl, gw, gh);
+            }
+        }
         let is_max = self.window.is_maximized();
         if force_push_state || is_max != self.last_maximized {
             self.last_maximized = is_max;
@@ -808,6 +836,9 @@ impl BrowserApp {
     pub fn handle_event(&mut self, ev: AppEvent) {
         match ev {
             AppEvent::WindowMinimized(minimized) => {
+                if minimized && self.glance_open {
+                    self.close_glance();
+                }
                 let visible_ids: Vec<u64> = if let Some((l, r)) = self.active_split_pair() {
                     vec![l, r]
                 } else {
@@ -862,6 +893,11 @@ impl BrowserApp {
                     self.hide_floating_top_chrome_immediately();
                 }
                 self.close_popup();
+                if let Some((gw, gh)) = self.window.reposition_glance_if_visible() {
+                    if let Some(ctrl) = &self.glance_ctrl {
+                        set_controller_bounds(ctrl, gw, gh);
+                    }
+                }
             }
             AppEvent::SidebarHoverEnter => {
                 self.open_floating_sidebar();
@@ -1383,6 +1419,33 @@ impl BrowserApp {
                 self.miniplayer_popup_ctrl = Some(controller);
                 self.miniplayer_popup_wv = Some(webview);
             }
+            AppEvent::OpenGlance { url } => {
+                self.open_glance(&url);
+            }
+            AppEvent::GlanceCommand(act) => match act {
+                GlanceAction::PromoteToTab => self.promote_glance_to_tab(),
+                GlanceAction::CopyCleanUrl => {
+                    let u = self.glance_url.clone();
+                    self.copy_clean_url_str(&u);
+                }
+                GlanceAction::Close => self.close_glance(),
+            },
+            AppEvent::GlanceNavUpdated { url, title } => {
+                if !url.is_empty() {
+                    self.glance_url = url;
+                }
+                if !title.is_empty() {
+                    self.glance_title = title;
+                }
+                if self.glance_open {
+                    self.window.update_glance_header(
+                        &self.glance_title,
+                        &self.glance_url,
+                        self.settings.theme == "light",
+                        self.settings.language == "en",
+                    );
+                }
+            }
         }
     }
 
@@ -1460,6 +1523,9 @@ impl BrowserApp {
             (true, true, false, 0x4D) => {
                 self.open_media_controls_popup();
             }
+            (true, true, false, 0x43) => {
+                self.copy_clean_url(None);
+            }
             (false, false, true, 0x50) => {
                 self.toggle_miniplayer(None);
             }
@@ -1488,7 +1554,9 @@ impl BrowserApp {
             (false, false, true, 0x25) => self.go_back(),
             (false, false, true, 0x27) => self.go_forward(),
             (false, false, false, 0x1B) => {
-                if self.popup_kind.is_some() || self.popup_is_extension {
+                if self.glance_open {
+                    self.close_glance();
+                } else if self.popup_kind.is_some() || self.popup_is_extension {
                     self.close_popup();
                 } else if self.find_bar_open {
                     self.close_find_bar();
@@ -1950,6 +2018,7 @@ impl BrowserApp {
             UiCommand::SaveSettings { settings } => {
                 let prev_adblock = self.settings.adblock_enabled;
                 let prev_cosmetic = self.settings.cosmetic_filtering;
+                let prev_cookie_banners = self.settings.block_cookie_banners;
                 let prev_auto_hide = self.settings.auto_hide_top_bar;
                 self.settings = settings.clone();
                 let _ = self.storage.save_settings(&self.settings);
@@ -1964,6 +2033,21 @@ impl BrowserApp {
                     ab.set_cosmetic_enabled(self.settings.cosmetic_filtering);
                     drop(ab);
                     self.sync_youtube_adblock_scripts();
+                }
+
+                if prev_cookie_banners != self.settings.block_cookie_banners {
+                    let pref = self
+                        .adblock
+                        .write()
+                        .unwrap()
+                        .set_list_enabled_no_rebuild(
+                            "easylist_cookie",
+                            self.settings.block_cookie_banners,
+                        );
+                    if let Some(p) = pref {
+                        let _ = self.storage.save_filter_list_pref(&p);
+                    }
+                    self.spawn_adblock_rebuild();
                 }
 
                 if prev_auto_hide != self.settings.auto_hide_top_bar {
@@ -2014,8 +2098,13 @@ impl BrowserApp {
                 self.close_popup();
                 self.switch_workspace(&id);
             }
-            UiCommand::CreateWorkspace { name, icon, color } => {
-                self.create_workspace(&name, &icon, &color);
+            UiCommand::CreateWorkspace {
+                name,
+                icon,
+                color,
+                isolated,
+            } => {
+                self.create_workspace(&name, &icon, &color, isolated);
                 self.refresh_popup_if_open();
             }
             UiCommand::UpdateWorkspace {
@@ -2023,8 +2112,9 @@ impl BrowserApp {
                 name,
                 icon,
                 color,
+                isolated,
             } => {
-                self.update_workspace(&id, &name, &icon, &color);
+                self.update_workspace(&id, &name, &icon, &color, isolated);
                 self.refresh_popup_if_open();
             }
             UiCommand::DeleteWorkspace { id } => {
@@ -2037,6 +2127,14 @@ impl BrowserApp {
             } => {
                 self.close_popup();
                 self.move_tab_to_workspace(tab_id, &workspace_id);
+            }
+            UiCommand::CopyCleanUrl { tab_id } => {
+                self.close_popup();
+                self.copy_clean_url(tab_id);
+            }
+            UiCommand::OpenGlance { url } => {
+                self.close_popup();
+                self.open_glance(&url);
             }
             UiCommand::ToggleSplitView => {
                 self.close_popup();
@@ -2223,6 +2321,26 @@ impl BrowserApp {
         self.create_tab_in_workspace(url, private, activate, pinned, &ws)
     }
 
+    fn workspace_profile_name(&self, ws_id: &str) -> Option<String> {
+        self.workspaces
+            .iter()
+            .find(|w| w.id == ws_id && w.isolated)
+            .map(|w| {
+                let clean: String = w
+                    .id
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                format!("ws_{}", clean)
+            })
+    }
+
     fn create_tab_in_workspace(
         &mut self,
         url: &str,
@@ -2236,9 +2354,18 @@ impl BrowserApp {
 
         let display = to_display_url(url);
         let actual_url = to_real_url(&display);
+        let profile_name = if private || pinned {
+            None
+        } else {
+            self.workspace_profile_name(workspace_id)
+        };
 
-        let (ctrl, wv) = match create_controller_sync(&self.env, self.window.hwnd_content, private)
-        {
+        let (ctrl, wv) = match create_controller_sync(
+            &self.env,
+            self.window.hwnd_content,
+            private,
+            profile_name.as_deref(),
+        ) {
             Ok(pair) => pair,
             Err(err) => {
                 self.send_toast(&err, "error");
@@ -2253,6 +2380,7 @@ impl BrowserApp {
             &ctrl,
             &self.env,
             private,
+            profile_name,
             self.window.hwnd_miniplayer_content,
             Arc::clone(&self.miniplayer_pending),
             self.adblock.clone(),
@@ -2320,6 +2448,7 @@ impl BrowserApp {
     }
 
     fn switch_tab(&mut self, tab_id: u64) {
+        let prev_tab_id = self.active_tab_id;
         let Some((target_pinned, target_ws)) = self
             .tabs
             .iter()
@@ -2336,6 +2465,29 @@ impl BrowserApp {
             self.active_workspace_id = target_ws.clone();
             self.settings.active_workspace_id = target_ws;
             let _ = self.storage.save_settings(&self.settings);
+        }
+
+        if self.settings.auto_pip
+            && prev_tab_id != 0
+            && prev_tab_id != tab_id
+            && self.active_split_pair().is_none()
+        {
+            if self.miniplayer_tab_id == Some(tab_id) && self.miniplayer_auto_opened {
+                self.exit_miniplayer(false, false);
+            } else if self.miniplayer_tab_id.is_none() {
+                let should_auto_pip = self.tabs.iter().any(|t| {
+                    t.id == prev_tab_id
+                        && !t.url.starts_with("ferox://")
+                        && t.webview.is_some()
+                        && t.media_snapshot
+                            .as_ref()
+                            .is_some_and(|s| s.has_video && s.is_playing)
+                });
+                if should_auto_pip {
+                    self.enter_miniplayer(prev_tab_id);
+                    self.miniplayer_auto_opened = true;
+                }
+            }
         }
 
         self.active_tab_id = tab_id;
@@ -2433,17 +2585,35 @@ impl BrowserApp {
     }
 
     fn wake_tab(&mut self, tab_id: u64) {
-        let Some((url, private, zoom, muted)) = self
+        let Some((url, private, zoom, muted, pinned, ws_id)) = self
             .tabs
             .iter()
             .find(|t| t.id == tab_id)
-            .map(|t| (t.url.clone(), t.is_private, t.zoom_factor, t.is_muted))
+            .map(|t| {
+                (
+                    t.url.clone(),
+                    t.is_private,
+                    t.zoom_factor,
+                    t.is_muted,
+                    t.is_pinned,
+                    t.workspace_id.clone(),
+                )
+            })
         else {
             return;
         };
 
-        let Ok((ctrl, wv)) = create_controller_sync(&self.env, self.window.hwnd_content, private)
-        else {
+        let profile_name = if private || pinned {
+            None
+        } else {
+            self.workspace_profile_name(&ws_id)
+        };
+        let Ok((ctrl, wv)) = create_controller_sync(
+            &self.env,
+            self.window.hwnd_content,
+            private,
+            profile_name.as_deref(),
+        ) else {
             return;
         };
         configure_virtual_host(&wv, &self.ui_dir);
@@ -2453,6 +2623,7 @@ impl BrowserApp {
             &ctrl,
             &self.env,
             private,
+            profile_name,
             self.window.hwnd_miniplayer_content,
             Arc::clone(&self.miniplayer_pending),
             self.adblock.clone(),
@@ -2781,7 +2952,7 @@ impl BrowserApp {
         self.switch_workspace(&next_id);
     }
 
-    fn create_workspace(&mut self, name: &str, icon: &str, color: &str) {
+    fn create_workspace(&mut self, name: &str, icon: &str, color: &str, isolated: bool) {
         let clean_name = name.trim();
         if clean_name.is_empty() {
             return;
@@ -2800,6 +2971,7 @@ impl BrowserApp {
             } else {
                 color.trim().to_string()
             },
+            isolated,
         };
         let pos = self.workspaces.len() as i64;
         let _ = self.storage.upsert_workspace(&ws, pos);
@@ -2807,7 +2979,14 @@ impl BrowserApp {
         self.switch_workspace(&id);
     }
 
-    fn update_workspace(&mut self, id: &str, name: &str, icon: &str, color: &str) {
+    fn update_workspace(
+        &mut self,
+        id: &str,
+        name: &str,
+        icon: &str,
+        color: &str,
+        isolated: bool,
+    ) {
         let clean_name = name.trim();
         if clean_name.is_empty() {
             return;
@@ -2825,6 +3004,7 @@ impl BrowserApp {
             if !color.trim().is_empty() {
                 ws.color = color.trim().to_string();
             }
+            ws.isolated = isolated;
             let _ = self.storage.upsert_workspace(ws, idx as i64);
         }
         self.update_layout();
@@ -2874,8 +3054,14 @@ impl BrowserApp {
             self.split_pair = None;
         }
         let mut changed = false;
+        let mut prev_ws = String::new();
+        let mut is_priv = false;
+        let mut was_pinned = false;
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             if t.workspace_id != workspace_id {
+                prev_ws = t.workspace_id.clone();
+                is_priv = t.is_private;
+                was_pinned = t.is_pinned;
                 t.workspace_id = workspace_id.to_string();
                 t.is_pinned = false;
                 changed = true;
@@ -2883,6 +3069,30 @@ impl BrowserApp {
         }
         if !changed {
             return;
+        }
+        let prev_profile = if is_priv || was_pinned {
+            None
+        } else {
+            self.workspace_profile_name(&prev_ws)
+        };
+        let next_profile = if is_priv {
+            None
+        } else {
+            self.workspace_profile_name(workspace_id)
+        };
+        if prev_profile != next_profile {
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                if let Some(ctrl) = t.controller.take() {
+                    unsafe {
+                        let _ = ctrl.Close();
+                    }
+                }
+                t.webview = None;
+                t.is_sleeping = true;
+            }
+            if self.active_tab_id == tab_id && workspace_id == self.active_workspace_id {
+                self.wake_tab(tab_id);
+            }
         }
         self.session_dirty = true;
         if self.active_tab_id == tab_id && workspace_id != self.active_workspace_id {
@@ -3062,7 +3272,128 @@ impl BrowserApp {
                 self.update_layout();
             }
             "reopen_tab" => self.reopen_closed_tab(),
+            "copy_clean_url" => self.copy_clean_url(None),
             _ => {}
+        }
+    }
+
+    fn copy_clean_url(&mut self, explicit_tab_id: Option<u64>) {
+        let tid = explicit_tab_id.unwrap_or(self.active_tab_id);
+        let Some(url) = self.tabs.iter().find(|t| t.id == tid).map(|t| t.url.clone()) else {
+            return;
+        };
+        self.copy_clean_url_str(&url);
+    }
+
+    fn copy_clean_url_str(&mut self, raw_url: &str) {
+        let res = clean_tracking_url(raw_url);
+        if copy_text_to_clipboard(self.window.hwnd_main, &res.cleaned) {
+            let msg = if self.settings.language == "en" {
+                if res.removed_count > 0 {
+                    format!("Copied clean URL (stripped {} tracking param(s))", res.removed_count)
+                } else {
+                    "Copied clean URL".to_string()
+                }
+            } else if res.removed_count > 0 {
+                format!("Đã sao chép URL sạch (bỏ {} mã theo dõi)", res.removed_count)
+            } else {
+                "Đã sao chép URL sạch".to_string()
+            };
+            self.send_toast(&msg, "success");
+        }
+    }
+
+    fn ensure_glance_webview(&mut self) -> bool {
+        let profile_name = self.workspace_profile_name(&self.active_workspace_id);
+        if self.glance_ctrl.is_some()
+            && self.glance_wv.is_some()
+            && self.glance_profile == profile_name
+        {
+            return true;
+        }
+        if let Some(prev) = self.glance_ctrl.take() {
+            unsafe {
+                let _ = prev.Close();
+            }
+        }
+        self.glance_wv = None;
+        let Ok((ctrl, wv)) = create_controller_sync(
+            &self.env,
+            self.window.hwnd_glance_content,
+            false,
+            profile_name.as_deref(),
+        ) else {
+            return false;
+        };
+        configure_virtual_host(&wv, &self.ui_dir);
+        wire_glance_events(
+            &wv,
+            &ctrl,
+            &self.env,
+            self.adblock.clone(),
+            self.adblock_enabled_flag.clone(),
+            self.adblock_event_pending.clone(),
+            self.tx.clone(),
+            self.window.hwnd_main,
+        );
+        self.glance_ctrl = Some(ctrl);
+        self.glance_wv = Some(wv);
+        self.glance_profile = profile_name;
+        true
+    }
+
+    fn open_glance(&mut self, raw_url: &str) {
+        let clean = raw_url.trim();
+        if clean.is_empty() || (!clean.starts_with("http://") && !clean.starts_with("https://")) {
+            return;
+        }
+        self.close_popup();
+        if !self.ensure_glance_webview() {
+            self.create_tab(clean, false, true, false);
+            return;
+        }
+        self.glance_url = clean.to_string();
+        self.glance_title = clean.to_string();
+        self.glance_open = true;
+
+        if let Some(wv) = &self.glance_wv {
+            resume_webview(wv);
+            set_memory_target_low(wv, false);
+            navigate(wv, clean);
+        }
+        let (gw, gh) = self.window.show_glance(
+            &self.glance_title,
+            &self.glance_url,
+            self.settings.theme == "light",
+            self.settings.language == "en",
+        );
+        if let Some(ctrl) = &self.glance_ctrl {
+            set_controller_bounds(ctrl, gw, gh);
+            set_controller_visible(ctrl, true);
+        }
+    }
+
+    fn close_glance(&mut self) {
+        if !self.glance_open {
+            return;
+        }
+        self.glance_open = false;
+        self.window.hide_glance();
+        if let Some(ctrl) = &self.glance_ctrl {
+            set_controller_visible(ctrl, false);
+        }
+        if let Some(wv) = &self.glance_wv {
+            navigate(wv, "about:blank");
+            set_memory_target_low(wv, true);
+            try_suspend_webview(wv);
+        }
+    }
+
+    fn promote_glance_to_tab(&mut self) {
+        let url = self.glance_url.clone();
+        self.close_glance();
+        if !url.is_empty() && url != "about:blank" {
+            self.create_tab(&url, false, true, false);
         }
     }
 
@@ -3185,7 +3516,7 @@ impl BrowserApp {
         if self.popup_ctrl.is_some() && self.popup_wv.is_some() {
             return true;
         }
-        let Ok((ctrl, wv)) = create_controller_sync(&self.env, self.window.hwnd_popup, false) else {
+        let Ok((ctrl, wv)) = create_controller_sync(&self.env, self.window.hwnd_popup, false, None) else {
             return false;
         };
         configure_virtual_host(&wv, &self.ui_dir);
@@ -3282,7 +3613,7 @@ impl BrowserApp {
             set_controller_visible(ctrl, false);
         }
         if self.ext_popup_ctrl.is_none() {
-            if let Ok((ctrl, wv)) = create_controller_sync(&self.env, self.window.hwnd_popup, false)
+            if let Ok((ctrl, wv)) = create_controller_sync(&self.env, self.window.hwnd_popup, false, None)
             {
                 attach_accelerator_handler(&ctrl, self.tx.clone(), self.window.hwnd_main);
                 set_memory_target_low(&wv, true);
@@ -3815,6 +4146,7 @@ impl BrowserApp {
         }
         self.miniplayer_popup_wv = None;
         self.miniplayer_reparented = false;
+        self.miniplayer_auto_opened = false;
 
         self.miniplayer_nonce_seq = self.miniplayer_nonce_seq.wrapping_add(1).max(1);
         let nonce = self.miniplayer_nonce_seq;
@@ -3847,6 +4179,7 @@ impl BrowserApp {
         self.miniplayer_nonce = 0;
         *self.miniplayer_pending.lock().unwrap() = None;
         self.miniplayer_reparented = false;
+        self.miniplayer_auto_opened = false;
         let popup_ctrl = self.miniplayer_popup_ctrl.take();
         self.miniplayer_popup_wv = None;
 
@@ -3903,6 +4236,7 @@ impl BrowserApp {
     }
 
     fn toggle_miniplayer(&mut self, explicit_tab_id: Option<u64>) {
+        self.miniplayer_auto_opened = false;
         if let Some(current_mp) = self.miniplayer_tab_id {
             if explicit_tab_id.is_none() || explicit_tab_id == Some(current_mp) {
                 self.exit_miniplayer(false, true);

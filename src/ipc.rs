@@ -14,6 +14,8 @@ pub struct WorkspaceInfo {
     pub name: String,
     pub icon: String,
     pub color: String,
+    #[serde(default)]
+    pub isolated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +54,10 @@ pub struct BrowserSettings {
     pub sidebar_collapsed: bool,
     #[serde(default = "default_true")]
     pub auto_hide_top_bar: bool,
+    #[serde(default = "default_true")]
+    pub auto_pip: bool,
+    #[serde(default = "default_true")]
+    pub block_cookie_banners: bool,
     #[serde(default = "default_workspace_id")]
     pub active_workspace_id: String,
     pub tab_sleep_minutes: u32,    // 0 = disabled, otherwise minutes before idle tab sleeps
@@ -72,6 +78,8 @@ impl Default for BrowserSettings {
             show_bookmarks_bar: true,
             sidebar_collapsed: false,
             auto_hide_top_bar: true,
+            auto_pip: true,
+            block_cookie_banners: true,
             active_workspace_id: default_workspace_id(),
             tab_sleep_minutes: 15,
             adblock_enabled: true,
@@ -353,10 +361,29 @@ pub enum UiCommand {
     WindowStartDrag,
 
     SwitchWorkspace { id: String },
-    CreateWorkspace { name: String, icon: String, color: String },
-    UpdateWorkspace { id: String, name: String, icon: String, color: String },
+    CreateWorkspace {
+        name: String,
+        icon: String,
+        color: String,
+        #[serde(default)]
+        isolated: bool,
+    },
+    UpdateWorkspace {
+        id: String,
+        name: String,
+        icon: String,
+        color: String,
+        #[serde(default)]
+        isolated: bool,
+    },
     DeleteWorkspace { id: String },
     MoveTabToWorkspace { tab_id: u64, workspace_id: String },
+
+    CopyCleanUrl {
+        #[serde(default)]
+        tab_id: Option<u64>,
+    },
+    OpenGlance { url: String },
 
     ToggleSplitView,
     SplitWithTab { tab_id: u64 },

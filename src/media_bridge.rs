@@ -56,6 +56,22 @@ pub const MEDIA_BRIDGE_SCRIPT: &str = r#"(function(){
     if (t && (t.tagName === 'VIDEO' || t.tagName === 'AUDIO')) lastActiveEl = t;
   }, true);
 
+  document.addEventListener('click', (e) => {
+    if (!e || !e.altKey || e.ctrlKey || e.shiftKey || e.metaKey || e.button !== 0) return;
+    const tgt = e.target;
+    if (!tgt) return;
+    if (tgt.closest && (tgt.closest('#ferox-mp-hud') || tgt.closest('#ferox-page-mp-placeholder'))) return;
+    const a = tgt.closest ? tgt.closest('a[href]') : null;
+    if (!a || !a.href || !/^https?:\/\//i.test(a.href)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    try {
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage({ ferox_glance_url: a.href });
+      }
+    } catch(_) {}
+  }, true);
+
   function collectMediaElements(root, out) {
     if (!root || !root.querySelectorAll) return;
     let nodes;
@@ -1142,6 +1158,34 @@ pub const MEDIA_BRIDGE_SCRIPT: &str = r#"(function(){
           #fmp-mirror-video {
             z-index: 2 !important;
           }
+          #fmp-captions {
+            position: absolute !important;
+            left: 50% !important;
+            bottom: 14px !important;
+            transform: translateX(-50%) !important;
+            z-index: 3 !important;
+            max-width: 92% !important;
+            padding: 4px 10px !important;
+            border-radius: 6px !important;
+            background: rgba(8, 8, 12, 0.78) !important;
+            color: #ffffff !important;
+            font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif !important;
+            font-size: 13px !important;
+            font-weight: 500 !important;
+            line-height: 1.35 !important;
+            text-align: center !important;
+            white-space: pre-line !important;
+            pointer-events: none !important;
+            text-shadow: 0 1px 2px rgba(0,0,0,0.85) !important;
+            transition: bottom 180ms ease !important;
+            display: none !important;
+          }
+          html[data-ferox-mp-hud="1"] #fmp-captions {
+            bottom: 66px !important;
+          }
+          #fmp-captions.has-text {
+            display: block !important;
+          }
           ${hudCss}
         `;
         (pDoc.head || pDoc.documentElement).appendChild(pStyle);
@@ -1155,8 +1199,12 @@ pub const MEDIA_BRIDGE_SCRIPT: &str = r#"(function(){
         mirrorVid.autoplay = true;
         mirrorVid.muted = true;
         mirrorVid.playsInline = true;
+        const captionsEl = pDoc.createElement('div');
+        captionsEl.id = 'fmp-captions';
+        captionsEl.setAttribute('aria-live', 'off');
         stage.appendChild(poster);
         stage.appendChild(mirrorVid);
+        stage.appendChild(captionsEl);
         if (pDoc.body) {
           pDoc.body.innerHTML = '';
           pDoc.body.appendChild(stage);
@@ -1206,7 +1254,116 @@ pub const MEDIA_BRIDGE_SCRIPT: &str = r#"(function(){
           }
         };
 
+        const setupCaptionMirror = (srcVideo) => {
+          const applyCaptionText = (rawText) => {
+            const text = String(rawText || '').replace(/\r\n/g, '\n').trim();
+            if (captionsEl.textContent !== text) {
+              captionsEl.textContent = text;
+            }
+            captionsEl.classList.toggle('has-text', text.length > 0);
+          };
+
+          const ytPlayerEl = document.querySelector('#movie_player');
+          const readYtCaptions = () => {
+            if (!ytPlayerEl) return '';
+            const lines = ytPlayerEl.querySelectorAll('.ytp-caption-window-container .caption-visual-line');
+            if (!lines || lines.length === 0) return '';
+            const out = [];
+            for (let i = 0; i < lines.length; i++) {
+              const segs = lines[i].querySelectorAll('.ytp-caption-segment');
+              let lineText = '';
+              if (segs && segs.length > 0) {
+                for (let j = 0; j < segs.length; j++) {
+                  lineText += segs[j].textContent || '';
+                }
+              } else {
+                lineText = lines[i].textContent || '';
+              }
+              lineText = lineText.trim();
+              if (lineText) out.push(lineText);
+            }
+            return out.join('\n');
+          };
+
+          const readTrackCaptions = () => {
+            if (!srcVideo || !srcVideo.textTracks) return '';
+            const tracks = srcVideo.textTracks;
+            const out = [];
+            for (let i = 0; i < tracks.length; i++) {
+              const track = tracks[i];
+              if (!track || track.mode !== 'showing') continue;
+              const cues = track.activeCues;
+              if (!cues) continue;
+              for (let j = 0; j < cues.length; j++) {
+                const txt = cues[j] && cues[j].text ? String(cues[j].text).trim() : '';
+                if (txt) out.push(txt);
+              }
+            }
+            return out.join('\n');
+          };
+
+          const syncCaptions = () => {
+            const ytText = readYtCaptions();
+            applyCaptionText(ytText || readTrackCaptions());
+          };
+
+          let ytObserver = null;
+          if (ytPlayerEl && typeof MutationObserver === 'function') {
+            ytObserver = new MutationObserver(syncCaptions);
+            try {
+              ytObserver.observe(ytPlayerEl, { childList: true, subtree: true, characterData: true });
+            } catch(_) {}
+          }
+
+          const attachedTracks = [];
+          const attachTrack = (track) => {
+            if (!track || attachedTracks.indexOf(track) !== -1) return;
+            try {
+              track.addEventListener('cuechange', syncCaptions);
+              attachedTracks.push(track);
+            } catch(_) {}
+          };
+          if (srcVideo && srcVideo.textTracks) {
+            for (let i = 0; i < srcVideo.textTracks.length; i++) {
+              attachTrack(srcVideo.textTracks[i]);
+            }
+          }
+          const onTrackListChange = () => {
+            if (srcVideo && srcVideo.textTracks) {
+              for (let i = 0; i < srcVideo.textTracks.length; i++) {
+                attachTrack(srcVideo.textTracks[i]);
+              }
+            }
+            syncCaptions();
+          };
+          if (srcVideo && srcVideo.textTracks && typeof srcVideo.textTracks.addEventListener === 'function') {
+            try {
+              srcVideo.textTracks.addEventListener('addtrack', onTrackListChange);
+              srcVideo.textTracks.addEventListener('change', syncCaptions);
+            } catch(_) {}
+          }
+
+          syncCaptions();
+
+          return () => {
+            if (ytObserver) {
+              try { ytObserver.disconnect(); } catch(_) {}
+            }
+            for (let i = 0; i < attachedTracks.length; i++) {
+              try { attachedTracks[i].removeEventListener('cuechange', syncCaptions); } catch(_) {}
+            }
+            if (srcVideo && srcVideo.textTracks && typeof srcVideo.textTracks.removeEventListener === 'function') {
+              try {
+                srcVideo.textTracks.removeEventListener('addtrack', onTrackListChange);
+                srcVideo.textTracks.removeEventListener('change', syncCaptions);
+              } catch(_) {}
+            }
+            applyCaptionText('');
+          };
+        };
+
         paintPoster(video);
+        let captionCleanup = setupCaptionMirror(video);
         if (attachStream(video)) {
           mpMode = 'stream';
           mountPagePlaceholder(video, false);
@@ -1217,10 +1374,17 @@ pub const MEDIA_BRIDGE_SCRIPT: &str = r#"(function(){
             if (!latest) return;
             const tracksEnded = !mpStream || mpStream.getVideoTracks().every((t) => t.readyState === 'ended');
             if (latest !== mpVideoEl || tracksEnded) {
+              const switched = latest !== mpVideoEl;
               mpVideoEl = latest;
               paintPoster(latest);
               if (attachStream(latest)) {
                 mountPagePlaceholder(latest, false);
+              }
+              if (switched) {
+                if (typeof captionCleanup === 'function') {
+                  try { captionCleanup(); } catch(_) {}
+                }
+                captionCleanup = setupCaptionMirror(latest);
               }
             }
           };
@@ -1236,6 +1400,10 @@ pub const MEDIA_BRIDGE_SCRIPT: &str = r#"(function(){
             document.removeEventListener('loadeddata', onSrcChange, true);
             document.removeEventListener('playing', onSrcChange, true);
             window.removeEventListener('pagehide', onPageHide);
+            if (typeof captionCleanup === 'function') {
+              try { captionCleanup(); } catch(_) {}
+              captionCleanup = null;
+            }
           };
         } else {
           mpMode = 'adopt';
@@ -1266,6 +1434,10 @@ pub const MEDIA_BRIDGE_SCRIPT: &str = r#"(function(){
           window.addEventListener('pagehide', onPageHide);
           mpWatcherCleanup = () => {
             window.removeEventListener('pagehide', onPageHide);
+            if (typeof captionCleanup === 'function') {
+              try { captionCleanup(); } catch(_) {}
+              captionCleanup = null;
+            }
           };
         }
 
@@ -1447,6 +1619,9 @@ mod tests {
         assert!(MEDIA_BRIDGE_SCRIPT.contains("captureStream"));
         assert!(MEDIA_BRIDGE_SCRIPT.contains("fallback_reparent"));
         assert!(MEDIA_BRIDGE_SCRIPT.contains("suppressClickUntil"));
+        assert!(MEDIA_BRIDGE_SCRIPT.contains("ferox_glance_url"));
+        assert!(MEDIA_BRIDGE_SCRIPT.contains("fmp-captions"));
+        assert!(MEDIA_BRIDGE_SCRIPT.contains("ytp-caption-window-container"));
     }
 
     #[test]

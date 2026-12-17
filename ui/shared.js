@@ -67,6 +67,7 @@
     rewind10: svg('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/>', 14),
     forward10: svg('<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><polyline points="21 3 21 8 16 8"/>', 14),
     pip: svg('<rect x="2" y="4" width="20" height="15" rx="2"/><rect x="11" y="10" width="9" height="7" rx="1"/>', 15),
+    link: svg('<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>', 15),
   };
 
   const DICT = {
@@ -355,6 +356,15 @@
       cmdOpenMedia: "Mở Điều khiển Media",
       cmdToggleMiniplayer: "Bật / tắt Video Miniplayer",
       mediaCycleTab: "Chuyển sang tab media khác",
+      autoPipLabel: "Tự động bật Miniplayer khi chuyển tab",
+      autoPipDesc: "Tự tách video đang phát sang Miniplayer khi rời tab và thu về khi quay lại",
+      cookieBannerLabel: "Chặn thông báo chấp nhận Cookie",
+      cookieBannerDesc: "Ẩn popup xin quyền Cookie / GDPR trên các trang web",
+      copyCleanUrl: "Sao chép URL sạch",
+      cmdCopyCleanUrl: "Sao chép URL sạch (bỏ mã theo dõi)",
+      wsIsolatedLabel: "Tách Cookie riêng (Container)",
+      wsContainerBadge: "Container",
+      glanceTip: "Mẹo: Giữ Alt+Click vào liên kết bất kỳ để xem nhanh (Glance)",
     },
     en: {
       newTab: "New Tab",
@@ -641,6 +651,15 @@
       cmdOpenMedia: "Open Media Controls",
       cmdToggleMiniplayer: "Toggle Video Miniplayer",
       mediaCycleTab: "Switch active media source",
+      autoPipLabel: "Auto-open Miniplayer on tab switch",
+      autoPipDesc: "Automatically pop playing video into Miniplayer when leaving its tab",
+      cookieBannerLabel: "Block Cookie consent banners",
+      cookieBannerDesc: "Hide annoying Cookie / GDPR consent popups on websites",
+      copyCleanUrl: "Copy clean URL",
+      cmdCopyCleanUrl: "Copy clean URL (strip tracking)",
+      wsIsolatedLabel: "Isolated Cookie Container",
+      wsContainerBadge: "Container",
+      glanceTip: "Tip: Hold Alt+Click any link for Glance quick preview",
     },
   };
 

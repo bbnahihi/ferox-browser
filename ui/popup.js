@@ -150,6 +150,7 @@ function renderCommandPalette(state) {
     { act: "new_workspace", title: t("cmdNewWorkspace"), shortcut: "", icon: ICONS.layers },
     { act: "toggle_sidebar", title: t("cmdToggleSidebar"), shortcut: "Ctrl+Alt+S", icon: ICONS.sidebar },
     { act: "toggle_auto_hide_top", title: t("cmdToggleAutoHideTop"), shortcut: "Ctrl+Alt+T", icon: ICONS.pin },
+    { act: "copy_clean_url", title: t("cmdCopyCleanUrl"), shortcut: "Ctrl+Shift+C", icon: ICONS.shield },
     { act: "open_media", title: t("cmdOpenMedia"), shortcut: "Ctrl+Shift+M", icon: ICONS.media },
     { act: "toggle_miniplayer", title: t("cmdToggleMiniplayer"), shortcut: "Alt+P", icon: ICONS.pip },
     { act: "toggle_bookmarks_bar", title: t("cmdToggleBmBar"), shortcut: "Ctrl+Shift+B", icon: ICONS.pin },
@@ -285,6 +286,7 @@ function renderWorkspacesPopup(state) {
             <button type="button" class="ws-row-btn" data-ws-switch="${esc(ws.id)}">
               <span style="display:inline-flex;color:${esc(ws.color)};">${ICONS[ws.icon] || ICONS.compass}</span>
               <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ws.name)}</span>
+              ${ws.isolated === true ? `<span class="badge">${esc(t("wsContainerBadge"))}</span>` : ""}
               <span class="badge">${count}</span>
             </button>
             ${wss.length > 1 ? `<button type="button" class="btn-sm" data-ws-del="${esc(ws.id)}" title="${esc(t("wsDelete"))}" aria-label="${esc(t("wsDelete"))}">${ICONS.trash}</button>` : ""}
@@ -305,6 +307,7 @@ function renderWorkspacesPopup(state) {
             ${colorChoices.map((col) => `<button type="button" class="ws-swatch ${newWsColor === col ? "active" : ""}" data-ws-col="${col}" style="background:${col};" aria-label="${col}"></button>`).join("")}
           </div>
         </div>
+        <label class="clear-opt"><input id="wsNewIsolated" type="checkbox" /><span>${esc(t("wsIsolatedLabel"))}</span></label>
         <button type="submit" class="btn btn-primary" style="height:30px;justify-content:center;">${esc(t("wsCreateBtn"))}</button>
       </form>
     </div>
@@ -336,9 +339,9 @@ function renderWorkspacesPopup(state) {
       nameEl.focus();
       return;
     }
-    send("CreateWorkspace", { name, icon: newWsIcon, color: newWsColor });
+    send("CreateWorkspace", { name, icon: newWsIcon, color: newWsColor, isolated: Boolean(document.getElementById("wsNewIsolated")?.checked) });
   });
-  send("ResizePopup", { width: 300, height: Math.min(430, wss.length * 42 + 195) });
+  send("ResizePopup", { width: 300, height: Math.min(460, wss.length * 42 + 225) });
 }
 
 function renderSplitPopup() {
@@ -422,6 +425,9 @@ function renderSiteInfoPopup(state, ab) {
           }).join("")}
         </div>
         <div style="display:flex;flex-direction:column;gap:6px;">
+          <button id="btnCopyCleanUrl" type="button" class="btn" style="justify-content:center;height:30px;">
+            ${ICONS.link}<span>${esc(t("copyCleanUrl"))}</span>
+          </button>
           <button id="btnSiteAb" type="button" class="btn" style="justify-content:center;height:30px;">
             ${ab.site_whitelisted ? esc(t("resumeSite", { host })) : esc(t("pauseSite", { host }))}
           </button>
@@ -438,13 +444,17 @@ function renderSiteInfoPopup(state, ab) {
       send("SetSitePermission", { origin, kind: sel.dataset.permKind, state: sel.value });
     });
   });
+  document.getElementById("btnCopyCleanUrl")?.addEventListener("click", () => {
+    send("CopyCleanUrl", { tab_id: null });
+    send("ClosePopup");
+  });
   document.getElementById("btnSiteAb")?.addEventListener("click", () => {
     send("ToggleAdblockSite", { host });
   });
   document.getElementById("btnClearCookies")?.addEventListener("click", () => {
     send("ClearSiteCookies", { host });
   });
-  send("ResizePopup", { width: 320, height: origin ? 385 : 140 });
+  send("ResizePopup", { width: 320, height: origin ? 421 : 140 });
 }
 
 function renderAdblock(state, ab) {
@@ -767,6 +777,7 @@ function renderTabContext(state, tabId) {
 
   root.innerHTML = `<div role="menu">
     <button type="button" role="menuitem" class="menu-item" data-act="dup"><span>${esc(t("dupTab"))}</span></button>
+    <button type="button" role="menuitem" class="menu-item" data-act="copy_clean_url"><span class="menu-item-label">${ICONS.link}<span>${esc(t("copyCleanUrl"))}</span></span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="pin"><span>${esc(tab.is_pinned ? t("unpinTab") : t("pinTab"))}</span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="mute"><span>${esc(tab.is_muted ? t("unmuteTab") : t("muteTab"))}</span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="miniplayer"><span class="menu-item-label">${ICONS.pip}<span>${esc(tab.in_miniplayer ? t("mediaReturnTab") : t("mediaOpenMiniplayer"))}</span></span></button>
@@ -784,6 +795,7 @@ function renderTabContext(state, tabId) {
     <button type="button" role="menuitem" class="menu-item" data-act="close" style="color:var(--danger);"><span>${esc(t("closeTabItem"))}</span><span class="menu-shortcut">Ctrl+W</span></button>
   </div>`;
   root.querySelector('[data-act="dup"]').addEventListener("click", () => { send("DuplicateTab", { tab_id: tabId }); send("ClosePopup"); });
+  root.querySelector('[data-act="copy_clean_url"]')?.addEventListener("click", () => { send("CopyCleanUrl", { tab_id: tabId }); send("ClosePopup"); });
   root.querySelector('[data-act="pin"]').addEventListener("click", () => { send("PinTab", { tab_id: tabId }); send("ClosePopup"); });
   root.querySelector('[data-act="mute"]').addEventListener("click", () => { send("ToggleMuteTab", { tab_id: tabId }); send("ClosePopup"); });
   root.querySelector('[data-act="miniplayer"]')?.addEventListener("click", () => send("ToggleMiniplayer", { tab_id: tabId }));
@@ -797,7 +809,7 @@ function renderTabContext(state, tabId) {
   root.querySelector('[data-act="close"]').addEventListener("click", () => { send("CloseTab", { tab_id: tabId }); send("ClosePopup"); });
 
   const extraH = otherWss.length > 0 ? 34 + otherWss.length * 34 : 0;
-  send("ResizePopup", { width: 245, height: 312 + extraH });
+  send("ResizePopup", { width: 245, height: 346 + extraH });
 }
 
 function formatBytes(b) {
