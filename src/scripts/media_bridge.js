@@ -331,6 +331,11 @@
         el.muted = !el.muted;
         if (!el.muted && el.volume === 0) el.volume = 0.5;
       } catch(_) {}
+    } else if (act === 'set_muted') {
+      try {
+        el.muted = Boolean(nVal);
+        if (!el.muted && el.volume === 0) el.volume = 0.5;
+      } catch(_) {}
     } else if (act === 'set_volume') {
       if (Number.isFinite(nVal)) {
         const clamped = Math.max(0, Math.min(1, nVal));

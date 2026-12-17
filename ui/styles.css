@@ -2918,6 +2918,11 @@ body.theme-light .switch input:checked + .slider { background: var(--accent-grad
   height: 14px;
 }
 
+.zm-vol-range.muted,
+.media-range.muted {
+  opacity: 0.45;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation: none;

@@ -225,7 +225,10 @@ function createVtabEntry(tab) {
   const audioBtn = document.createElement("button");
   audioBtn.type = "button";
   audioBtn.className = "tab-badge-btn";
-  audioBtn.addEventListener("click", () => send("ToggleMuteTab", { tab_id: item._tab.id }));
+  audioBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    send("ToggleMuteTab", { tab_id: item._tab.id });
+  });
 
   const mpBtn = document.createElement("button");
   mpBtn.type = "button";
@@ -578,8 +581,9 @@ function renderZenMediaBar(s) {
   }
 
   if (!zmVolScrubbing) {
-    const vol = chosen.is_muted ? 0 : Math.round((chosen.volume ?? 1) * 100);
+    const vol = Math.round((chosen.volume ?? 1) * 100);
     zmDom.volRange.value = String(vol);
+    zmDom.volRange.classList.toggle("muted", Boolean(chosen.is_muted));
     setRangeVisualPct(zmDom.volRange, vol, 100);
   }
 

@@ -1101,7 +1101,6 @@ impl BrowserApp {
             }
             if let Some(ref snap) = snapshot {
                 t.is_playing_audio = snap.is_playing;
-                t.is_muted = snap.is_muted;
             }
             t.media_snapshot = snapshot;
         }

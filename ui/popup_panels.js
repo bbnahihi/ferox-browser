@@ -526,8 +526,8 @@ function renderMediaPopup(state) {
 
               <div class="media-util-row">
                 <button type="button" class="btn-sm" data-act="toggle_mute" data-tid="${m.tab_id}" title="${esc(m.is_muted ? t("unmuteTab") : t("muteTab"))}" aria-label="${esc(m.is_muted ? t("unmuteTab") : t("muteTab"))}">${m.is_muted ? ICONS.mute : ICONS.volume}</button>
-                <input type="range" class="media-range" style="flex:1;" data-vol-tab="${m.tab_id}"
-                       min="0" max="100" step="1" value="${m.is_muted ? 0 : vol}"
+                <input type="range" class="media-range ${m.is_muted ? "muted" : ""}" style="flex:1;" data-vol-tab="${m.tab_id}"
+                       min="0" max="100" step="1" value="${vol}"
                        aria-label="${esc(t("mediaVolume"))}" />
                 <select class="select-input media-speed-select" data-rate-tab="${m.tab_id}" aria-label="${esc(t("mediaSpeed"))}">
                   ${rates.map((r) => `<option value="${r}" ${Math.abs(rate - r) < 0.05 ? "selected" : ""}>${r}x</option>`).join("")}

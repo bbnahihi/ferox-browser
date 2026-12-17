@@ -400,9 +400,6 @@ impl BrowserApp {
             if let Some(wv) = &t.webview {
                 set_muted(wv, next);
             }
-            if let Some(snap) = t.media_snapshot.as_mut() {
-                snap.is_muted = next;
-            }
             next_muted = Some(next);
         }
         if let Some(muted) = next_muted {

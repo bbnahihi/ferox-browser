@@ -151,15 +151,25 @@ impl BrowserApp {
             return;
         };
         if action == "toggle_mute" {
-            let next_muted = !self.tabs[pos].is_muted;
+            let dom_muted = self.tabs[pos]
+                .media_snapshot
+                .as_ref()
+                .is_some_and(|s| s.is_muted);
+            let effective_muted = self.tabs[pos].is_muted || dom_muted;
+            let next_muted = !effective_muted;
             self.tabs[pos].is_muted = next_muted;
             if let Some(wv) = &self.tabs[pos].webview {
                 set_muted(wv, next_muted);
+                if !next_muted && dom_muted {
+                    let script = build_media_action_script("set_muted", 0.0);
+                    execute_media_script(wv, &script, tab_id, self.tx.clone());
+                }
             }
-            if let Some(snap) = self.tabs[pos].media_snapshot.as_mut() {
-                snap.is_muted = next_muted;
-            }
-        } else if action == "set_volume" {
+            self.sync_media_poll_timer();
+            self.mark_shell_dirty();
+            return;
+        }
+        if action == "set_volume" {
             let next_muted = value <= 0.001;
             self.tabs[pos].is_muted = next_muted;
             if let Some(wv) = &self.tabs[pos].webview {
