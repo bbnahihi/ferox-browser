@@ -97,6 +97,7 @@ pub fn create_controller_sync(
     env: &ICoreWebView2Environment,
     parent: HWND,
     private: bool,
+    profile_name: Option<&str>,
 ) -> Result<(ICoreWebView2Controller, ICoreWebView2), String> {
     let (tx, rx) = mpsc::channel();
     let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
@@ -107,12 +108,18 @@ pub fn create_controller_sync(
     ));
 
     unsafe {
-        if private {
+        if private || profile_name.is_some() {
             if let Ok(env10) = env.cast::<ICoreWebView2Environment10>() {
                 let opts = env10
                     .CreateCoreWebView2ControllerOptions()
                     .map_err(|e| format!("ControllerOptions lỗi: {:?}", e))?;
-                let _ = opts.SetIsInPrivateModeEnabled(true);
+                if private {
+                    let _ = opts.SetIsInPrivateModeEnabled(true);
+                }
+                if let Some(pname) = profile_name {
+                    let pw = HSTRING::from(pname);
+                    let _ = opts.SetProfileName(PCWSTR(pw.as_ptr()));
+                }
                 env10
                     .CreateCoreWebView2ControllerWithOptions(parent, &opts, &handler)
                     .map_err(|e| format!("CreateControllerWithOptions lỗi: {:?}", e))?;
@@ -395,6 +402,7 @@ fn is_browser_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> bool {
         (true, false, true, 0x53) => true,  // Ctrl+Alt+S (Toggle sidebar)
         (true, false, true, 0x54) => true,  // Ctrl+Alt+T (Toggle auto-hide top bar)
         (true, true, false, 0x4D) => true,  // Ctrl+Shift+M (Media Controls)
+        (true, true, false, 0x43) => true,  // Ctrl+Shift+C (Copy Clean URL)
         (false, false, true, 0x50) => true, // Alt+P (Toggle Video Miniplayer)
         (true, false, true, 0x25) => true,  // Ctrl+Alt+Left (Prev workspace)
         (true, false, true, 0x27) => true,  // Ctrl+Alt+Right (Next workspace)
@@ -424,6 +432,11 @@ fn is_browser_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> bool {
 struct MiniplayerBridgeMsg {
     ferox_mp_nonce: u64,
     act: String,
+}
+
+#[derive(serde::Deserialize)]
+struct GlanceBridgeMsg {
+    ferox_glance_url: String,
 }
 
 pub fn attach_tab_message_handler(
@@ -457,6 +470,21 @@ pub fn attach_tab_message_handler(
                             tab_id,
                             nonce: msg.ferox_mp_nonce,
                             act: msg.act,
+                        });
+                        let _ = PostMessageW(
+                            Some(hwnd_main),
+                            WM_APP_EVENT,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    }
+                } else if let Ok(msg) = serde_json::from_str::<GlanceBridgeMsg>(&json) {
+                    let clean = msg.ferox_glance_url.trim();
+                    if (clean.starts_with("http://") || clean.starts_with("https://"))
+                        && clean.len() <= 4096
+                    {
+                        let _ = tx.send(AppEvent::OpenGlance {
+                            url: clean.to_string(),
                         });
                         let _ = PostMessageW(
                             Some(hwnd_main),
@@ -509,12 +537,202 @@ pub fn attach_internal_message_handler(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn attach_adblock_handlers(
+    tab_id: u64,
+    webview: &ICoreWebView2,
+    env: &ICoreWebView2Environment,
+    adblock: Arc<RwLock<AdblockEngine>>,
+    adblock_enabled_flag: Arc<AtomicBool>,
+    adblock_event_pending: Arc<AtomicBool>,
+    tx: Sender<AppEvent>,
+    hwnd_main: HWND,
+) {
+    unsafe {
+        let _ = webview.AddWebResourceRequestedFilter(
+            w!("http://*"),
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        );
+        let _ = webview.AddWebResourceRequestedFilter(
+            w!("https://*"),
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        );
+
+        let ab_req = adblock.clone();
+        let ab_enabled = adblock_enabled_flag;
+        let ab_evt_pending = adblock_event_pending;
+        let env_req = env.clone();
+        let tx_req = tx;
+        let req_handler = WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
+            if !ab_enabled.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let Some(args) = args else { return Ok(()) };
+            let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+            let _ = args.ResourceContext(&mut ctx);
+            if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+                return Ok(());
+            }
+
+            let req = args.Request()?;
+            let mut uri_pw = PWSTR::null();
+            req.Uri(&mut uri_pw)?;
+            let uri = take_pwstr(uri_pw);
+            if uri.starts_with("https://ferox.app/") {
+                return Ok(());
+            }
+
+            let res_type = map_resource_context(ctx);
+            let source_url = sender
+                .as_ref()
+                .map(get_source_url)
+                .unwrap_or_default();
+            if source_url.starts_with("https://ferox.app/") {
+                return Ok(());
+            }
+
+            let matched_filter = {
+                let guard = ab_req.read().unwrap();
+                guard.check_request_readonly(&uri, &source_url, res_type)
+            };
+
+            if let Some(filter_str) = matched_filter {
+                {
+                    let mut guard = ab_req.write().unwrap();
+                    guard.record_blocked(tab_id, &uri, &source_url, res_type, filter_str);
+                }
+                let src_host = extract_host(&source_url);
+                let resp_res = if is_youtube_host(&src_host) {
+                    let headers = match res_type {
+                        "script" => w!("Content-Type: application/javascript\r\n"),
+                        "xhr" | "fetch" => w!("Content-Type: application/json\r\n"),
+                        _ => w!("Content-Type: text/plain\r\n"),
+                    };
+                    env_req.CreateWebResourceResponse(None, 200, w!("OK"), headers)
+                } else {
+                    env_req.CreateWebResourceResponse(
+                        None,
+                        403,
+                        w!("Blocked by Ferox AdBlock"),
+                        w!("Content-Type: text/plain\r\n"),
+                    )
+                };
+                if let Ok(resp) = resp_res {
+                    let _ = args.SetResponse(&resp);
+                }
+                if !ab_evt_pending.swap(true, Ordering::AcqRel) {
+                    let _ = tx_req.send(AppEvent::AdBlocked);
+                    let _ = PostMessageW(Some(hwnd_main), WM_APP_EVENT, Default::default(), Default::default());
+                }
+            }
+            Ok(())
+        }));
+        let mut tok = 0i64;
+        let _ = webview.add_WebResourceRequested(&req_handler, &mut tok);
+
+        let ab_dom = adblock;
+        let dom_handler = DOMContentLoadedEventHandler::create(Box::new(move |sender, _| {
+            let Some(wv) = sender else { return Ok(()) };
+            let url = get_source_url(&wv);
+            let css = {
+                let guard = ab_dom.read().unwrap();
+                guard.cosmetic_css(&url)
+            };
+            if let Some(css_str) = css {
+                if let Ok(css_json) = serde_json::to_string(&css_str) {
+                    let js = format!(
+                        "(() => {{ try {{ let s = document.getElementById('ferox-cosmetic'); if (!s) {{ s = document.createElement('style'); s.id = 'ferox-cosmetic'; (document.head || document.documentElement).appendChild(s); }} s.textContent = {}; }} catch(_) {{}} }})();",
+                        css_json
+                    );
+                    execute_script(&wv, &js);
+                }
+            }
+            Ok(())
+        }));
+        if let Ok(wv2) = webview.cast::<ICoreWebView2_2>() {
+            let _ = wv2.add_DOMContentLoaded(&dom_handler, &mut tok);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn wire_glance_events(
+    webview: &ICoreWebView2,
+    controller: &ICoreWebView2Controller,
+    env: &ICoreWebView2Environment,
+    adblock: Arc<RwLock<AdblockEngine>>,
+    adblock_enabled_flag: Arc<AtomicBool>,
+    adblock_event_pending: Arc<AtomicBool>,
+    tx: Sender<AppEvent>,
+    hwnd_main: HWND,
+) {
+    attach_accelerator_handler(controller, tx.clone(), hwnd_main);
+    attach_adblock_handlers(
+        0,
+        webview,
+        env,
+        adblock,
+        adblock_enabled_flag,
+        adblock_event_pending,
+        tx.clone(),
+        hwnd_main,
+    );
+
+    unsafe {
+        let mut tok = 0i64;
+        let tx_sc = tx.clone();
+        let sc_handler = SourceChangedEventHandler::create(Box::new(move |sender, _| {
+            if let Some(wv) = sender {
+                let _ = tx_sc.send(AppEvent::GlanceNavUpdated {
+                    url: get_source_url(&wv),
+                    title: get_title(&wv),
+                });
+                let _ = PostMessageW(Some(hwnd_main), WM_APP_EVENT, Default::default(), Default::default());
+            }
+            Ok(())
+        }));
+        let _ = webview.add_SourceChanged(&sc_handler, &mut tok);
+
+        let tx_tc = tx.clone();
+        let tc_handler = DocumentTitleChangedEventHandler::create(Box::new(move |sender, _| {
+            if let Some(wv) = sender {
+                let _ = tx_tc.send(AppEvent::GlanceNavUpdated {
+                    url: get_source_url(&wv),
+                    title: get_title(&wv),
+                });
+                let _ = PostMessageW(Some(hwnd_main), WM_APP_EVENT, Default::default(), Default::default());
+            }
+            Ok(())
+        }));
+        let _ = webview.add_DocumentTitleChanged(&tc_handler, &mut tok);
+
+        let tx_nw = tx;
+        let nw_handler = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+            if let Some(a) = args {
+                let mut pw = PWSTR::null();
+                if a.Uri(&mut pw).is_ok() {
+                    let uri = take_pwstr(pw);
+                    let _ = a.SetHandled(true);
+                    let _ = tx_nw.send(AppEvent::OpenUrlInNewTab {
+                        url: uri,
+                        from_tab_id: 0,
+                    });
+                    let _ = PostMessageW(Some(hwnd_main), WM_APP_EVENT, Default::default(), Default::default());
+                }
+            }
+            Ok(())
+        }));
+        let _ = webview.add_NewWindowRequested(&nw_handler, &mut tok);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn wire_tab_events(
     tab_id: u64,
     webview: &ICoreWebView2,
     controller: &ICoreWebView2Controller,
     env: &ICoreWebView2Environment,
     is_private: bool,
+    profile_name: Option<String>,
     hwnd_miniplayer_content: HWND,
     miniplayer_pending: Arc<Mutex<Option<(u64, u64)>>>,
     adblock: Arc<RwLock<AdblockEngine>>,
@@ -526,6 +744,16 @@ pub fn wire_tab_events(
 ) {
     attach_accelerator_handler(controller, tx.clone(), hwnd_main);
     attach_tab_message_handler(tab_id, webview, tx.clone(), hwnd_main);
+    attach_adblock_handlers(
+        tab_id,
+        webview,
+        env,
+        adblock,
+        adblock_enabled_flag,
+        adblock_event_pending,
+        tx.clone(),
+        hwnd_main,
+    );
 
     unsafe {
         let tx_focus = tx.clone();
@@ -573,89 +801,8 @@ pub fn wire_tab_events(
             let _ = s.SetIsStatusBarEnabled(true);
         }
 
-        // 1. WebResourceRequested -> Synchronous AdBlock check (HTTP/HTTPS subresources only)
-        let _ = webview.AddWebResourceRequestedFilter(
-            w!("http://*"),
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-        );
-        let _ = webview.AddWebResourceRequestedFilter(
-            w!("https://*"),
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-        );
-
-        let ab_req = adblock.clone();
-        let ab_enabled = adblock_enabled_flag;
-        let ab_evt_pending = adblock_event_pending;
-        let env_req = env.clone();
-        let tx_req = tx.clone();
-        let req_handler = WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
-            if !ab_enabled.load(Ordering::Relaxed) {
-                return Ok(());
-            }
-            let Some(args) = args else { return Ok(()) };
-            let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
-            let _ = args.ResourceContext(&mut ctx);
-            if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
-                return Ok(());
-            }
-
-            let req = args.Request()?;
-            let mut uri_pw = PWSTR::null();
-            req.Uri(&mut uri_pw)?;
-            let uri = take_pwstr(uri_pw);
-            if uri.starts_with("https://ferox.app/") {
-                return Ok(());
-            }
-
-            let res_type = map_resource_context(ctx);
-            let source_url = sender
-                .as_ref()
-                .map(get_source_url)
-                .unwrap_or_default();
-            if source_url.starts_with("https://ferox.app/") {
-                return Ok(());
-            }
-
-            let matched_filter = {
-                let guard = ab_req.read().unwrap();
-                guard.check_request_readonly(&uri, &source_url, res_type)
-            };
-
-                if let Some(filter_str) = matched_filter {
-                {
-                    let mut guard = ab_req.write().unwrap();
-                    guard.record_blocked(tab_id, &uri, &source_url, res_type, filter_str);
-                }
-                let src_host = extract_host(&source_url);
-                let resp_res = if is_youtube_host(&src_host) {
-                    let headers = match res_type {
-                        "script" => w!("Content-Type: application/javascript\r\n"),
-                        "xhr" | "fetch" => w!("Content-Type: application/json\r\n"),
-                        _ => w!("Content-Type: text/plain\r\n"),
-                    };
-                    env_req.CreateWebResourceResponse(None, 200, w!("OK"), headers)
-                } else {
-                    env_req.CreateWebResourceResponse(
-                        None,
-                        403,
-                        w!("Blocked by Ferox AdBlock"),
-                        w!("Content-Type: text/plain\r\n"),
-                    )
-                };
-                if let Ok(resp) = resp_res {
-                    let _ = args.SetResponse(&resp);
-                }
-                if !ab_evt_pending.swap(true, Ordering::AcqRel) {
-                    let _ = tx_req.send(AppEvent::AdBlocked);
-                    let _ = PostMessageW(Some(hwnd_main), WM_APP_EVENT, Default::default(), Default::default());
-                }
-            }
-            Ok(())
-        }));
-        let mut tok = 0i64;
-        let _ = webview.add_WebResourceRequested(&req_handler, &mut tok);
-
         // 2. NavigationStarting
+        let mut tok = 0i64;
         let tx_ns = tx.clone();
         let ns_handler = NavigationStartingEventHandler::create(Box::new(move |_, args| {
             let uri = if let Some(a) = args {
@@ -673,30 +820,6 @@ pub fn wire_tab_events(
             Ok(())
         }));
         let _ = webview.add_NavigationStarting(&ns_handler, &mut tok);
-
-        // 3. DOMContentLoaded -> Inject cosmetic hiding CSS
-        let ab_dom = adblock.clone();
-        let dom_handler = DOMContentLoadedEventHandler::create(Box::new(move |sender, _| {
-            let Some(wv) = sender else { return Ok(()) };
-            let url = get_source_url(&wv);
-            let css = {
-                let guard = ab_dom.read().unwrap();
-                guard.cosmetic_css(&url)
-            };
-            if let Some(css_str) = css {
-                if let Ok(css_json) = serde_json::to_string(&css_str) {
-                    let js = format!(
-                        "(() => {{ try {{ let s = document.getElementById('ferox-cosmetic'); if (!s) {{ s = document.createElement('style'); s.id = 'ferox-cosmetic'; (document.head || document.documentElement).appendChild(s); }} s.textContent = {}; }} catch(_) {{}} }})();",
-                        css_json
-                    );
-                    execute_script(&wv, &js);
-                }
-            }
-            Ok(())
-        }));
-        if let Ok(wv2) = webview.cast::<ICoreWebView2_2>() {
-            let _ = wv2.add_DOMContentLoaded(&dom_handler, &mut tok);
-        }
 
         // 4. NavigationCompleted
         let tx_nc = tx.clone();
@@ -773,6 +896,7 @@ pub fn wire_tab_events(
         let tx_nw = tx.clone();
         let env_nw = env.clone();
         let pending_nw = miniplayer_pending;
+        let profile_nw = profile_name;
         let nw_handler = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
             if let Some(a) = args {
                 let mut pw = PWSTR::null();
@@ -834,10 +958,16 @@ pub fn wire_tab_events(
                                 Ok(())
                             },
                         ));
-                        let create_res = if is_private {
+                        let create_res = if is_private || profile_nw.is_some() {
                             if let Ok(env10) = env_nw.cast::<ICoreWebView2Environment10>() {
                                 if let Ok(opts) = env10.CreateCoreWebView2ControllerOptions() {
-                                    let _ = opts.SetIsInPrivateModeEnabled(true);
+                                    if is_private {
+                                        let _ = opts.SetIsInPrivateModeEnabled(true);
+                                    }
+                                    if let Some(ref pname) = profile_nw {
+                                        let pw = HSTRING::from(pname.as_str());
+                                        let _ = opts.SetProfileName(PCWSTR(pw.as_ptr()));
+                                    }
                                     env10.CreateCoreWebView2ControllerWithOptions(
                                         hwnd_miniplayer_content,
                                         &opts,
@@ -1423,6 +1553,7 @@ mod tests {
         assert!(is_browser_shortcut(0x53, true, false, true)); // Ctrl+Alt+S
         assert!(is_browser_shortcut(0x54, true, false, true)); // Ctrl+Alt+T
         assert!(is_browser_shortcut(0x4D, true, true, false)); // Ctrl+Shift+M
+        assert!(is_browser_shortcut(0x43, true, true, false)); // Ctrl+Shift+C
         assert!(is_browser_shortcut(0x50, false, false, true)); // Alt+P
         assert!(is_browser_shortcut(0x54, true, false, false)); // Ctrl+T
         assert!(is_browser_shortcut(0x42, true, true, false)); // Ctrl+Shift+B

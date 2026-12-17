@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWCP_ROUND,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE,
@@ -13,15 +13,19 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
     FillRect, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, SelectObject,
     SetBkMode, SetTextColor, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_MEDIUM,
-    HBRUSH, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-    TRANSPARENT,
+    DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    FF_SWISS, FW_MEDIUM, FW_SEMIBOLD, HBRUSH, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER,
 };
-use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData, COPYDATASTRUCT,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
@@ -37,22 +41,23 @@ use windows::Win32::UI::Shell::{
     FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
-    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsChild, IsIconic, IsZoomed, KillTimer,
-    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos,
-    ShowWindow, CREATESTRUCTW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, GWL_STYLE,
-    GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT,
-    HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW,
-    IDC_SIZEWE, MINMAXINFO, NCCALCSIZE_PARAMS, SIZE_MINIMIZED, SM_CXPADDEDBORDER, SM_CXSIZEFRAME,
-    SM_CYSIZEFRAME, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    SW_SHOWNORMAL, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPLACEMENT, WM_ACTIVATE, WM_APP, WM_CLOSE,
-    WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOVE, WM_NCCALCSIZE, WM_NCCREATE,
-    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetSystemMetrics,
+    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsChild, IsIconic, IsWindowVisible,
+    IsZoomed, KillTimer, LoadCursorW, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPlacement,
+    SetWindowPos, ShowWindow, CREATESTRUCTW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE,
+    GWL_STYLE, GWLP_USERDATA, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
+    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP,
+    HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_SIZEWE, IMAGE_ICON, LR_SHARED, MINMAXINFO,
+    NCCALCSIZE_PARAMS, SIZE_MINIMIZED, SM_CXICON, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CXSMICON,
+    SM_CYICON, SM_CYSIZEFRAME, SM_CYSMICON, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
+    SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPLACEMENT,
+    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOVE,
+    WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETICON, WM_SIZE,
+    WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DISABLED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use crate::app::AppEvent;
@@ -72,6 +77,27 @@ pub const TIMER_MEDIA_POLL: usize = 1007;
 pub enum MiniplayerAction {
     ReturnToTab,
     Close,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlanceAction {
+    PromoteToTab,
+    CopyCleanUrl,
+    Close,
+}
+
+struct GlancePaintState {
+    title: String,
+    url: String,
+    light_theme: bool,
+    lang_en: bool,
+    hover_btn: i32,
+    tx: Sender<AppEvent>,
+    hwnd_main: HWND,
+    hwnd_content: HWND,
+    btn_promote: RECT,
+    btn_clean: RECT,
+    btn_close: RECT,
 }
 
 type ResizeCallback = Box<dyn Fn(bool)>;
@@ -209,6 +235,8 @@ pub struct BrowserWindow {
     pub hwnd_miniplayer: HWND,
     pub hwnd_miniplayer_content: HWND,
     pub hwnd_miniplayer_bg: HWND,
+    pub hwnd_glance: HWND,
+    pub hwnd_glance_content: HWND,
     is_fullscreen: bool,
     saved_style: i32,
     saved_ex_style: i32,
@@ -216,6 +244,7 @@ pub struct BrowserWindow {
     last_layout: Cell<Option<LayoutKey>>,
     split_paint: Rc<RefCell<SplitPaintState>>,
     miniplayer_paint: Rc<RefCell<MiniplayerPaintState>>,
+    glance_paint: Rc<RefCell<GlancePaintState>>,
     miniplayer_positioned: Cell<bool>,
 }
 
@@ -240,13 +269,39 @@ impl BrowserWindow {
             let top_edge_class = w!("FeroxTopEdgeTrigger");
             let popup_class = w!("FeroxBrowserPopupWindow");
             let miniplayer_class = w!("FeroxMiniplayerWindow");
+            let glance_class = w!("FeroxGlanceWindow");
             let size_cursor = LoadCursorW(None, IDC_SIZEWE)?;
+
+            #[allow(clippy::manual_dangling_ptr)]
+            let icon_res = PCWSTR(1usize as *const u16);
+            let hicon_big = LoadImageW(
+                Some(hinstance.into()),
+                icon_res,
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXICON),
+                GetSystemMetrics(SM_CYICON),
+                LR_SHARED,
+            )
+            .map(|h| HICON(h.0))
+            .unwrap_or_default();
+            let hicon_sm = LoadImageW(
+                Some(hinstance.into()),
+                icon_res,
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                LR_SHARED,
+            )
+            .map(|h| HICON(h.0))
+            .unwrap_or_default();
 
             let wc_main = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 style: CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(main_wnd_proc),
                 hInstance: hinstance.into(),
+                hIcon: hicon_big,
+                hIconSm: hicon_sm,
                 hCursor: cursor,
                 hbrBackground: bg_brush,
                 lpszClassName: main_class,
@@ -327,12 +382,28 @@ impl BrowserWindow {
                 style: CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(miniplayer_wnd_proc),
                 hInstance: hinstance.into(),
+                hIcon: hicon_big,
+                hIconSm: hicon_sm,
                 hCursor: cursor,
                 hbrBackground: HBRUSH(bg_brush.0),
                 lpszClassName: miniplayer_class,
                 ..Default::default()
             };
             RegisterClassExW(&wc_miniplayer);
+
+            let wc_glance = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(glance_wnd_proc),
+                hInstance: hinstance.into(),
+                hIcon: hicon_big,
+                hIconSm: hicon_sm,
+                hCursor: cursor,
+                hbrBackground: HBRUSH(bg_brush.0),
+                lpszClassName: glance_class,
+                ..Default::default()
+            };
+            RegisterClassExW(&wc_glance);
 
             let state = Box::new(WindowState {
                 tx: tx.clone(),
@@ -354,6 +425,12 @@ impl BrowserWindow {
                 Some(hinstance.into()),
                 Some(state_ptr as *const _),
             )?;
+            if !hicon_big.is_invalid() {
+                let _ = SendMessageW(hwnd_main, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(hicon_big.0 as isize)));
+            }
+            if !hicon_sm.is_invalid() {
+                let _ = SendMessageW(hwnd_main, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(hicon_sm.0 as isize)));
+            }
 
             // Enable dark window border/accent + DWM shadow for borderless frame
             let dark: i32 = 1;
@@ -558,7 +635,7 @@ impl BrowserWindow {
             let miniplayer_paint = Rc::new(RefCell::new(MiniplayerPaintState {
                 is_topmost: true,
                 is_large: false,
-                tx,
+                tx: tx.clone(),
                 hwnd_main,
                 hwnd_content: HWND::default(),
                 hwnd_bg: HWND::default(),
@@ -657,6 +734,67 @@ impl BrowserWindow {
                 st.hwnd_content = hwnd_miniplayer_content;
                 st.hwnd_bg = hwnd_miniplayer_bg;
             }
+            if !hicon_big.is_invalid() {
+                let _ = SendMessageW(hwnd_miniplayer, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(hicon_big.0 as isize)));
+            }
+            if !hicon_sm.is_invalid() {
+                let _ = SendMessageW(hwnd_miniplayer, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(hicon_sm.0 as isize)));
+            }
+
+            let glance_paint = Rc::new(RefCell::new(GlancePaintState {
+                title: String::new(),
+                url: String::new(),
+                light_theme: false,
+                lang_en: false,
+                hover_btn: 0,
+                tx,
+                hwnd_main,
+                hwnd_content: HWND::default(),
+                btn_promote: RECT::default(),
+                btn_clean: RECT::default(),
+                btn_close: RECT::default(),
+            }));
+            let hwnd_glance = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                glance_class,
+                w!("Ferox Glance"),
+                WS_POPUP | WS_CLIPCHILDREN,
+                0,
+                0,
+                900,
+                620,
+                Some(hwnd_main),
+                None,
+                Some(hinstance.into()),
+                Some(Box::into_raw(Box::new(Rc::clone(&glance_paint))) as *const _),
+            )?;
+            let _ = DwmSetWindowAttribute(
+                hwnd_glance,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const i32 as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd_glance,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &round_pref as *const DWM_WINDOW_CORNER_PREFERENCE as *const _,
+                std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            );
+            let hwnd_glance_content = CreateWindowExW(
+                Default::default(),
+                child_class,
+                w!("FeroxGlanceContent"),
+                WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+                0,
+                40,
+                900,
+                580,
+                Some(hwnd_glance),
+                None,
+                Some(hinstance.into()),
+                None,
+            )?;
+            glance_paint.borrow_mut().hwnd_content = hwnd_glance_content;
 
             let _ = ShowWindow(hwnd_main, SW_SHOWNORMAL);
             let _ = SetTimer(Some(hwnd_main), TIMER_TAB_SLEEP, 30_000, None);
@@ -676,6 +814,8 @@ impl BrowserWindow {
                 hwnd_miniplayer,
                 hwnd_miniplayer_content,
                 hwnd_miniplayer_bg,
+                hwnd_glance,
+                hwnd_glance_content,
                 is_fullscreen: false,
                 saved_style: 0,
                 saved_ex_style: 0,
@@ -686,6 +826,7 @@ impl BrowserWindow {
                 last_layout: Cell::new(None),
                 split_paint,
                 miniplayer_paint,
+                glance_paint,
                 miniplayer_positioned: Cell::new(false),
             })
         }
@@ -1489,6 +1630,121 @@ impl BrowserWindow {
         }
     }
 
+    fn glance_metrics(&self) -> (i32, i32, i32, i32, i32) {
+        let (cw, ch) = self.client_size();
+        let scale = self.dpi_scale();
+        let w = (((cw as f64) * 0.84).round() as i32)
+            .min((1120.0 * scale).round() as i32)
+            .max(420.min(cw - 24).max(280));
+        let h = (((ch as f64) * 0.84).round() as i32)
+            .min((820.0 * scale).round() as i32)
+            .max(320.min(ch - 24).max(240));
+        let mut pt = POINT {
+            x: (cw - w) / 2,
+            y: (ch - h) / 2,
+        };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd_main, &mut pt);
+        }
+        let header_h = (40.0 * scale).round().max(34.0) as i32;
+        (pt.x, pt.y, w, h, header_h)
+    }
+
+    pub fn show_glance(
+        &self,
+        title: &str,
+        url: &str,
+        light_theme: bool,
+        lang_en: bool,
+    ) -> (i32, i32) {
+        {
+            let mut st = self.glance_paint.borrow_mut();
+            st.title = title.to_string();
+            st.url = url.to_string();
+            st.light_theme = light_theme;
+            st.lang_en = lang_en;
+            st.hover_btn = 0;
+        }
+        let (x, y, w, h, header_h) = self.glance_metrics();
+        let ch = (h - header_h).max(120);
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd_glance_content,
+                None,
+                0,
+                header_h,
+                w,
+                ch,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let _ = SetWindowPos(
+                self.hwnd_glance,
+                Some(HWND_TOP),
+                x,
+                y,
+                w,
+                h,
+                SWP_SHOWWINDOW,
+            );
+            let _ = ShowWindow(self.hwnd_glance, SW_SHOW);
+            let _ = SetForegroundWindow(self.hwnd_glance);
+            let _ = InvalidateRect(Some(self.hwnd_glance), None, false);
+        }
+        (w, ch)
+    }
+
+    pub fn update_glance_header(&self, title: &str, url: &str, light_theme: bool, lang_en: bool) {
+        {
+            let mut st = self.glance_paint.borrow_mut();
+            st.title = title.to_string();
+            st.url = url.to_string();
+            st.light_theme = light_theme;
+            st.lang_en = lang_en;
+        }
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd_glance), None, false);
+        }
+    }
+
+    pub fn hide_glance(&self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd_glance, SW_HIDE);
+        }
+    }
+
+    pub fn is_glance_visible(&self) -> bool {
+        unsafe { IsWindowVisible(self.hwnd_glance).as_bool() }
+    }
+
+    pub fn reposition_glance_if_visible(&self) -> Option<(i32, i32)> {
+        if !self.is_glance_visible() {
+            return None;
+        }
+        let (x, y, w, h, header_h) = self.glance_metrics();
+        let ch = (h - header_h).max(120);
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd_glance,
+                None,
+                x,
+                y,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let _ = SetWindowPos(
+                self.hwnd_glance_content,
+                None,
+                0,
+                header_h,
+                w,
+                ch,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        Some((w, ch))
+    }
+
     pub fn start_media_poll_timer(&self) {
         unsafe {
             let _ = SetTimer(Some(self.hwnd_main), TIMER_MEDIA_POLL, 1000, None);
@@ -1584,6 +1840,31 @@ impl BrowserWindow {
             CoTaskMemFree(Some(pwstr.0 as *const _));
             path_str.map(PathBuf::from)
         }
+    }
+}
+
+pub fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> bool {
+    let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = utf16.len() * std::mem::size_of::<u16>();
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) else {
+            let _ = CloseClipboard();
+            return false;
+        };
+        let ptr = GlobalLock(hmem);
+        if ptr.is_null() {
+            let _ = CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(utf16.as_ptr(), ptr as *mut u16, utf16.len());
+        let _ = GlobalUnlock(hmem);
+        let ok = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(hmem.0))).is_ok();
+        let _ = CloseClipboard();
+        ok
     }
 }
 
@@ -2251,6 +2532,297 @@ unsafe extern "system" fn popup_wnd_proc(
             }
             _ => {}
         }
+    }
+
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn pt_in_rect(rc: &RECT, x: i32, y: i32) -> bool {
+    x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom
+}
+
+unsafe extern "system" fn glance_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCREATE {
+        let cs = &*(lparam.0 as *const CREATESTRUCTW);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Rc<RefCell<GlancePaintState>>;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let state_rc = &*ptr;
+
+    match msg {
+        WM_SIZE => {
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let dpi = GetDpiForWindow(hwnd);
+            let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
+            let header_h = (40.0 * scale).round().max(34.0) as i32;
+            let content = state_rc.borrow().hwnd_content;
+            if !content.is_invalid() {
+                let _ = SetWindowPos(
+                    content,
+                    None,
+                    0,
+                    header_h,
+                    (rc.right - rc.left).max(1),
+                    (rc.bottom - rc.top - header_h).max(1),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+        WM_PAINT => {
+            let dpi = GetDpiForWindow(hwnd);
+            let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
+            let header_h = (40.0 * scale).round().max(34.0) as i32;
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+
+            let (title, url, light, lang_en, hover_btn) = {
+                let st = state_rc.borrow();
+                (
+                    st.title.clone(),
+                    st.url.clone(),
+                    st.light_theme,
+                    st.lang_en,
+                    st.hover_btn,
+                )
+            };
+
+            let bg_col = if light { 0x00F4EFEA } else { 0x001D1715 };
+            let border_col = if light { 0x00DDD4CC } else { 0x00362C28 };
+            let text_col = if light { 0x001E1916 } else { 0x00F4EFEA };
+            let muted_col = if light { 0x00665B53 } else { 0x009B9088 };
+            let btn_bg = if light { 0x00E8E1DA } else { 0x002B2320 };
+            let btn_hover = if light { 0x00DAD0C7 } else { 0x003D322D };
+            let promote_bg = 0x00F6823B;
+            let promote_hover = 0x00EB6325;
+            let close_hover = 0x002626DC;
+
+            let bg_brush = CreateSolidBrush(COLORREF(bg_col));
+            FillRect(hdc, &rc, bg_brush);
+            let _ = DeleteObject(HGDIOBJ(bg_brush.0));
+
+            let div_rc = RECT {
+                left: 0,
+                top: header_h - 1,
+                right: rc.right,
+                bottom: header_h,
+            };
+            let div_brush = CreateSolidBrush(COLORREF(border_col));
+            FillRect(hdc, &div_rc, div_brush);
+            let _ = DeleteObject(HGDIOBJ(div_brush.0));
+
+            let pad = (10.0 * scale).round() as i32;
+            let gap = (6.0 * scale).round() as i32;
+            let btn_h = (26.0 * scale).round() as i32;
+            let btn_y = ((header_h - btn_h) / 2).max(3);
+            let close_w = (28.0 * scale).round() as i32;
+            let clean_w = (94.0 * scale).round() as i32;
+            let promote_w = (116.0 * scale).round() as i32;
+
+            let close_rc = RECT {
+                left: (rc.right - pad - close_w).max(pad),
+                top: btn_y,
+                right: (rc.right - pad).max(pad + 1),
+                bottom: btn_y + btn_h,
+            };
+            let clean_rc = RECT {
+                left: (close_rc.left - gap - clean_w).max(pad),
+                top: btn_y,
+                right: (close_rc.left - gap).max(pad + 1),
+                bottom: btn_y + btn_h,
+            };
+            let promote_rc = RECT {
+                left: (clean_rc.left - gap - promote_w).max(pad),
+                top: btn_y,
+                right: (clean_rc.left - gap).max(pad + 1),
+                bottom: btn_y + btn_h,
+            };
+
+            {
+                let mut st = state_rc.borrow_mut();
+                st.btn_promote = promote_rc;
+                st.btn_clean = clean_rc;
+                st.btn_close = close_rc;
+            }
+
+            let draw_btn = |rect: RECT, bg: u32, fg: u32, label: &str, font: windows::Win32::Graphics::Gdi::HFONT| {
+                let br = CreateSolidBrush(COLORREF(bg));
+                FillRect(hdc, &rect, br);
+                let _ = DeleteObject(HGDIOBJ(br.0));
+                let _ = SetTextColor(hdc, COLORREF(fg));
+                let old = SelectObject(hdc, HGDIOBJ(font.0));
+                let mut wtxt: Vec<u16> = label.encode_utf16().collect();
+                let mut tr = rect;
+                let _ = DrawTextW(
+                    hdc,
+                    &mut wtxt,
+                    &mut tr,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                SelectObject(hdc, old);
+            };
+
+            let font_h = -(12.0 * scale).round() as i32;
+            let font_reg = CreateFontW(
+                font_h,
+                0,
+                0,
+                0,
+                FW_SEMIBOLD.0 as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
+                w!("Segoe UI"),
+            );
+            let _ = SetBkMode(hdc, TRANSPARENT);
+
+            let promote_lbl = if lang_en { "Open in Tab" } else { "Mở thành Tab" };
+            let clean_lbl = if lang_en { "Clean URL" } else { "Copy URL sạch" };
+            draw_btn(
+                promote_rc,
+                if hover_btn == 1 { promote_hover } else { promote_bg },
+                0x00FFFFFF,
+                promote_lbl,
+                font_reg,
+            );
+            draw_btn(
+                clean_rc,
+                if hover_btn == 2 { btn_hover } else { btn_bg },
+                text_col,
+                clean_lbl,
+                font_reg,
+            );
+            draw_btn(
+                close_rc,
+                if hover_btn == 3 { close_hover } else { btn_bg },
+                if hover_btn == 3 { 0x00FFFFFF } else { text_col },
+                "×",
+                font_reg,
+            );
+
+            let label = if title.is_empty() || title == url {
+                format!("Glance  ·  {}", url)
+            } else {
+                format!("{}  ·  {}", title, url)
+            };
+            let mut title_rc = RECT {
+                left: pad + (4.0 * scale).round() as i32,
+                top: 0,
+                right: (promote_rc.left - gap).max(pad + 20),
+                bottom: header_h - 1,
+            };
+            if title_rc.right > title_rc.left {
+                let _ = SetTextColor(hdc, COLORREF(if title.is_empty() { muted_col } else { text_col }));
+                let old = SelectObject(hdc, HGDIOBJ(font_reg.0));
+                let mut wlbl: Vec<u16> = label.encode_utf16().collect();
+                let _ = DrawTextW(
+                    hdc,
+                    &mut wlbl,
+                    &mut title_rc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+                SelectObject(hdc, old);
+            }
+
+            let _ = DeleteObject(HGDIOBJ(font_reg.0));
+            let _ = EndPaint(hwnd, &ps);
+            return LRESULT(0);
+        }
+        WM_MOUSEMOVE => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut changed = false;
+            {
+                let mut st = state_rc.borrow_mut();
+                let next = if pt_in_rect(&st.btn_promote, x, y) {
+                    1
+                } else if pt_in_rect(&st.btn_clean, x, y) {
+                    2
+                } else if pt_in_rect(&st.btn_close, x, y) {
+                    3
+                } else {
+                    0
+                };
+                if st.hover_btn != next {
+                    st.hover_btn = next;
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let (act, tx, hwnd_main) = {
+                let st = state_rc.borrow();
+                let act = if pt_in_rect(&st.btn_promote, x, y) {
+                    Some(GlanceAction::PromoteToTab)
+                } else if pt_in_rect(&st.btn_clean, x, y) {
+                    Some(GlanceAction::CopyCleanUrl)
+                } else if pt_in_rect(&st.btn_close, x, y) {
+                    Some(GlanceAction::Close)
+                } else {
+                    None
+                };
+                (act, st.tx.clone(), st.hwnd_main)
+            };
+            if let Some(a) = act {
+                let _ = tx.send(AppEvent::GlanceCommand(a));
+                let _ = PostMessageW(Some(hwnd_main), WM_APP_EVENT, Default::default(), Default::default());
+                return LRESULT(0);
+            }
+            let _ = ReleaseCapture();
+            let _ = SendMessageW(
+                hwnd,
+                WM_NCLBUTTONDOWN,
+                Some(WPARAM(HTCAPTION as usize)),
+                Some(LPARAM(0)),
+            );
+            return LRESULT(0);
+        }
+        WM_ACTIVATE => {
+            let active_flag = (wparam.0 & 0xFFFF) as u32;
+            if active_flag == WA_INACTIVE {
+                let other = HWND(lparam.0 as *mut _);
+                if other != hwnd && !IsChild(hwnd, other).as_bool() {
+                    let st = state_rc.borrow();
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    let _ = st.tx.send(AppEvent::GlanceCommand(GlanceAction::Close));
+                    let _ = PostMessageW(
+                        Some(st.hwnd_main),
+                        WM_APP_EVENT,
+                        Default::default(),
+                        Default::default(),
+                    );
+                }
+            }
+        }
+        WM_DESTROY => {
+            drop(Box::from_raw(ptr));
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            return LRESULT(0);
+        }
+        _ => {}
     }
 
     DefWindowProcW(hwnd, msg, wparam, lparam)

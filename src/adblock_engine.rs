@@ -58,6 +58,13 @@ pub const BUILTIN_LISTS: &[BuiltinListDef] = &[
         url: "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt",
         default_enabled: true,
     },
+    BuiltinListDef {
+        id: "easylist_cookie",
+        name: "EasyList Cookie (Chặn thông báo Cookie)",
+        description: "Tự động ẩn popup xin chấp nhận Cookie / GDPR trên các trang web",
+        url: "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
+        default_enabled: true,
+    },
 ];
 
 pub struct RebuildInputs {
@@ -836,5 +843,17 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_easylist_cookie_builtin_and_cmp_default_filters() {
+        assert!(
+            BUILTIN_LISTS.iter().any(|item| item.id == "easylist_cookie"),
+            "BUILTIN_LISTS should include easylist_cookie"
+        );
+        assert!(
+            DEFAULT_FILTERS.contains("#onetrust-consent-sdk"),
+            "DEFAULT_FILTERS should contain #onetrust-consent-sdk"
+        );
     }
 }

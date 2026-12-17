@@ -9,6 +9,7 @@ mod media_bridge;
 mod os_integration;
 mod storage;
 mod ui_assets;
+mod url_cleaner;
 mod webview;
 mod window;
 mod youtube_adblock;
