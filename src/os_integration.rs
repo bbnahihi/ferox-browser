@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::util::{MAIN_WINDOW_CLASS, MAIN_WINDOW_CLASS_DEV};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, HWND, LPARAM,
@@ -87,7 +88,7 @@ pub fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> CliArgs {
 }
 
 #[cfg(test)]
-pub fn parse_cli_targets<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
+fn parse_cli_targets<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
     parse_cli_args(args).urls
 }
 
@@ -97,11 +98,13 @@ pub fn acquire_single_instance(urls: &[String], dev_mode: bool) -> StartupInstan
     } else {
         w!("Local\\FeroxBrowserSingleInstance_v1")
     };
-    let window_class = if dev_mode {
-        w!("FeroxBrowserMainWindowDev")
+    let class_str = if dev_mode {
+        MAIN_WINDOW_CLASS_DEV
     } else {
-        w!("FeroxBrowserMainWindow")
+        MAIN_WINDOW_CLASS
     };
+    let class_w = HSTRING::from(class_str);
+    let window_class = PCWSTR(class_w.as_ptr());
 
     unsafe {
         let Ok(mutex) = CreateMutexW(None, false, mutex_name) else {

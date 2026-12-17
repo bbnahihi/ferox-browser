@@ -1,0 +1,92 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserShortcut {
+    LockBrowser,
+    NewTab,
+    CloseTab,
+    ReopenClosedTab,
+    NewPrivateTab,
+    FocusOmnibox,
+    FindInPage,
+    OpenHistory,
+    OpenDownloads,
+    ToggleBookmark,
+    OpenBookmarks,
+    ToggleBookmarksBar,
+    OpenCommandPalette,
+    ToggleSplitView,
+    ToggleSidebar,
+    ToggleAutoHideTopBar,
+    ToggleReaderMode,
+    CaptureScreenshot,
+    ToggleSidePanel,
+    OpenMediaControls,
+    CopyCleanUrl,
+    ToggleMiniplayer,
+    PrevWorkspace,
+    NextWorkspace,
+    SwitchTabIndex(usize),
+    CycleTab(isize),
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Print,
+    Reload,
+    OpenDevTools,
+    ToggleFullscreen,
+    GoBack,
+    GoForward,
+    Escape,
+}
+
+pub fn match_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<BrowserShortcut> {
+    match (ctrl, shift, alt, vk) {
+        (true, true, false, 0x4C) => Some(BrowserShortcut::LockBrowser),
+        (true, false, false, 0x54) => Some(BrowserShortcut::NewTab),
+        (true, false, false, 0x57) => Some(BrowserShortcut::CloseTab),
+        (true, true, false, 0x54) => Some(BrowserShortcut::ReopenClosedTab),
+        (true, true, false, 0x4E) => Some(BrowserShortcut::NewPrivateTab),
+        (true, false, false, 0x4C) => Some(BrowserShortcut::FocusOmnibox),
+        (true, false, false, 0x46) => Some(BrowserShortcut::FindInPage),
+        (true, false, false, 0x48) => Some(BrowserShortcut::OpenHistory),
+        (true, false, false, 0x4A) => Some(BrowserShortcut::OpenDownloads),
+        (true, false, false, 0x44) => Some(BrowserShortcut::ToggleBookmark),
+        (true, true, false, 0x4F) => Some(BrowserShortcut::OpenBookmarks),
+        (true, true, false, 0x42) => Some(BrowserShortcut::ToggleBookmarksBar),
+        (true, false, false, 0x4B) | (true, true, false, 0x50) => {
+            Some(BrowserShortcut::OpenCommandPalette)
+        }
+        (true, true, false, 0x53) => Some(BrowserShortcut::ToggleSplitView),
+        (true, false, true, 0x53) => Some(BrowserShortcut::ToggleSidebar),
+        (true, false, true, 0x54) => Some(BrowserShortcut::ToggleAutoHideTopBar),
+        (true, false, true, 0x52) => Some(BrowserShortcut::ToggleReaderMode),
+        (true, true, false, 0x58) => Some(BrowserShortcut::CaptureScreenshot),
+        (true, false, true, 0x50) => Some(BrowserShortcut::ToggleSidePanel),
+        (true, true, false, 0x4D) => Some(BrowserShortcut::OpenMediaControls),
+        (true, true, false, 0x43) => Some(BrowserShortcut::CopyCleanUrl),
+        (false, false, true, 0x50) => Some(BrowserShortcut::ToggleMiniplayer),
+        (true, false, true, 0x25) => Some(BrowserShortcut::PrevWorkspace),
+        (true, false, true, 0x27) => Some(BrowserShortcut::NextWorkspace),
+        (true, false, false, 0x31..=0x39) => {
+            Some(BrowserShortcut::SwitchTabIndex((vk - 0x31) as usize))
+        }
+        (true, false, false, 0x09) => Some(BrowserShortcut::CycleTab(1)),
+        (true, true, false, 0x09) => Some(BrowserShortcut::CycleTab(-1)),
+        (true, _, false, 0xBB | 0x6B) => Some(BrowserShortcut::ZoomIn),
+        (true, _, false, 0xBD | 0x6D) => Some(BrowserShortcut::ZoomOut),
+        (true, false, false, 0x30 | 0x60) => Some(BrowserShortcut::ZoomReset),
+        (true, false, false, 0x50) => Some(BrowserShortcut::Print),
+        (true, false, false, 0x52) | (false, false, false, 0x74) => Some(BrowserShortcut::Reload),
+        (true, true, false, 0x49) | (false, false, false, 0x7B) => {
+            Some(BrowserShortcut::OpenDevTools)
+        }
+        (false, false, false, 0x7A) => Some(BrowserShortcut::ToggleFullscreen),
+        (false, false, true, 0x25) => Some(BrowserShortcut::GoBack),
+        (false, false, true, 0x27) => Some(BrowserShortcut::GoForward),
+        (false, false, false, 0x1B) => Some(BrowserShortcut::Escape),
+        _ => None,
+    }
+}
+
+pub fn is_browser_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> bool {
+    match_shortcut(vk, ctrl, shift, alt).is_some()
+}

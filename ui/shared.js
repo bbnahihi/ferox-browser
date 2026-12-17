@@ -70,6 +70,10 @@
     forward10: svg('<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><polyline points="21 3 21 8 16 8"/>', 14),
     pip: svg('<rect x="2" y="4" width="20" height="15" rx="2"/><rect x="11" y="10" width="9" height="7" rx="1"/>', 15),
     link: svg('<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>', 15),
+    alert: svg('<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>'),
+    flame: svg('<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>'),
+    key: svg('<circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3L22 7l-3-3"/>'),
+    dns: svg('<rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/>'),
   };
 
   const DICT = {
@@ -243,7 +247,6 @@
       splitReset: "Đặt lại tỷ lệ 50 / 50",
       splitClose: "Tắt chia đôi",
       splitWithTab: "Chia đôi với tab này",
-      splitActiveBadge: "Đang chia đôi",
       workspaces: "Không gian làm việc",
       switchWorkspace: "Chuyển không gian làm việc",
       createWorkspace: "Tạo không gian mới",
@@ -252,7 +255,6 @@
       wsMoveTab: "Chuyển sang không gian",
       wsDelete: "Xóa không gian",
       commandPalette: "Bảng lệnh nhanh",
-      paletteShortcut: "Ctrl+K",
       palettePlaceholder: "Tìm tab, lệnh, không gian hoặc dấu trang...",
       paletteEmpty: "Không tìm thấy kết quả phù hợp.",
       paletteSwitchTab: "Chuyển tab",
@@ -272,10 +274,7 @@
       permAsk: "Hỏi",
       permAllow: "Cho phép",
       permDeny: "Chặn",
-      clearSiteCookies: "Xóa cookie trang này",
-      importFrom: "Nhập từ {name}",
       importFromBrowserBtn: "Nhập từ trình duyệt khác...",
-      importHistoryFrom: "Nhập lịch sử từ {name}",
       importHistoryBrowserBtn: "Nhập lịch sử từ trình duyệt...",
       importHtml: "Nhập HTML",
       exportHtml: "Xuất HTML",
@@ -358,15 +357,12 @@
       cmdOpenMedia: "Mở Điều khiển Media",
       cmdToggleMiniplayer: "Bật / tắt Video Miniplayer",
       mediaCycleTab: "Chuyển sang tab media khác",
-      autoPipLabel: "Tự động bật Miniplayer khi chuyển tab",
-      autoPipDesc: "Tự tách video đang phát sang Miniplayer khi rời tab và thu về khi quay lại",
       cookieBannerLabel: "Chặn thông báo chấp nhận Cookie",
       cookieBannerDesc: "Ẩn popup xin quyền Cookie / GDPR trên các trang web",
       copyCleanUrl: "Sao chép URL sạch",
       cmdCopyCleanUrl: "Sao chép URL sạch (bỏ mã theo dõi)",
       wsIsolatedLabel: "Tách Cookie riêng (Container)",
       wsContainerBadge: "Container",
-      glanceTip: "Mẹo: Giữ Alt+Click vào liên kết bất kỳ để xem nhanh (Glance)",
       readerMode: "Chế độ đọc (Ctrl+Alt+R)",
       readerModeShort: "Chế độ đọc",
       cmdReaderMode: "Bật / tắt Chế độ đọc",
@@ -401,6 +397,176 @@
       updVerifying: "Đang xác minh gói cài đặt...",
       updReady: "Sẵn sàng cài đặt",
       updError: "Không thể kiểm tra cập nhật",
+      personalizationTitle: "Cá nhân hóa & Giao diện",
+      personalizationSub: "Chuyển đổi chế độ Sáng/Tối và chọn màu nhấn đơn sắc hoặc dải màu Gradient",
+      themeModeLabel: "Chế độ nền",
+      themeModeDesc: "Thay đổi đồng bộ thanh công cụ, trang nội bộ và khung cửa sổ Windows",
+      themeDarkDesc: "Dịu mắt ban đêm, nổi bật trên Mica tối",
+      themeLightDesc: "Tươi sáng, rõ nét cho môi trường đủ sáng",
+      accentColorLabel: "Màu nhấn (Accent Color)",
+      accentColorDesc: "Áp dụng cho nút chính, tab đang chọn, thanh tiến trình và bộ điều khiển media",
+      accentSolidLabel: "Màu đơn sắc phổ biến",
+      accentGradientLabel: "Dải chuyển sắc (2–3 màu)",
+      accentCobalt: "Xanh Cobalt",
+      accentEmber: "Cam Nhiệt Huyết",
+      accentEmerald: "Xanh Ngọc Lục",
+      accentViolet: "Tím Thạch Anh",
+      accentRose: "Hồng Đỏ",
+      accentAmber: "Vàng Hổ Phách",
+      accentCyan: "Xanh Băng",
+      accentGraphite: "Xám Than Chì",
+      accentGradSunset: "Hoàng Hôn",
+      accentGradAurora: "Cực Quang",
+      accentGradMint: "Bạc Hà Biển",
+      accentGradPeach: "Đào Cam",
+      accentGradDusk: "Chạng Vạng",
+      accentGradOcean: "Đại Dương",
+      pageTitleNewtab: "Tab mới — Ferox Browser",
+      pageTitleBookmarks: "Dấu trang — Ferox Browser",
+      pageTitleHistory: "Lịch sử — Ferox Browser",
+      pageTitleDownloads: "Tải xuống — Ferox Browser",
+      pageTitleExtensions: "Tiện ích mở rộng — Ferox Browser",
+      pageTitleAdblock: "Ferox AdBlock — Ferox Browser",
+      pageTitleSettings: "Cài đặt — Ferox Browser",
+      pageTitleBlocked: "Cảnh báo bảo mật — Ferox Browser",
+      blockedThreatTitle: "Trang web nguy hiểm đã bị chặn",
+      blockedThreatDesc: "Ferox phát hiện trang này thuộc danh sách lừa đảo, phần mềm độc hại hoặc đào tiền ảo.",
+      blockedHttpsTitle: "Không thể kết nối an toàn (HTTPS)",
+      blockedHttpsDesc: "Chế độ Chỉ HTTPS đang bật nhưng trang web này không hỗ trợ kết nối mã hóa HTTPS.",
+      blockedCertTitle: "Chứng chỉ bảo mật SSL/TLS không hợp lệ",
+      blockedCertDesc: "Chứng chỉ của trang web này bị lỗi, hết hạn hoặc không khớp tên miền.",
+      blockedTargetLabel: "Địa chỉ đích",
+      blockedReasonLabel: "Chi tiết cảnh báo",
+      blockedIssuerLabel: "Đơn vị cấp chứng chỉ",
+      blockedGoBack: "Quay lại an toàn",
+      blockedProceedRisk: "Vẫn tiếp tục (rủi ro)",
+      dlPendingConfirm: "Chờ xác nhận",
+      dlKeepBtn: "Giữ tệp",
+      dlDiscardBtn: "Hủy & xóa",
+      dlRiskDanger: "Nguy hiểm",
+      dlRiskWarn: "Cảnh báo",
+      spoofWarningTitle: "Cảnh báo giả mạo tên miền (IDN Punycode)",
+      spoofWarningDesc: "Tên miền này chứa ký tự dễ gây nhầm lẫn (Homograph).",
+      certErrorTitle: "Lỗi chứng chỉ bảo mật HTTPS",
+      blockedPopupsTitle: "Cửa sổ bật lên bị chặn ({n})",
+      popupOpenBtn: "Mở",
+      popupAllowAlwaysBtn: "Luôn cho phép",
+      siteJsLabel: "JavaScript",
+      clearSiteDataBtn: "Xóa toàn bộ cookie & dữ liệu trang",
+      omniboxWarningTooltip: "Cảnh báo bảo mật / tên miền giả mạo — Nhấn để kiểm tra",
+      omniboxPopupsTooltip: "{n} cửa sổ bật lên bị chặn",
+      secSectionTitle: "Bảo mật, Quyền riêng tư & DNS over HTTPS",
+      secSectionSub: "Kiểm soát mã hóa DNS (kiểu Zen Browser), HTTPS, chống theo dõi, vân tay và khóa PIN",
+      restartBannerText: "Một số thiết lập (DNS over HTTPS, WebRTC, hoặc tắt Tracking Prevention) cần khởi động lại Ferox để áp dụng hoàn toàn.",
+      restartNowBtn: "Khởi động lại ngay",
+      dohTitle: "DNS over HTTPS (DoH)",
+      dohSub: "Mã hóa truy vấn tên miền theo phong cách Zen Browser để ngăn chặn nghe lén và giả mạo DNS",
+      dohModeOff: "Tắt (Mặc định hệ thống)",
+      dohModeOffDesc: "Dùng máy chủ DNS mặc định của Windows hoặc bộ định tuyến.",
+      dohModeDefault: "Bảo vệ mặc định",
+      dohModeDefaultDesc: "Tự động nâng cấp DoH khi nhà cung cấp hỗ trợ, fallback nếu cần.",
+      dohModeIncreased: "Bảo vệ nâng cao",
+      dohModeIncreasedDesc: "Ưu tiên DoH với nhà cung cấp bảo mật bên dưới (chỉ fallback khi lỗi).",
+      dohModeMax: "Bảo vệ tối đa",
+      dohModeMaxDesc: "Luôn ép buộc DNS over HTTPS và chặn hoàn toàn truy vấn DNS thường.",
+      dohProviderLabel: "Nhà cung cấp DoH",
+      dohProviderCloudflare: "Cloudflare (1.1.1.1)",
+      dohProviderQuad9: "Quad9 (Chặn mã độc)",
+      dohProviderNextdns: "NextDNS",
+      dohProviderAdguard: "AdGuard DNS (Chặn quảng cáo)",
+      dohProviderGoogle: "Google Public DNS",
+      dohProviderMullvad: "Mullvad DNS",
+      dohProviderCustom: "Tùy chỉnh URL...",
+      dohCustomUrlLabel: "URL DoH tùy chỉnh (HTTPS)",
+      dohCustomUrlPlaceholder: "https://dns.example.com/dns-query",
+      dohCustomUrlHint: "Phải bắt đầu bằng https:// (áp dụng sau khi Lưu & Khởi động lại)",
+      dohActiveEndpoint: "Máy chủ DoH đang cấu hình",
+      httpsOnlyLabel: "Chế độ Chỉ HTTPS (HTTPS-Only)",
+      httpsOnlyDesc: "Tự động nâng cấp liên kết http:// sang https:// và cảnh báo nếu trang không hỗ trợ",
+      phishingLabel: "Chống lừa đảo, mã độc & đào tiền ảo",
+      phishingDesc: "Chặn tên miền nguy hiểm theo URLhaus, Phishing Army và uBlock Badware trước khi tải trang",
+      downloadGuardLabel: "Bảo vệ tải xuống (Download Guard)",
+      downloadGuardDesc: "Tạm dừng để bạn xác nhận khi tải tệp đuôi kép (.pdf.exe), tệp thực thi hoặc qua HTTP",
+      popupBlockerLabel: "Chặn cửa sổ bật lên không mong muốn (Popup Blocker)",
+      popupBlockerDesc: "Ngăn trang web tự mở popup quảng cáo khi bạn không chủ động nhấp",
+      trackingPrevLabel: "Chống theo dõi WebView2 (Tracking Prevention)",
+      trackingPrevDesc: "Mức cân bằng/nghiêm ngặt chặn cookie và bộ nhớ của trình theo dõi bên thứ ba",
+      tpOff: "Tắt (Cần khởi động lại)",
+      tpBasic: "Cơ bản",
+      tpBalanced: "Cân bằng (Khuyên dùng)",
+      tpStrict: "Nghiêm ngặt",
+      gpcLabel: "Gửi tín hiệu Global Privacy Control (Sec-GPC: 1)",
+      gpcDesc: "Yêu cầu các trang web không bán hoặc chia sẻ dữ liệu cá nhân của bạn",
+      antiFpLabel: "Chống nhận diện vân tay trình duyệt (Anti-Fingerprinting)",
+      antiFpDesc: "Gây nhiễu ngẫu nhiên theo phiên đối với Canvas, AudioContext và phần cứng",
+      afpOff: "Tắt",
+      afpStandard: "Tiêu chuẩn (Khuyên dùng)",
+      afpStrict: "Nghiêm ngặt (Mask WebGL & Timer)",
+      webrtcLabel: "Chống rò rỉ IP nội bộ qua WebRTC",
+      webrtcDesc: "Tắt UDP không qua proxy để bảo vệ IP khi dùng VPN (Cần khởi động lại)",
+      autofillLabel: "Tự động điền biểu mẫu web (Autofill)",
+      autofillDesc: "Cho phép lưu và gợi ý tên, địa chỉ, thông tin biểu mẫu",
+      passwordSaveLabel: "Hỏi lưu mật khẩu trên trang web",
+      passwordSaveDesc: "Tắt để tránh lưu thông tin đăng nhập trong hồ sơ trình duyệt",
+      clearOnExitLabel: "Tự động xóa lịch sử & phiên khi thoát",
+      clearOnExitDesc: "Dọn dẹp lịch sử, bộ nhớ đệm, cookie và các tab đang mở khi đóng cửa sổ",
+      pinLockTitle: "Khóa trình duyệt bằng mã PIN (Ctrl+Shift+L)",
+      pinLockSub: "Khóa nhanh giao diện trình duyệt khi rời khỏi máy tính",
+      pinStatusEnabled: "Đang bật mã PIN",
+      pinStatusDisabled: "Chưa đặt mã PIN",
+      pinCurrentLabel: "Mã PIN hiện tại",
+      pinNewLabel: "Mã PIN mới (4–16 ký tự)",
+      pinPlaceholder: "Nhập 4–16 ký tự...",
+      pinSetBtn: "Đặt mã PIN",
+      pinChangeBtn: "Đổi mã PIN",
+      pinRemoveBtn: "Gỡ mã PIN",
+      pinStartupLabel: "Tự động khóa khi mở trình duyệt",
+      pinStartupDesc: "Yêu cầu nhập mã PIN ngay khi khởi chạy Ferox Browser",
+      lockNowBtn: "Khóa ngay",
+      lockScreenTitle: "Ferox Browser đang bị khóa",
+      lockScreenSub: "Nhập mã PIN để tiếp tục phiên duyệt web của bạn",
+      lockPinPlaceholder: "Nhập mã PIN...",
+      lockUnlockBtn: "Mở khóa",
+      pinLocalNote: "Mã PIN được băm SHA-256 kèm salt cục bộ trong SQLite (không dùng Windows Hello).",
+      burnSessionSub: "Đóng toàn bộ tab hiện tại, xóa lịch sử, cookie, bộ nhớ đệm và mở một tab sạch",
+      burnSessionBtn: "Đốt sạch phiên ngay",
+      confirmBurnSession: "Xác nhận đốt sạch phiên?",
+      menuLockBrowser: "Khóa trình duyệt",
+      menuBurnSession: "Đốt sạch phiên (Burn)",
+      cmdLockBrowser: "Khóa trình duyệt bằng PIN",
+      cmdBurnSession: "Đốt sạch phiên ngay (Burn Session)",
+      autoUpdateAppLabel: "Tự động kiểm tra và tải bản cập nhật Ferox",
+      autoUpdateAppDesc: "Kiểm tra bản phát hành mới ở nền, xác minh SHA-256 và tự cài khi đóng trình duyệt",
+      updatePillLabel: "Cập nhật v{v}",
+      restartToUpdate: "Khởi động lại & cập nhật",
+      passwords: "Mật khẩu",
+      passwordsBtn: "Mật khẩu đã lưu",
+      pageTitlePasswords: "Quản lý mật khẩu — Ferox Browser",
+      pwTitle: "Quản lý mật khẩu",
+      pwSub: "Mật khẩu được mã hóa bằng Windows DPAPI trên thiết bị của bạn",
+      pwSearchPlaceholder: "Tìm theo trang web hoặc tài khoản...",
+      pwAddBtn: "Thêm mật khẩu",
+      pwSiteLabel: "Trang web (URL hoặc tên miền)",
+      pwUserLabel: "Tên đăng nhập / Email",
+      pwPassLabel: "Mật khẩu",
+      pwGenerateBtn: "Tạo mạnh",
+      pwSaveBtn: "Lưu",
+      pwCancelBtn: "Hủy",
+      pwEmpty: "Chưa có mật khẩu nào được lưu.",
+      pwFillBtn: "Điền",
+      pwCopyUser: "Chép tài khoản",
+      pwCopyPass: "Chép mật khẩu",
+      pwShowPass: "Hiện",
+      pwHidePass: "Ẩn",
+      pwEditBtn: "Sửa",
+      pwDeleteConfirm: "Xác nhận xóa?",
+      pwManageAll: "Quản lý tất cả mật khẩu",
+      pwSavePromptTitle: "Lưu mật khẩu cho {host}?",
+      pwUpdatePromptTitle: "Cập nhật mật khẩu cho {host}?",
+      pwDismissBtn: "Lúc khác",
+      pwNoSiteLogins: "Chưa có tài khoản đã lưu cho trang này.",
+      pwManageFromSettings: "Quản lý mật khẩu",
+      cmdPasswords: "Mở Trình quản lý mật khẩu",
     },
     en: {
       newTab: "New Tab",
@@ -572,7 +738,6 @@
       splitReset: "Reset 50 / 50 ratio",
       splitClose: "Close split view",
       splitWithTab: "Split with this tab",
-      splitActiveBadge: "In split view",
       workspaces: "Workspaces",
       switchWorkspace: "Switch workspace",
       createWorkspace: "New workspace",
@@ -581,7 +746,6 @@
       wsMoveTab: "Move to workspace",
       wsDelete: "Delete workspace",
       commandPalette: "Command Palette",
-      paletteShortcut: "Ctrl+K",
       palettePlaceholder: "Search tabs, commands, workspaces or bookmarks...",
       paletteEmpty: "No matching items found.",
       paletteSwitchTab: "Switch tab",
@@ -601,10 +765,7 @@
       permAsk: "Ask",
       permAllow: "Allow",
       permDeny: "Block",
-      clearSiteCookies: "Clear cookies for this site",
-      importFrom: "Import from {name}",
       importFromBrowserBtn: "Import from another browser...",
-      importHistoryFrom: "Import history from {name}",
       importHistoryBrowserBtn: "Import history from browser...",
       importHtml: "Import HTML",
       exportHtml: "Export HTML",
@@ -687,15 +848,12 @@
       cmdOpenMedia: "Open Media Controls",
       cmdToggleMiniplayer: "Toggle Video Miniplayer",
       mediaCycleTab: "Switch active media source",
-      autoPipLabel: "Auto-open Miniplayer on tab switch",
-      autoPipDesc: "Automatically pop playing video into Miniplayer when leaving its tab",
       cookieBannerLabel: "Block Cookie consent banners",
       cookieBannerDesc: "Hide annoying Cookie / GDPR consent popups on websites",
       copyCleanUrl: "Copy clean URL",
       cmdCopyCleanUrl: "Copy clean URL (strip tracking)",
       wsIsolatedLabel: "Isolated Cookie Container",
       wsContainerBadge: "Container",
-      glanceTip: "Tip: Hold Alt+Click any link for Glance quick preview",
       readerMode: "Reader Mode (Ctrl+Alt+R)",
       readerModeShort: "Reader Mode",
       cmdReaderMode: "Toggle Reader Mode",
@@ -730,7 +888,228 @@
       updVerifying: "Verifying update package...",
       updReady: "Ready to install",
       updError: "Update check failed",
+      personalizationTitle: "Personalization & Appearance",
+      personalizationSub: "Switch Dark/Light mode and pick a solid accent or multi-color gradient",
+      themeModeLabel: "Color Mode",
+      themeModeDesc: "Synchronizes browser chrome, internal pages, and Windows window frame",
+      themeDarkDesc: "Low-glare palette tuned for dark Mica",
+      themeLightDesc: "Crisp high-legibility palette for bright rooms",
+      accentColorLabel: "Accent Color",
+      accentColorDesc: "Applied to primary buttons, active tabs, progress bars, and media sliders",
+      accentSolidLabel: "Popular Solid Colors",
+      accentGradientLabel: "Multi-Color Gradients (2–3 stops)",
+      accentCobalt: "Cobalt Blue",
+      accentEmber: "Ember Orange",
+      accentEmerald: "Emerald",
+      accentViolet: "Violet",
+      accentRose: "Crimson Rose",
+      accentAmber: "Amber Gold",
+      accentCyan: "Arctic Cyan",
+      accentGraphite: "Graphite",
+      accentGradSunset: "Sunset Glow",
+      accentGradAurora: "Aurora",
+      accentGradMint: "Mint Lagoon",
+      accentGradPeach: "Warm Peach",
+      accentGradDusk: "Violet Dusk",
+      accentGradOcean: "Deep Ocean",
+      pageTitleNewtab: "New Tab — Ferox Browser",
+      pageTitleBookmarks: "Bookmarks — Ferox Browser",
+      pageTitleHistory: "History — Ferox Browser",
+      pageTitleDownloads: "Downloads — Ferox Browser",
+      pageTitleExtensions: "Extensions — Ferox Browser",
+      pageTitleAdblock: "Ferox AdBlock — Ferox Browser",
+      pageTitleSettings: "Settings — Ferox Browser",
+      pageTitleBlocked: "Security Warning — Ferox Browser",
+      blockedThreatTitle: "Dangerous site blocked",
+      blockedThreatDesc: "Ferox flagged this domain via phishing, malware, or cryptominer threat lists.",
+      blockedHttpsTitle: "Secure HTTPS connection unavailable",
+      blockedHttpsDesc: "HTTPS-Only mode is enabled, and this site could not load over an encrypted HTTPS connection.",
+      blockedCertTitle: "Your connection is not private (SSL/TLS)",
+      blockedCertDesc: "This site's security certificate is untrusted, expired, or does not match the domain.",
+      blockedTargetLabel: "Target URL",
+      blockedReasonLabel: "Warning details",
+      blockedIssuerLabel: "Certificate issuer",
+      blockedGoBack: "Go Back Safely",
+      blockedProceedRisk: "Proceed Anyway (Risk)",
+      dlPendingConfirm: "Needs Confirmation",
+      dlKeepBtn: "Keep file",
+      dlDiscardBtn: "Discard",
+      dlRiskDanger: "High risk",
+      dlRiskWarn: "Warning",
+      spoofWarningTitle: "Lookalike Domain Warning (IDN Punycode)",
+      spoofWarningDesc: "This host uses mixed or confusable characters that may impersonate another site.",
+      certErrorTitle: "SSL Certificate Error",
+      blockedPopupsTitle: "Blocked popups ({n})",
+      popupOpenBtn: "Open",
+      popupAllowAlwaysBtn: "Always allow",
+      siteJsLabel: "JavaScript",
+      clearSiteDataBtn: "Clear all cookies & site data",
+      omniboxWarningTooltip: "Security / lookalike domain warning — Click to inspect",
+      omniboxPopupsTooltip: "{n} blocked popup(s)",
+      secSectionTitle: "Security, Privacy & DNS over HTTPS",
+      secSectionSub: "Configure Zen-style DoH, HTTPS-Only, tracking protection, anti-fingerprinting, and PIN lock",
+      restartBannerText: "Some changes (DNS over HTTPS, WebRTC, or disabling Tracking Prevention) require restarting Ferox to take full effect.",
+      restartNowBtn: "Restart Now",
+      dohTitle: "DNS over HTTPS (DoH)",
+      dohSub: "Encrypt DNS lookups Zen-Browser style to prevent ISP snooping and DNS spoofing",
+      dohModeOff: "Off (System Default)",
+      dohModeOffDesc: "Use Windows or router DNS settings without DoH.",
+      dohModeDefault: "Default Protection",
+      dohModeDefaultDesc: "Upgrade automatically when your DNS resolver supports DoH.",
+      dohModeIncreased: "Increased Protection",
+      dohModeIncreasedDesc: "Prefer encrypted DNS using the selected provider below.",
+      dohModeMax: "Max Protection",
+      dohModeMaxDesc: "Strictly enforce DNS over HTTPS and fail closed instead of falling back to plaintext DNS.",
+      dohProviderLabel: "DoH Provider",
+      dohProviderCloudflare: "Cloudflare (1.1.1.1)",
+      dohProviderQuad9: "Quad9 (Malware Filter)",
+      dohProviderNextdns: "NextDNS",
+      dohProviderAdguard: "AdGuard DNS (Ad-blocking)",
+      dohProviderGoogle: "Google Public DNS",
+      dohProviderMullvad: "Mullvad DNS",
+      dohProviderCustom: "Custom URL...",
+      dohCustomUrlLabel: "Custom DoH Template URL (HTTPS)",
+      dohCustomUrlPlaceholder: "https://dns.example.com/dns-query",
+      dohCustomUrlHint: "Must start with https:// (takes effect after Save & Restart)",
+      dohActiveEndpoint: "Configured DoH endpoint",
+      httpsOnlyLabel: "HTTPS-Only Mode",
+      httpsOnlyDesc: "Automatically upgrade http:// links to https:// and warn when encryption fails",
+      phishingLabel: "Phishing, Malware & Cryptominer Shield",
+      phishingDesc: "Block known dangerous domains via URLhaus, Phishing Army & uBlock Badware before loading",
+      downloadGuardLabel: "Download Guard",
+      downloadGuardDesc: "Pause and ask confirmation for double extensions (.pdf.exe), executables, or insecure HTTP files",
+      popupBlockerLabel: "Popup Blocker",
+      popupBlockerDesc: "Block unsolicited popups opened without direct user interaction",
+      trackingPrevLabel: "WebView2 Tracking Prevention",
+      trackingPrevDesc: "Block third-party tracker scripts and storage according to level",
+      tpOff: "Off (Restart required)",
+      tpBasic: "Basic",
+      tpBalanced: "Balanced (Recommended)",
+      tpStrict: "Strict",
+      gpcLabel: "Send Global Privacy Control (Sec-GPC: 1)",
+      gpcDesc: "Signal websites not to sell or share your personal data",
+      antiFpLabel: "Anti-Fingerprinting Shield",
+      antiFpDesc: "Deterministic per-session noise for Canvas, AudioContext & hardware properties",
+      afpOff: "Off",
+      afpStandard: "Standard (Recommended)",
+      afpStrict: "Strict (Mask WebGL & Timers)",
+      webrtcLabel: "WebRTC IP Leak Protection",
+      webrtcDesc: "Disable non-proxied UDP candidates to protect VPN IP addresses (Restart required)",
+      autofillLabel: "Web Form Autofill",
+      autofillDesc: "Allow saving and suggesting form inputs on websites",
+      passwordSaveLabel: "Offer to Save Passwords",
+      passwordSaveDesc: "Disable if you prefer using an external password manager",
+      clearOnExitLabel: "Clear Browsing Data on Exit",
+      clearOnExitDesc: "Wipe history, cache, cookies & open tabs automatically when closing Ferox",
+      pinLockTitle: "Browser PIN Lock (Ctrl+Shift+L)",
+      pinLockSub: "Quickly lock the browser window behind a PIN screen",
+      pinStatusEnabled: "PIN Lock active",
+      pinStatusDisabled: "No PIN set",
+      pinCurrentLabel: "Current PIN",
+      pinNewLabel: "New PIN (4–16 characters)",
+      pinPlaceholder: "4–16 characters...",
+      pinSetBtn: "Set PIN",
+      pinChangeBtn: "Change PIN",
+      pinRemoveBtn: "Remove PIN",
+      pinStartupLabel: "Lock automatically on startup",
+      pinStartupDesc: "Require your PIN immediately whenever Ferox Browser launches",
+      lockNowBtn: "Lock Now",
+      lockScreenTitle: "Ferox Browser Locked",
+      lockScreenSub: "Enter your PIN to unlock your browsing session",
+      lockPinPlaceholder: "Enter PIN...",
+      lockUnlockBtn: "Unlock",
+      pinLocalNote: "PIN uses locally salted SHA-256 verification in SQLite (Windows Hello is not used).",
+      burnSessionSub: "Immediately close all tabs, wipe history, cookies & cache, and open a fresh tab",
+      burnSessionBtn: "Burn Session Now",
+      confirmBurnSession: "Confirm burn session?",
+      menuLockBrowser: "Lock Browser",
+      menuBurnSession: "Burn Session",
+      cmdLockBrowser: "Lock Browser with PIN",
+      cmdBurnSession: "Burn Session Now",
+      autoUpdateAppLabel: "Automatically check and download Ferox updates",
+      autoUpdateAppDesc: "Checks GitHub Releases in the background, verifies SHA-256, and installs on close",
+      updatePillLabel: "Update v{v}",
+      restartToUpdate: "Restart & Update",
+      passwords: "Passwords",
+      passwordsBtn: "Saved Passwords",
+      pageTitlePasswords: "Password Manager — Ferox Browser",
+      pwTitle: "Password Manager",
+      pwSub: "Credentials are encrypted locally with Windows DPAPI on your user account",
+      pwSearchPlaceholder: "Search by website or username...",
+      pwAddBtn: "Add Password",
+      pwSiteLabel: "Website (URL or domain)",
+      pwUserLabel: "Username / Email",
+      pwPassLabel: "Password",
+      pwGenerateBtn: "Generate",
+      pwSaveBtn: "Save",
+      pwCancelBtn: "Cancel",
+      pwEmpty: "No saved passwords yet.",
+      pwFillBtn: "Fill",
+      pwCopyUser: "Copy user",
+      pwCopyPass: "Copy password",
+      pwShowPass: "Show",
+      pwHidePass: "Hide",
+      pwEditBtn: "Edit",
+      pwDeleteConfirm: "Confirm delete?",
+      pwManageAll: "Manage all passwords",
+      pwSavePromptTitle: "Save password for {host}?",
+      pwUpdatePromptTitle: "Update saved password for {host}?",
+      pwDismissBtn: "Not now",
+      pwNoSiteLogins: "No saved logins for this site yet.",
+      pwManageFromSettings: "Manage passwords",
+      cmdPasswords: "Open Password Manager",
     },
+  };
+
+  window.FEROX_ACCENTS = [
+    { id: "cobalt", kind: "solid", nameKey: "accentCobalt", accentDark: "#3b82f6", fillDark: "#2563eb", hoverDark: "#1d4ed8", accentLight: "#2563eb", fillLight: "#2563eb", hoverLight: "#1d4ed8", softRgb: "59, 130, 246", stops: ["#3b82f6"] },
+    { id: "ember", kind: "solid", nameKey: "accentEmber", accentDark: "#fb923c", fillDark: "#ea580c", hoverDark: "#c2410c", accentLight: "#ea580c", fillLight: "#ea580c", hoverLight: "#c2410c", softRgb: "249, 115, 22", stops: ["#f97316"] },
+    { id: "emerald", kind: "solid", nameKey: "accentEmerald", accentDark: "#34d399", fillDark: "#059669", hoverDark: "#047857", accentLight: "#059669", fillLight: "#059669", hoverLight: "#047857", softRgb: "16, 185, 129", stops: ["#10b981"] },
+    { id: "violet", kind: "solid", nameKey: "accentViolet", accentDark: "#a78bfa", fillDark: "#7c3aed", hoverDark: "#6d28d9", accentLight: "#7c3aed", fillLight: "#7c3aed", hoverLight: "#6d28d9", softRgb: "139, 92, 246", stops: ["#8b5cf6"] },
+    { id: "rose", kind: "solid", nameKey: "accentRose", accentDark: "#fb7185", fillDark: "#e11d48", hoverDark: "#be123c", accentLight: "#e11d48", fillLight: "#e11d48", hoverLight: "#be123c", softRgb: "244, 63, 94", stops: ["#f43f5e"] },
+    { id: "amber", kind: "solid", nameKey: "accentAmber", accentDark: "#fbbf24", fillDark: "#d97706", hoverDark: "#b45309", accentLight: "#d97706", fillLight: "#d97706", hoverLight: "#b45309", softRgb: "245, 158, 11", stops: ["#f59e0b"] },
+    { id: "cyan", kind: "solid", nameKey: "accentCyan", accentDark: "#22d3ee", fillDark: "#0891b2", hoverDark: "#0e7490", accentLight: "#0891b2", fillLight: "#0891b2", hoverLight: "#0e7490", softRgb: "6, 182, 212", stops: ["#06b6d4"] },
+    { id: "graphite", kind: "solid", nameKey: "accentGraphite", accentDark: "#94a3b8", fillDark: "#475569", hoverDark: "#334155", accentLight: "#475569", fillLight: "#475569", hoverLight: "#334155", softRgb: "148, 163, 184", stops: ["#64748b"] },
+    { id: "grad_sunset", kind: "gradient", nameKey: "accentGradSunset", accentDark: "#fb923c", fillDark: "#ea580c", hoverDark: "#db2777", accentLight: "#ea580c", fillLight: "#ea580c", hoverLight: "#be185d", softRgb: "249, 115, 22", stops: ["#f97316", "#ec4899"] },
+    { id: "grad_aurora", kind: "gradient", nameKey: "accentGradAurora", accentDark: "#38bdf8", fillDark: "#2563eb", hoverDark: "#7c3aed", accentLight: "#0284c7", fillLight: "#2563eb", hoverLight: "#6d28d9", softRgb: "56, 189, 248", stops: ["#06b6d4", "#3b82f6", "#8b5cf6"] },
+    { id: "grad_mint", kind: "gradient", nameKey: "accentGradMint", accentDark: "#34d399", fillDark: "#059669", hoverDark: "#0284c7", accentLight: "#059669", fillLight: "#0d9488", hoverLight: "#1d4ed8", softRgb: "16, 185, 129", stops: ["#10b981", "#06b6d4", "#2563eb"] },
+    { id: "grad_peach", kind: "gradient", nameKey: "accentGradPeach", accentDark: "#fda4af", fillDark: "#e11d48", hoverDark: "#d97706", accentLight: "#e11d48", fillLight: "#e11d48", hoverLight: "#b45309", softRgb: "251, 113, 133", stops: ["#fb7185", "#f97316", "#f59e0b"] },
+    { id: "grad_dusk", kind: "gradient", nameKey: "accentGradDusk", accentDark: "#a78bfa", fillDark: "#7c3aed", hoverDark: "#db2777", accentLight: "#7c3aed", fillLight: "#6d28d9", hoverLight: "#be185d", softRgb: "139, 92, 246", stops: ["#6366f1", "#a855f7", "#ec4899"] },
+    { id: "grad_ocean", kind: "gradient", nameKey: "accentGradOcean", accentDark: "#38bdf8", fillDark: "#0284c7", hoverDark: "#0d9488", accentLight: "#0284c7", fillLight: "#0284c7", hoverLight: "#0f766e", softRgb: "14, 165, 233", stops: ["#0284c7", "#0ea5e9", "#14b8a6"] },
+  ];
+
+  window.FEROX_APPLY_APPEARANCE = (settings) => {
+    const isLight = settings?.theme === "light";
+    const lang = settings?.language === "en" ? "en" : "vi";
+    const accentId = settings?.accent_color || "cobalt";
+    const appearanceKey = `${isLight ? "light" : "dark"}|${accentId}|${lang}`;
+    if (window.__feroxLastAppearanceKey === appearanceKey) {
+      return null;
+    }
+    window.__feroxLastAppearanceKey = appearanceKey;
+    document.documentElement.lang = lang;
+    document.documentElement.dataset.theme = isLight ? "light" : "dark";
+    if (document.body) {
+      document.body.classList.toggle("theme-light", isLight);
+    }
+    const preset = window.FEROX_ACCENTS.find((a) => a.id === accentId) || window.FEROX_ACCENTS[0];
+    const rootStyle = document.documentElement.style;
+    const accent = isLight ? preset.accentLight : preset.accentDark;
+    const fill = isLight ? preset.fillLight : preset.fillDark;
+    const hover = isLight ? preset.hoverLight : preset.hoverDark;
+    rootStyle.setProperty("--accent", accent);
+    rootStyle.setProperty("--accent-fill", fill);
+    rootStyle.setProperty("--accent-hover", hover);
+    rootStyle.setProperty("--accent-soft", `rgba(${preset.softRgb}, ${isLight ? "0.12" : "0.17"})`);
+    rootStyle.setProperty("--border-focus", accent);
+    if (preset.stops.length > 1) {
+      rootStyle.setProperty("--accent-gradient", `linear-gradient(135deg, ${preset.stops.join(", ")})`);
+      rootStyle.setProperty("--accent-gradient-h", `linear-gradient(90deg, ${preset.stops.join(", ")})`);
+    } else {
+      rootStyle.setProperty("--accent-gradient", fill);
+      rootStyle.setProperty("--accent-gradient-h", `linear-gradient(90deg, ${accent}, ${accent})`);
+    }
+    return preset;
   };
 
   window.FEROX_T = (lang, key, vars) => {
@@ -758,5 +1137,79 @@
       return null;
     }
   };
-  window.feroxFaviconUrl = window.FEROX_FAVICON;
+
+  window.FEROX_SEND = (type, payload) => {
+    window.chrome.webview.postMessage(
+      payload === undefined ? { type } : { type, payload }
+    );
+  };
+
+  window.FEROX_ESC = (s) =>
+    String(s || "").replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    }[c]));
+
+  window.FEROX_DL_LABEL = (lang, state) => {
+    if (state === "pending_confirm") return window.FEROX_T(lang, "dlPendingConfirm");
+    if (state === "completed") return window.FEROX_T(lang, "dlCompleted");
+    if (state === "paused") return window.FEROX_T(lang, "dlPaused");
+    if (state === "interrupted") return window.FEROX_T(lang, "dlInterrupted");
+    return window.FEROX_T(lang, "dlInProgress");
+  };
+
+  window.FEROX_FMT_BYTES = (b) => {
+    if (!b || b <= 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB"];
+    let idx = 0;
+    let val = b;
+    while (val >= 1024 && idx < units.length - 1) {
+      val /= 1024;
+      idx++;
+    }
+    return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+  };
+
+  window.FEROX_FMT_MEDIA_TIME = (sec) => {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    const pad = (v) => String(v).padStart(2, "0");
+    return h > 0 ? `${h}:${pad(m)}:${pad(rem)}` : `${m}:${pad(rem)}`;
+  };
+
+  window.FEROX_EXTRACT_HOST = (url) => {
+    try {
+      if (url.startsWith("ferox://")) return url;
+      return new URL(url).hostname;
+    } catch {
+      return url;
+    }
+  };
+
+  window.FEROX_ARM_CONFIRM = (btn, confirmLabel, onConfirmed) => {
+    if (!btn) return;
+    let armed = false;
+    let timer = null;
+    const origHtml = btn.innerHTML;
+    btn.addEventListener("click", () => {
+      if (!armed) {
+        armed = true;
+        btn.classList.add("confirming");
+        btn.textContent = confirmLabel;
+        timer = setTimeout(() => {
+          armed = false;
+          btn.classList.remove("confirming");
+          btn.innerHTML = origHtml;
+        }, 3000);
+      } else {
+        clearTimeout(timer);
+        onConfirmed();
+      }
+    });
+  };
 })();

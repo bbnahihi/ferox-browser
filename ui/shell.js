@@ -1,8 +1,5 @@
-const send = (type, payload) => {
-  window.chrome.webview.postMessage(
-    payload === undefined ? { type } : { type, payload }
-  );
-};
+const send = window.FEROX_SEND;
+const esc = window.FEROX_ESC;
 
 const ICONS = window.FEROX_ICONS;
 const t = (key, vars) => window.FEROX_T(state?.settings?.language || "vi", key, vars);
@@ -13,6 +10,10 @@ let matchCase = false;
 let lastLang = null;
 let lastBmSignature = "";
 let lastExtSignature = "";
+let lastSidebarSig = "";
+let cachedBookmarks = [];
+let cachedExtensions = [];
+let cachedDownloads = [];
 let prevActiveTabId = null;
 let prevWasLoading = false;
 let prevBookmarked = false;
@@ -22,6 +23,7 @@ let prevReloadLoading = null;
 let prevLockKey = null;
 let prevStarState = null;
 let prevShieldPaused = null;
+let prevLocked = false;
 let loadFinishTimer = null;
 let omniboxInputTimer = null;
 let findInputTimer = null;
@@ -29,6 +31,8 @@ let findInputTimer = null;
 const el = (id) => document.getElementById(id);
 
 const dom = {
+  shellChrome: el("shellChrome"),
+  shellSidebar: el("shellSidebar"),
   btnToggleSidebar: el("btnToggleSidebar"),
   btnPinTopBar: el("btnPinTopBar"),
   btnBack: el("btnBack"),
@@ -38,6 +42,7 @@ const dom = {
   omniboxLock: el("omniboxLock"),
   omniboxInput: el("omniboxInput"),
   zoomPill: el("zoomPill"),
+  btnPasswords: el("btnPasswords"),
   btnReader: el("btnReader"),
   btnBookmark: el("btnBookmark"),
   btnSplitView: el("btnSplitView"),
@@ -53,6 +58,7 @@ const dom = {
   btnDownloads: el("btnDownloads"),
   downloadsIcon: el("downloadsIcon"),
   dlBadge: el("dlBadge"),
+  btnUpdateApp: el("btnUpdateApp"),
   btnMenu: el("btnMenu"),
   btnWinMin: el("btnWinMin"),
   btnWinMax: el("btnWinMax"),
@@ -67,6 +73,31 @@ const dom = {
   btnFindCase: el("btnFindCase"),
   btnFindClose: el("btnFindClose"),
   toast: el("toast"),
+  essentialsGrid: el("essentialsGrid"),
+  btnWorkspace: el("btnWorkspace"),
+  wsIcon: el("wsIcon"),
+  wsName: el("wsName"),
+  wsChevron: el("wsChevron"),
+  zenMediaBar: el("zenMediaBar"),
+  wsStrip: el("wsStrip"),
+  vtabsList: el("vtabsList"),
+  btnNewTab: el("btnNewTab"),
+  newTabIcon: el("newTabIcon"),
+  newTabLabel: el("newTabLabel"),
+  sbPrivate: el("sbPrivate"),
+  sbHistory: el("sbHistory"),
+  sbBookmarks: el("sbBookmarks"),
+  sbDownloads: el("sbDownloads"),
+  sbAdblock: el("sbAdblock"),
+  sbSettings: el("sbSettings"),
+  lockOverlay: el("lockOverlay"),
+  lockForm: el("lockForm"),
+  lockIcon: el("lockIcon"),
+  lockTitle: el("lockTitle"),
+  lockSub: el("lockSub"),
+  lockPinInput: el("lockPinInput"),
+  lockError: el("lockError"),
+  btnUnlock: el("btnUnlock"),
 };
 
 function triggerOneShotClass(node, cls) {
@@ -77,6 +108,7 @@ function triggerOneShotClass(node, cls) {
   node.addEventListener("animationend", () => node.classList.remove(cls), { once: true });
 }
 
+
 function initStaticIcons() {
   dom.btnToggleSidebar.innerHTML = ICONS.sidebar;
   dom.btnPinTopBar.innerHTML = ICONS.pin;
@@ -86,6 +118,7 @@ function initStaticIcons() {
   dom.btnHome.innerHTML = ICONS.home;
   dom.btnExtensionsDrawer.innerHTML = ICONS.puzzle;
   dom.mediaIcon.innerHTML = ICONS.media;
+  if (dom.btnPasswords) dom.btnPasswords.innerHTML = ICONS.key;
   dom.btnReader.innerHTML = ICONS.bookOpen;
   dom.btnSplitView.innerHTML = ICONS.split;
   dom.btnScreenshot.innerHTML = ICONS.camera;
@@ -98,12 +131,23 @@ function initStaticIcons() {
   dom.btnWinMin.innerHTML = ICONS.winMin;
   dom.btnWinMax.innerHTML = ICONS.winMax;
   dom.btnWinClose.innerHTML = ICONS.close;
+
+  dom.newTabIcon.innerHTML = ICONS.plus;
+  dom.wsChevron.innerHTML = ICONS.chevronDown;
+  dom.sbPrivate.innerHTML = ICONS.incognito;
+  dom.sbHistory.innerHTML = ICONS.clock;
+  dom.sbBookmarks.innerHTML = ICONS.star;
+  dom.sbDownloads.innerHTML = ICONS.download;
+  dom.sbAdblock.innerHTML = ICONS.shield;
+  dom.sbSettings.innerHTML = ICONS.settings;
+  if (dom.lockIcon) dom.lockIcon.innerHTML = ICONS.lock;
 }
 
 function applyLocalizedLabels(lang) {
   if (lang === lastLang) return;
   lastLang = lang;
   document.documentElement.lang = lang;
+
   dom.bookmarksBar.setAttribute("aria-label", t("bookmarksBarLabel"));
   dom.btnToggleSidebar.title = t("toggleSidebar");
   dom.btnToggleSidebar.setAttribute("aria-label", t("toggleSidebar"));
@@ -123,6 +167,10 @@ function applyLocalizedLabels(lang) {
   dom.btnMedia.setAttribute("aria-label", t("mediaBtn"));
   dom.btnSplitView.title = t("splitView");
   dom.btnSplitView.setAttribute("aria-label", t("splitView"));
+  if (dom.btnPasswords) {
+    dom.btnPasswords.title = t("passwordsBtn");
+    dom.btnPasswords.setAttribute("aria-label", t("passwordsBtn"));
+  }
   dom.btnReader.title = t("readerMode");
   dom.btnReader.setAttribute("aria-label", t("readerMode"));
   dom.btnScreenshot.title = t("screenshot");
@@ -147,20 +195,79 @@ function applyLocalizedLabels(lang) {
   dom.btnWinMin.setAttribute("aria-label", t("winMinimize"));
   dom.btnWinClose.title = t("winClose");
   dom.btnWinClose.setAttribute("aria-label", t("winClose"));
+
+  dom.essentialsGrid.setAttribute("aria-label", t("pinnedTabs"));
+  dom.vtabsList.setAttribute("aria-label", t("tabsListLabel"));
+  dom.btnWorkspace.title = t("workspaces");
+  dom.btnWorkspace.setAttribute("aria-label", t("workspaces"));
+  dom.wsStrip.setAttribute("aria-label", t("workspaces"));
+  dom.btnNewTab.title = t("newTabShortcut");
+  dom.btnNewTab.setAttribute("aria-label", t("newTabShortcut"));
+  dom.newTabLabel.textContent = t("newTab");
+  dom.sbPrivate.title = `${t("privateTab")} (Ctrl+Shift+N)`;
+  dom.sbPrivate.setAttribute("aria-label", t("privateTab"));
+  dom.sbHistory.title = `${t("history")} (Ctrl+H)`;
+  dom.sbHistory.setAttribute("aria-label", t("history"));
+  dom.sbBookmarks.title = `${t("bookmarks")} (Ctrl+Shift+O)`;
+  dom.sbBookmarks.setAttribute("aria-label", t("bookmarks"));
+  dom.sbDownloads.title = t("downloadsBtn");
+  dom.sbDownloads.setAttribute("aria-label", t("downloads"));
+  dom.sbAdblock.title = t("adblockShield");
+  dom.sbAdblock.setAttribute("aria-label", t("adblockShield"));
+  dom.sbSettings.title = t("settings");
+  dom.sbSettings.setAttribute("aria-label", t("settings"));
+  if (dom.lockTitle) dom.lockTitle.textContent = t("lockScreenTitle");
+  if (dom.lockSub) dom.lockSub.textContent = t("lockScreenSub");
+  if (dom.lockPinInput) {
+    dom.lockPinInput.placeholder = t("lockPinPlaceholder");
+    dom.lockPinInput.setAttribute("aria-label", t("lockPinPlaceholder"));
+  }
+  if (dom.btnUnlock) dom.btnUnlock.textContent = t("lockUnlockBtn");
 }
 
 function render(s) {
   state = s;
-  window.__feroxFaviconCache = s.faviconCache || s.favicon_cache || {};
+  const incomingFavs = s.favicon_cache;
+  if (incomingFavs && typeof incomingFavs === "object") {
+    window.__feroxFaviconCache = incomingFavs;
+  } else if (!window.__feroxFaviconCache) {
+    window.__feroxFaviconCache = {};
+  }
+  if (Array.isArray(s.bookmarks)) cachedBookmarks = s.bookmarks;
+  if (Array.isArray(s.extensions)) cachedExtensions = s.extensions;
+  if (Array.isArray(s.downloads)) cachedDownloads = s.downloads;
   const lang = s.settings.language === "en" ? "en" : "vi";
   const langChanged = lang !== lastLang;
-  document.body.classList.toggle("theme-light", s.settings.theme === "light");
-  document.body.classList.toggle("floating", Boolean(s.chrome_floating));
+
+  window.FEROX_APPLY_APPEARANCE(s.settings);
+
+  const chromeHeightCss = Number(s.shell_chrome_height ?? (s.settings.auto_hide_top_bar ? (s.chrome_floating ? 44 : 0) : 44));
+  const sidebarTopCss = s.settings.auto_hide_top_bar ? 0 : chromeHeightCss;
+  document.documentElement.style.setProperty("--shell-chrome-h", `${chromeHeightCss}px`);
+  document.documentElement.style.setProperty("--shell-sidebar-top", `${sidebarTopCss}px`);
+  dom.shellChrome.classList.toggle("hidden-top", chromeHeightCss <= 0);
+  dom.shellChrome.classList.toggle("floating-top", Boolean(s.chrome_floating));
+  dom.shellSidebar.classList.toggle("floating-side", Boolean(s.sidebar_floating));
+  dom.toast.classList.toggle("toast-sidebar", chromeHeightCss <= 0);
+
   applyLocalizedLabels(lang);
+  const locked = Boolean(s.is_locked);
+  if (dom.lockOverlay) {
+    dom.lockOverlay.hidden = !locked;
+    if (locked && !prevLocked) {
+      if (dom.lockError) dom.lockError.textContent = "";
+      if (dom.lockPinInput) {
+        dom.lockPinInput.value = "";
+        setTimeout(() => dom.lockPinInput?.focus(), 30);
+      }
+    }
+  }
+  prevLocked = locked;
   renderToolbar(s, langChanged);
   renderBookmarksBar(s);
   renderExtensions(s);
   dom.findBar.classList.toggle("visible", s.find_bar_open);
+  renderSidebar(s, lang);
 }
 
 function renderToolbar(s, langChanged) {
@@ -179,13 +286,29 @@ function renderToolbar(s, langChanged) {
   dom.btnSplitView.classList.toggle("pressed", splitActive);
   dom.btnSplitView.setAttribute("aria-pressed", splitActive ? "true" : "false");
 
-  const sidePanelOpen = Boolean(s.sidePanelOpen ?? s.side_panel_open);
+  const sidePanelOpen = Boolean(s.side_panel_open);
   dom.btnSidePanel.classList.toggle("active", sidePanelOpen);
   dom.btnSidePanel.setAttribute("aria-pressed", sidePanelOpen ? "true" : "false");
 
-  const readerActive = Boolean(s.readerModeActive ?? s.reader_mode_active);
+  const readerActive = Boolean(s.reader_mode_active);
   dom.btnReader.classList.toggle("active", readerActive);
   dom.btnReader.setAttribute("aria-pressed", readerActive ? "true" : "false");
+
+  const pendingUpdVer = s.pending_update_version || "";
+  if (dom.btnUpdateApp) {
+    dom.btnUpdateApp.hidden = !pendingUpdVer;
+    if (pendingUpdVer) {
+      dom.btnUpdateApp.innerHTML = `${ICONS.download}<span>${esc(t("updatePillLabel", { v: pendingUpdVer }))}</span>`;
+      dom.btnUpdateApp.title = t("restartToUpdate");
+    }
+  }
+
+  const sitePws = Array.isArray(s.active_site_passwords) ? s.active_site_passwords : [];
+  const hasPwPrompt = Boolean(s.pending_password_prompt);
+  if (dom.btnPasswords) {
+    dom.btnPasswords.hidden = !(hasPwPrompt || sitePws.length > 0);
+    dom.btnPasswords.classList.toggle("active", hasPwPrompt || sitePws.length > 0);
+  }
 
   const isMax = Boolean(s.is_maximized);
   if (prevMaximized !== isMax || langChanged) {
@@ -236,17 +359,24 @@ function renderToolbar(s, langChanged) {
     prevReloadLoading = isLoading;
   }
 
-  const lockKey = active.is_private
-    ? "private"
-    : active.url.startsWith("https://")
-      ? "https"
-      : active.url.startsWith("ferox://")
-        ? "internal"
-        : "info";
+  const hasWarn = Boolean(active.is_spoof_warning || active.cert_error);
+  const blockedPopupsCount = Array.isArray(active.blocked_popups) ? active.blocked_popups.length : 0;
+  const lockKey = hasWarn
+    ? "danger"
+    : active.is_private
+      ? "private"
+      : active.url.startsWith("https://")
+        ? "https"
+        : active.url.startsWith("ferox://")
+          ? "internal"
+          : "info";
   if (prevLockKey !== lockKey) {
     const lock = dom.omniboxLock;
     lock.className = "omnibox-lock";
-    if (lockKey === "private") {
+    if (lockKey === "danger") {
+      lock.innerHTML = ICONS.alert;
+      lock.classList.add("danger");
+    } else if (lockKey === "private") {
       lock.innerHTML = ICONS.incognito;
       lock.classList.add("private");
     } else if (lockKey === "https") {
@@ -258,6 +388,15 @@ function renderToolbar(s, langChanged) {
       lock.innerHTML = ICONS.info;
     }
     prevLockKey = lockKey;
+  }
+  const lockLabel = hasWarn
+    ? t("omniboxWarningTooltip")
+    : blockedPopupsCount > 0
+      ? `${t("siteInfo")} • ${t("omniboxPopupsTooltip", { n: blockedPopupsCount })}`
+      : t("siteInfo");
+  if (dom.omniboxLock.title !== lockLabel) {
+    dom.omniboxLock.title = lockLabel;
+    dom.omniboxLock.setAttribute("aria-label", lockLabel);
   }
 
   if (!omniboxFocused) {
@@ -326,7 +465,7 @@ function renderToolbar(s, langChanged) {
     dom.btnMedia.setAttribute("aria-label", mediaLabel);
   }
 
-  const activeDlCount = s.downloads.filter((d) => d.state === "in_progress").length;
+  const activeDlCount = cachedDownloads.filter((d) => d.state === "in_progress").length;
   const badge = dom.dlBadge;
   badge.textContent = activeDlCount > 0 ? String(activeDlCount) : "";
   badge.classList.toggle("active", activeDlCount > 0);
@@ -342,18 +481,18 @@ function renderBookmarksBar(s) {
   bar.classList.toggle("visible", s.settings.show_bookmarks_bar);
   if (!s.settings.show_bookmarks_bar) return;
 
-  const sig = s.bookmarks.slice(0, 20).map((b) => `${b.id}|${b.title}|${b.url}`).join(";;");
+  const sig = cachedBookmarks.slice(0, 20).map((b) => `${b.id}|${b.title}|${b.url}`).join(";;");
   if (sig === lastBmSignature) return;
   lastBmSignature = sig;
 
   bar.innerHTML = "";
   const frag = document.createDocumentFragment();
-  s.bookmarks.slice(0, 20).forEach((b) => {
+  cachedBookmarks.slice(0, 20).forEach((b) => {
     const pill = document.createElement("button");
     pill.type = "button";
     pill.className = "bm-pill";
 
-    const logoUrl = window.FEROX_FAVICON(b.url, 32);
+    const logoUrl = window.FEROX_FAVICON(b.url);
     if (logoUrl) {
       const img = document.createElement("img");
       img.src = logoUrl;
@@ -387,7 +526,7 @@ function createIconSpan(svgMarkup) {
 }
 
 function renderExtensions(s) {
-  const pinnedExts = s.extensions.filter((e) => e.enabled && e.pinned);
+  const pinnedExts = cachedExtensions.filter((e) => e.enabled && e.pinned);
   const sig = pinnedExts.map((e) => `${e.id}|${e.name}|${e.icon_data_url ? 1 : 0}`).join(";;");
   if (sig === lastExtSignature) return;
   lastExtSignature = sig;
@@ -443,6 +582,7 @@ dom.btnReload.addEventListener("click", () => {
 });
 dom.btnHome.addEventListener("click", () => send("Home"));
 dom.zoomPill.addEventListener("click", () => send("ZoomReset"));
+dom.btnPasswords?.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "passwords", 330, 260));
 dom.btnReader.addEventListener("click", () => send("ToggleReaderMode"));
 dom.btnBookmark.addEventListener("click", () => send("ToggleBookmark"));
 dom.omniboxLock.addEventListener("click", (e) => {
@@ -463,6 +603,7 @@ dom.btnShield.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget
 dom.btnExtensionsDrawer.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "extensions", 350, 390));
 dom.btnMedia.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "media", 380, 320));
 dom.btnDownloads.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "downloads", 360, 380));
+dom.btnUpdateApp?.addEventListener("click", () => send("ApplyPendingUpdate"));
 dom.btnMenu.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "menu", 295, 620));
 dom.btnWinMin.addEventListener("click", () => send("WindowMinimize"));
 dom.btnWinMax.addEventListener("click", () => send("WindowToggleMaximize"));
@@ -526,7 +667,6 @@ omni.addEventListener("keydown", (e) => {
   }
 });
 
-// Find bar
 const findInput = dom.findInput;
 const findStatus = dom.findStatus;
 findInput.addEventListener("focus", () => send("ChromeFocusChanged", { focused: true }));
@@ -579,6 +719,18 @@ dom.findBar.addEventListener("keydown", (e) => {
   }
 });
 
+dom.btnWorkspace.addEventListener("click", () => {
+  const r = dom.btnWorkspace.getBoundingClientRect();
+  send("OpenPopup", { kind: "workspaces", anchor_x: 10, anchor_y: r.bottom + 4, width: 300, height: 370 });
+});
+dom.btnNewTab.addEventListener("click", () => send("NewTab", { url: null, private: false }));
+dom.sbPrivate.addEventListener("click", () => send("NewTab", { url: null, private: true }));
+dom.sbHistory.addEventListener("click", () => send("OpenInternalPage", { page: "history" }));
+dom.sbBookmarks.addEventListener("click", () => send("OpenInternalPage", { page: "bookmarks" }));
+dom.sbDownloads.addEventListener("click", () => send("OpenInternalPage", { page: "downloads" }));
+dom.sbAdblock.addEventListener("click", () => send("OpenInternalPage", { page: "adblock" }));
+dom.sbSettings.addEventListener("click", () => send("OpenInternalPage", { page: "settings" }));
+
 window.chrome.webview.addEventListener("message", (ev) => {
   const msg = ev.data;
   if (!msg || !msg.type) return;
@@ -603,13 +755,28 @@ window.chrome.webview.addEventListener("message", (ev) => {
       findStatus.classList.add("miss");
     }
   }
+  if (msg.type === "UnlockResult") {
+    if (msg.payload?.ok) {
+      if (dom.lockError) dom.lockError.textContent = "";
+      if (dom.lockPinInput) dom.lockPinInput.value = "";
+    } else {
+      if (dom.lockError) dom.lockError.textContent = msg.payload?.message || "Incorrect PIN";
+      if (dom.lockPinInput) {
+        dom.lockPinInput.value = "";
+        dom.lockPinInput.focus();
+      }
+    }
+  }
   if (msg.type === "Toast") {
     const toastEl = dom.toast;
     toastEl.textContent = msg.payload.message;
-    toastEl.className = `toast show ${msg.payload.level || "info"}`;
+    toastEl.className = `toast show ${msg.payload.level || "info"}${Number(state?.shell_chrome_height ?? 1) <= 0 ? " toast-sidebar" : ""}`;
     clearTimeout(window.__toastTimer);
     window.__toastTimer = setTimeout(() => toastEl.classList.remove("show"), 3200);
   }
 });
 
-send("ChromeReady");
+dom.lockForm?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  send("UnlockBrowser", { pin: dom.lockPinInput?.value || "" });
+});

@@ -1,92 +1,332 @@
-# Ferox Browser
+<a id="readme-top"></a>
 
-Trình duyệt web viết bằng **Rust** trên Windows, sử dụng nhân **Chromium (Edge WebView2)**, tích hợp **AdBlock (`adblock-rust` — lõi của Brave)** ngay tầng mạng, hỗ trợ **Chrome/Edge Extensions (Manifest V3)** và tối ưu RAM bằng cơ chế **Ngủ đông tab (Tab Sleeping)**.
+<div align="center">
 
-## Tính năng chính
+  <h1>Ferox Browser</h1>
 
-- **Nhân Chromium chuẩn (Edge WebView2):** Tương thích đầy đủ HTML5/CSS3/JS, YouTube, web app hiện đại và DevTools (`F12`).
-- **AdBlock tích hợp (`adblock-rust`):**
-  - Chặn quảng cáo & tracker ở tầng mạng (`WebResourceRequested`) trước khi tải script/ảnh/iframe.
-  - Ẩn khung quảng cáo trống bằng bộ lọc thẩm mỹ CSS (`DOMContentLoaded`).
-  - Tự động tải và cập nhật **EasyList**, **EasyPrivacy**, **Peter Lowe's List**, **uBlock Origin Quick Fixes** kèm bộ lọc offline tích hợp sẵn.
-  - **YouTube AdBlock chuyên biệt:** cắt bỏ `adPlacements`/`playerAds`/`adSlots` và quảng cáo feed ngay trong dữ liệu trang trước khi render, bỏ qua popup chống AdBlock, đồng thời tự tắt tiếng & tua nhanh nếu gặp quảng cáo chèn luồng (SSAI).
-  - Quản lý whitelist theo tên miền, quy tắc tùy chỉnh (cú pháp Adblock Plus) và nhật ký chặn tại `ferox://adblock`.
-- **Hỗ trợ Chrome / Edge Extensions (Manifest V3):**
-  - Bật `AreBrowserExtensionsEnabled` ở tầng WebView2 Profile.
-  - Nạp **thư mục Unpacked** hoặc gói **`.zip` / `.crx`** tại `ferox://extensions` hoặc nút 🧩 trên thanh công cụ.
-  - Hiển thị icon extension đã ghim trên thanh công cụ và mở popup giao diện thật (`chrome-extension://<id>/<default_popup>`).
-  - Đi kèm extension mẫu để thử ngay: `sample-extensions\dark-boost` (bật/tắt chế độ nền tối cho mọi trang web).
-- **Quản lý Tab, Workspaces & Split View (kiểu Zen):**
-  - **Workspaces:** Phân tách tab theo từng không gian làm việc (tùy biến tên, icon, màu sắc), thanh chuyển nhanh ở đáy sidebar hoặc `Ctrl+Alt+Left/Right` & `Ctrl+1..9`.
-  - **Split View:** Chia đôi 2 tab song song (`Ctrl+Shift+S`, nút Split trên thanh công cụ, hoặc chuột phải lên tab) với thanh kéo điều chỉnh tỷ lệ và double-click để cân bằng 50/50.
-  - **Command Palette (`Ctrl+K` / `Ctrl+Shift+P`):** Tìm kiếm nhanh và nhảy thẳng sang tab đang mở ở mọi workspace, chuyển workspace, chạy lệnh trình duyệt hoặc mở dấu trang.
-  - **Tự động ẩn thanh địa chỉ & thanh dấu trang:** Mặc định ẩn gọn để tối đa diện tích trang web; rê chuột lên mép trên (`5px`) hoặc bấm `Ctrl+L` / `Ctrl+F` để trượt mượt xuống, bấm nút ghim hoặc `Ctrl+Alt+T` để cố định.
-  - **Media Controls chuẩn Zen & Video Miniplayer không viền (`Alt+P` / `Ctrl+Shift+M`):** Bộ điều khiển gọn đặt ngay ở đáy thanh tab bên trái (`#zenMediaBar`) gồm Play/Pause, Trước/Tiếp, Âm lượng (kéo hoặc lăn chuột) và **tự mở rộng thanh tua thời gian** khi rê chuột vào; khi tách video ra **Miniplayer (`Alt+P`)**, cửa sổ bỏ thanh tiêu đề trên để hiển thị **100% video tràn viền** bo góc, luôn nổi trên cùng (`Always-on-Top`), nhấn giữ kéo di chuyển từ bất kỳ vị trí nào trên Miniplayer, resize tự do 8 hướng và chỉ hiện HUD điều khiển/timeline khi rê chuột vào — trong khi phần còn lại của trang gốc vẫn hiển thị và tương tác bình thường (chỉ vùng phát video được thay bằng khung chờ Miniplayer kèm nút đưa về tab).
-  - Kéo thả sắp xếp tab, ghim tab, nhân đôi tab, tắt/bật tiếng tab, mở lại tab vừa đóng (`Ctrl+Shift+T`), **InPrivate (`Ctrl+Shift+N`)**, và **Tab Sleeping** tiết kiệm RAM.
-- **Tích hợp Windows & Quyền riêng tư:**
-  - **Single-Instance & Default Browser:** Mở liên kết từ ứng dụng ngoài (Discord, Zalo, Telegram...) hoặc tệp HTML/PDF cục bộ bay thẳng vào tab mới của cửa sổ đang chạy; đăng ký làm trình duyệt mặc định Windows ngay trong `ferox://settings`.
-  - **Site Info & Permissions:** Bấm biểu tượng bảo mật ở đầu thanh địa chỉ để cấu hình quyền Camera, Micrô, Vị trí, Thông báo, Bảng nhớ tạm theo từng trang hoặc xóa cookie riêng của trang đó.
-  - **Chuyển dữ liệu từ trình duyệt khác (tự phát hiện & có xin quyền):** Tự động quét Windows Registry (`StartMenuInternet`) kết hợp AppData để phát hiện trình duyệt đã cài và từng hồ sơ (**Zen Browser, Firefox, Cốc Cốc, Edge, Brave, Chrome, Comet nhiều profile, Vivaldi, Opera, Arc...**), tự định vị tệp `Bookmarks`, `History`, `places.sqlite`, hiển thị trước đường dẫn/dung lượng và luôn mở **hộp thoại cấp quyền** (xác thực cả ở UI lẫn backend) trước khi đọc bản sao tạm thời; hỗ trợ tại `ferox://settings`, `ferox://bookmarks`, `ferox://history`, cùng nhập/xuất Netscape Bookmarks HTML và xóa lịch sử/cookie/cache/site data.
-- **Đầy đủ tiện ích trình duyệt:**
-  - Lưu trữ cục bộ bằng **SQLite** (`%LOCALAPPDATA%\Ferox\FeroxBrowser\data\ferox.db`): Lịch sử, Dấu trang, Thanh dấu trang (`Ctrl+Shift+B`), Quản lý tải xuống (Tạm dừng/Tiếp tục/Hủy/Mở thư mục), Phiên làm việc.
-  - Tìm trong trang (`Ctrl+F`), Thu phóng (`Ctrl++` / `Ctrl+-` / `Ctrl+0`), Toàn màn hình (`F11` & video HTML5), In trang (`Ctrl+P`).
-  - Hỗ trợ Tiếng Việt (mặc định) và English, giao diện Tối/Sáng.
+  <p>
+    <strong>Windows desktop web browser written in Rust on Edge WebView2 with native <code>adblock-rust</code> filtering, Manifest V3 extensions, Windows DPAPI password storage, and silent installer auto-updates.</strong>
+  </p>
 
-## Tải bản phát hành (Releases)
+  <p>
+    <a href="https://github.com/bbnahihi/ferox-browser/releases/latest">
+      <img src="https://img.shields.io/badge/Version-1.0.0-blue?style=flat-square" alt="Version 1.0.0">
+    </a>
+    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64)-0078D6?style=flat-square" alt="Platform Windows 10/11 x64">
+    <img src="https://img.shields.io/badge/Rust-Edition%202021-orange?style=flat-square" alt="Rust Edition 2021">
+  </p>
 
-Tải cho Windows 10/11 (x64) tại [GitHub Releases](https://github.com/bbnahihi/ferox-browser/releases/latest):
-- **Bộ cài đặt Windows (Khuyên dùng):** `FeroxBrowser-Setup-1.0.0-windows-x64.exe` (tự tạo lối tắt Start Menu/Desktop, đăng ký Windows Default Apps và hỗ trợ gỡ cài đặt chuẩn).
-- **Bản chạy ngay (Portable):** `ferox-browser-v1.0.0-windows-x64.exe` hoặc `ferox-browser-v1.0.0-windows-x64.zip` (kèm extension mẫu), cùng tệp kiểm tra `SHA256SUMS.txt`.
+  <p>
+    <a href="#about-the-project">About</a> ·
+    <a href="#quickstart--installation">Quickstart &amp; Installation</a> ·
+    <a href="#usage-patterns">Usage Patterns</a> ·
+    <a href="#architecture--internals">Architecture</a> ·
+    <a href="https://github.com/bbnahihi/ferox-browser/releases/latest">Releases</a> ·
+    <a href="https://github.com/bbnahihi/ferox-browser/issues">Report Issue</a>
+  </p>
 
-## Cách build và chạy
+</div>
 
-Yêu cầu: Windows 10/11 (đã có sẵn Edge WebView2 Runtime) và Rust toolchain (`x86_64-pc-windows-msvc`).
+---
 
-```powershell
-# Chạy unit tests
-cargo test
+## Table of Contents
 
-# Build bản tối ưu (Release)
-cargo build --release
+- [About The Project](#about-the-project)
+  - [Key Capabilities](#key-capabilities)
+- [Requirements & Prerequisites](#requirements--prerequisites)
+  - [Host & OS Compatibility](#host--os-compatibility)
+  - [Runtimes & Toolchain Constraints](#runtimes--toolchain-constraints)
+  - [External Dependencies & Services](#external-dependencies--services)
+- [Quickstart & Installation](#quickstart--installation)
+  - [Installer Download (Windows x64)](#installer-download-windows-x64)
+  - [Building from Source](#building-from-source)
+- [Usage Patterns](#usage-patterns)
+  - [CLI Invocation](#cli-invocation)
+  - [Internal Pages](#internal-pages)
+  - [Trying the Sample MV3 Extension](#trying-the-sample-mv3-extension)
+  - [Keyboard Shortcuts](#keyboard-shortcuts)
+- [Architecture & Internals](#architecture--internals)
+  - [Repository Topology](#repository-topology)
+  - [Internal Execution Lifecycle](#internal-execution-lifecycle)
+  - [Data Paths & Credential Storage](#data-paths--credential-storage)
+- [Verification & Testing](#verification--testing)
+- [Troubleshooting / FAQ](#troubleshooting--faq)
+- [Versioning & Releases](#versioning--releases)
 
-# Khởi chạy trình duyệt
-.\target\release\ferox-browser.exe
+---
 
-# (Tùy chọn) Đóng gói bộ cài đặt Windows bằng Inno Setup 6
-iscc installer\ferox-browser.iss
+## About The Project
+
+Ferox Browser is a native Win32 desktop shell built in Rust that embeds Microsoft Edge WebView2 (`webview2-com` `0.39.1`) for Chromium rendering while keeping browser chrome, tab state, ad filtering, credential storage, and update delivery in local Rust modules.
+
+Instead of bundling a separate Chromium binary or delegating storage and content filtering exclusively to browser extensions, Ferox intercepts network requests in `WebResourceRequested` via `adblock` (`0.13.7`), persists state in a local SQLite WAL database (`rusqlite` `0.32`), encrypts saved passwords with Windows DPAPI (`CryptProtectData` / `CryptUnprotectData`), and delivers updates through a silent Inno Setup installer verified against `SHA256SUMS.txt`.
+
+```
++-----------------------------------------------------------------------------+
+|                        Win32 Host (src/window/)                             |
+|            BrowserWindow + Single-Instance IPC (WM_COPYDATA)                |
++--------------------------------------+--------------------------------------+
+                                       |
+                                       v
++-----------------------------------------------------------------------------+
+|                         BrowserApp (src/app/)                               |
+|     Tabs, Workspaces, Split View, Popups, Media Bar, Commands & Events      |
++-------+-------------------+----------------------+-------------------+------+
+        |                   |                      |                   |
+        v                   v                      v                   v
++---------------+   +---------------+   +--------------------+   +------------+
+| WebView2 Host |   | AdblockEngine |   | SQLite WAL + DPAPI |   | Updater    |
+| src/webview/  |   | adblock 0.13  |   | src/storage/       |   | src/       |
+| ui/shell.html |   | + YouTube JS  |   | src/security.rs    |   | updater.rs |
+| ui/popup.html |   | + MV3 Ext.    |   | (%LOCALAPPDATA%)   |   | SHA-256 +  |
+| Content Tabs  |   | src/extensions|   |                    |   | Inno Setup |
++---------------+   +---------------+   +--------------------+   +------------+
 ```
 
-## Thử nhanh Extension mẫu
+### Key Capabilities
 
-1. Mở Ferox Browser, nhấn biểu tượng 🧩 trên thanh công cụ (hoặc mở `ferox://extensions`).
-2. Nhấn **Nạp thư mục Unpacked** và chọn thư mục `sample-extensions\dark-boost`.
-3. Nhấn icon **Dark Boost** trên thanh công cụ để bật/tắt nền tối trên bất kỳ trang web nào.
+- **Chromium Rendering (`webview2-com` `0.39.1`)**: Hosts Edge WebView2 tabs with DevTools (`F12`), HTML5/CSS3/JS support, zoom controls, printing (`Ctrl+P`), and per-site permission and cookie management.
+- **Network & Cosmetic AdBlock (`adblock` `0.13.7`)**: Evaluates subresources in `WebResourceRequested`, injects cosmetic CSS rules on page load, ships offline baseline filters in `assets/default_filters.txt`, and refreshes 8 built-in filter lists (`EasyList`, `EasyPrivacy`, `Peter Lowe's Ad & Tracking List`, `uBlock Origin Quick Fixes`, `EasyList Cookie`, `URLHaus Malware Filter`, `Phishing Army Blocklist`, and `uBlock Origin Badware Risks`). Dedicated YouTube handling (`src/scripts/youtube_adblock.js`) strips `adPlacements`, `playerAds`, and `adSlots` payloads and mutes/fast-forwards SSAI streams. Whitelists, custom Adblock Plus rules, and blocked logs live at `ferox://adblock`.
+- **Chrome & Edge Extensions (Manifest V3)**: Enables `AreBrowserExtensionsEnabled` on the WebView2 profile, installs unpacked folders or `.zip`/`.crx` archives via `ferox://extensions`, displays pinned extension icons on the toolbar, and opens `chrome-extension://<id>/<default_popup>`. Includes `sample-extensions/dark-boost`.
+- **Password Manager (`ferox://passwords` & `src/security.rs`)**: Encrypts stored passwords per Windows user with DPAPI (`CryptProtectData` / `CryptUnprotectData` using `CRYPTPROTECT_UI_FORBIDDEN`, stored as `dpapi:<base64>`) inside SQLite table `saved_passwords`. WebView2's native password prompt is disabled; `src/scripts/password_bridge.js` captures login submissions on non-private tabs, derives the origin exclusively from WebView2 `Source`, omits plaintext passwords from `BrowserStateSnapshot`, and autofills forms only when the active tab matches the stored origin.
+- **Workspaces, Split View & Tab Sleeping**: Organizes vertical tabs into custom Workspaces (`Ctrl+Alt+Left` / `Ctrl+Alt+Right`), renders two tabs side by side in Split View (`Ctrl+Shift+S`), auto-hides top chrome (`Ctrl+Alt+T`), and exposes Command Palette (`Ctrl+K` / `Ctrl+Shift+P`), Side Panel (`Ctrl+Alt+P`), Reader Mode (`Ctrl+Alt+R`), Glance link preview, Clean URL copy (`Ctrl+Shift+C`), InPrivate tabs (`Ctrl+Shift+N`), Browser Lock (`Ctrl+Shift+L`), and automatic sleeping for inactive tabs.
+- **Frameless Video Miniplayer & Media Bar**: Controls playback and volume from `#zenMediaBar` at the bottom of the sidebar (`Ctrl+Shift+M`) or detaches active video into a borderless Always-on-Top Miniplayer (`Alt+P`) supporting drag-anywhere movement, 8-edge resizing, and hover HUD/timeline controls while the source page remains interactive.
+- **Silent Automatic Updates (`src/updater.rs` & `installer/ferox-browser.iss`)**: Checks GitHub Releases 8 seconds after launch and every 6 hours when `auto_update_app` is enabled, downloads the installer, verifies its SHA-256 hash against `SHA256SUMS.txt`, and executes Inno Setup silently (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS`, adding `/relaunch=1` when applying immediately or omitting it to apply quietly on window exit).
+- **Windows Integration & Browser Importer**: Enforces single-instance execution via Win32 mutex and forwards external URLs or local files over `WM_COPYDATA` (`src/os_integration.rs`). Registers under Windows Default Apps and discovers profiles via Registry (`StartMenuInternet`) and AppData (`src/importer/`) for Zen, Firefox, Cốc Cốc, Edge, Brave, Chrome, Comet, Vivaldi, Opera, and Arc, requiring explicit confirmation before reading temporary file copies. Supports Netscape Bookmarks HTML import/export.
+- **Local Persistence & Bilingual Interface**: Stores history, bookmarks, downloads, workspaces, sessions, web panels, and credentials in `%LOCALAPPDATA%\Ferox\FeroxBrowser\data\ferox.db` (SQLite WAL mode) with Vietnamese (default) and English translations and Dark/Light themes.
 
-## Phím tắt
+---
 
-| Phím tắt | Chức năng |
+## Requirements & Prerequisites
+
+### Host & OS Compatibility
+
+- **Operating System**: Windows 10 or Windows 11 (`x64` / `x64compatible`, per `installer/ferox-browser.iss`).
+- **WebView2 Runtime**: Microsoft Edge WebView2 Evergreen Runtime (preinstalled on Windows 11 and most updated Windows 10 installations).
+
+### Runtimes & Toolchain Constraints
+
+Needed only when building Ferox Browser or its Windows installer from source:
+
+| Tool / Component | Constraint / Version | Purpose & Source Reference |
+| :--- | :--- | :--- |
+| **Rust Toolchain** | Edition `2021`, `x86_64-pc-windows-msvc` | Compiles `ferox-browser.exe` (`Cargo.toml` -> `edition = "2021"`) |
+| **Windows 10/11 SDK (`rc.exe`)** | Optional (`x64\rc.exe`) | Compiles `assets/ferox.ico` into `.exe` resource via `build.rs` (skips with a Cargo warning if absent) |
+| **Inno Setup 6 (`ISCC.exe`)** | Optional (Packaging only) | Compiles `installer/ferox-browser.iss` into `FeroxBrowser-Setup-1.0.0-windows-x64.exe` |
+| **Node.js** | Optional (Syntax checks) | Runs `node --check` against `ui/*.js` and `src/scripts/*.js` |
+
+### External Dependencies & Services
+
+| Dependency | Protocol / Type | Criticality | Offline / Failure Behavior |
+| :--- | :--- | :--- | :--- |
+| **Microsoft Edge WebView2 Runtime** | Local COM (`webview2-com` `0.39.1`) | Hard | Application exits cleanly if WebView2 environment creation fails |
+| **GitHub Releases API** (`api.github.com/repos/bbnahihi/ferox-browser/releases/latest`) | HTTPS REST (`ureq` `2`) | Soft | Update check reports failure without interrupting browsing |
+| **AdBlock Filter Hosts** (`easylist.to`, `pgl.yoyo.org`, `ublockorigin.github.io`, `secure.fanboy.co.nz`, `malware-filter.gitlab.io`, `phishing.army`) | HTTPS (`ureq` `2`) | Soft | Uses cached lists on disk and embedded `assets/default_filters.txt` |
+
+---
+
+## Quickstart & Installation
+
+### Installer Download (Windows x64)
+
+Ferox Browser is distributed as an installer-only package at [GitHub Releases](https://github.com/bbnahihi/ferox-browser/releases/latest):
+
+1. Download `FeroxBrowser-Setup-1.0.0-windows-x64.exe` and `SHA256SUMS.txt`.
+2. Verify the installer digest in PowerShell before launching:
+   ```powershell
+   Get-FileHash .\FeroxBrowser-Setup-1.0.0-windows-x64.exe -Algorithm SHA256
+   Get-Content .\SHA256SUMS.txt
+   ```
+3. Run `FeroxBrowser-Setup-1.0.0-windows-x64.exe`. The installer defaults to per-user installation (`PrivilegesRequired=lowest`, with an optional prompt for all-user installation), creates Start Menu and optional Desktop shortcuts, registers Windows Default Apps entries, and enables silent background updates.
+
+### Building from Source
+
+1. **Clone the repository:**
+   ```powershell
+   git clone https://github.com/bbnahihi/ferox-browser.git
+   cd ferox-browser
+   ```
+
+2. **Run tests and build the release binary:**
+   ```powershell
+   cargo test
+   cargo build --release
+   .\target\release\ferox-browser.exe
+   ```
+
+3. **(Optional) Package the Windows installer with Inno Setup 6:**
+   ```powershell
+   iscc installer\ferox-browser.iss
+   # Output: target\dist\FeroxBrowser-Setup-1.0.0-windows-x64.exe
+   ```
+
+---
+
+## Usage Patterns
+
+### CLI Invocation
+
+Parsed by `src/os_integration.rs::parse_cli_args` and `src/main.rs::resolve_data_dir`:
+
+```powershell
+# Launch or forward URLs / local files (.html, .pdf, .svg, .webp) to the running instance
+.\target\release\ferox-browser.exe https://example.com .\sample.html
+
+# Launch an isolated development instance using the data-dev directory and dev window class
+.\target\release\ferox-browser.exe --dev
+```
+
+### Internal Pages
+
+Registered in `src/urls.rs::INTERNAL_PAGES` and mapped from `ferox://<slug>` to `https://ferox.internal/<slug>.html`:
+
+| URL | Purpose |
 | :--- | :--- |
-| `Ctrl+T` | Mở tab mới |
-| `Ctrl+W` | Đóng tab hiện tại |
-| `Ctrl+Shift+T` | Mở lại tab vừa đóng |
-| `Ctrl+Shift+N` | Mở tab riêng tư (InPrivate) |
-| `Ctrl+K` / `Ctrl+Shift+P` | Mở Bảng lệnh nhanh (Command Palette) |
-| `Ctrl+Shift+S` | Bật / tắt Chia đôi màn hình (Split View) |
-| `Ctrl+Alt+S` | Ẩn / hiện thanh tab bên |
-| `Ctrl+Alt+T` | Ghim / tự động ẩn thanh địa chỉ & thanh dấu trang |
-| `Ctrl+Shift+M` | Mở bảng Điều khiển Media toàn trình duyệt |
-| `Alt+P` | Bật / tắt Video Miniplayer nổi trên cùng |
-| `Ctrl+Alt+Left` / `Ctrl+Alt+Right` | Chuyển Workspace trước / tiếp theo |
-| `Ctrl+1` .. `Ctrl+9` | Nhảy nhanh tới tab thứ 1–9 (hoặc tab cuối) |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Chuyển tab tiếp theo / trước đó |
-| `Ctrl+L` | Chọn thanh địa chỉ |
-| `Ctrl+F` | Tìm kiếm trong trang |
-| `Ctrl+D` | Lưu / xóa dấu trang hiện tại |
-| `Ctrl+Shift+B` | Ẩn / hiện thanh dấu trang |
-| `Ctrl+H` / `Ctrl+J` | Mở Lịch sử / Tải xuống |
-| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Phóng to / Thu nhỏ / Đặt lại 100% |
-| `F5` / `Ctrl+R` | Tải lại trang |
-| `F11` | Toàn màn hình |
-| `F12` / `Ctrl+Shift+I` | Mở DevTools |
-| `Alt+Left` / `Alt+Right` | Quay lại / Tiến tới |
-| `Esc` | Đóng popup / thanh tìm kiếm / thoát toàn màn hình |
+| `ferox://newtab` | New Tab page and search box |
+| `ferox://adblock` | Filter lists, custom rules, domain whitelist, and blocked request log |
+| `ferox://extensions` | MV3 extension installer (Unpacked / `.zip` / `.crx`) and toolbar pinning |
+| `ferox://history` | Browsing history search, deletion, and browser import |
+| `ferox://bookmarks` | Bookmark manager, Netscape HTML import/export, and bookmarks bar toggle |
+| `ferox://downloads` | Download queue with pause, resume, cancel, and folder reveal |
+| `ferox://passwords` | DPAPI-encrypted credential manager, password generator, and origin editor |
+| `ferox://settings` | General settings, privacy/cookie cleanup, browser importer, and updater |
+
+### Trying the Sample MV3 Extension
+
+1. Click the Extensions button on the toolbar or navigate to `ferox://extensions`.
+2. Select **Load Unpacked** (`Nạp thư mục Unpacked`) and choose `sample-extensions\dark-boost`.
+3. Pin or click the **Dark Boost** toolbar icon to toggle high-contrast dark mode on websites.
+
+### Keyboard Shortcuts
+
+Defined in `src/shortcuts.rs::match_shortcut`:
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+T` | Open a new tab |
+| `Ctrl+W` | Close current tab |
+| `Ctrl+Shift+T` | Reopen last closed tab |
+| `Ctrl+Shift+N` | Open InPrivate tab |
+| `Ctrl+Shift+L` | Lock browser |
+| `Ctrl+K` / `Ctrl+Shift+P` | Open Command Palette |
+| `Ctrl+Shift+S` | Toggle Split View |
+| `Ctrl+Alt+S` | Toggle vertical sidebar |
+| `Ctrl+Alt+T` | Toggle auto-hide top toolbar |
+| `Ctrl+Alt+P` | Toggle Side Panel |
+| `Ctrl+Alt+R` | Toggle Reader Mode |
+| `Ctrl+Shift+X` | Capture screenshot |
+| `Ctrl+Shift+M` | Open Media Controls popup |
+| `Ctrl+Shift+C` | Copy cleaned URL (strips tracking parameters) |
+| `Alt+P` | Toggle borderless Video Miniplayer |
+| `Ctrl+Alt+Left` / `Ctrl+Alt+Right` | Switch to previous / next Workspace |
+| `Ctrl+1` .. `Ctrl+9` | Switch to tab 1–9 |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycle tabs forward / backward |
+| `Ctrl+L` | Focus omnibox |
+| `Ctrl+F` | Find in page |
+| `Ctrl+D` | Toggle bookmark for active tab |
+| `Ctrl+Shift+O` | Open `ferox://bookmarks` |
+| `Ctrl+Shift+B` | Toggle bookmarks bar |
+| `Ctrl+H` / `Ctrl+J` | Open `ferox://history` / `ferox://downloads` |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / Zoom out / Reset zoom |
+| `Ctrl+P` | Print page |
+| `F5` / `Ctrl+R` | Reload active tab |
+| `F11` | Toggle fullscreen |
+| `F12` / `Ctrl+Shift+I` | Open DevTools |
+| `Alt+Left` / `Alt+Right` | Navigate back / forward |
+| `Esc` | Dismiss active popup, find bar, or fullscreen |
+
+---
+
+## Architecture & Internals
+
+### Repository Topology
+
+```
+.
+├── assets/
+│   ├── default_filters.txt       # Embedded offline fallback AdBlock filter rules
+│   └── ferox.ico                 # Application & installer icon embedded via build.rs
+├── installer/
+│   └── ferox-browser.iss         # Inno Setup 6 script producing the x64 Windows installer
+├── sample-extensions/
+│   └── dark-boost/               # Sample Manifest V3 extension
+├── src/
+│   ├── app/                      # Core controller: tabs, workspaces, panels, popups, events, commands
+│   ├── importer/                 # Registry/AppData browser discovery, SQLite/JSON readers, HTML codec
+│   ├── scripts/                  # Injected JS bridges (AdBlock, YouTube, Media, Password, Glance, Reader)
+│   ├── storage/                  # SQLite WAL persistence (schema, browsing data, saved_passwords)
+│   ├── webview/                  # WebView2 environment creation, lifecycle, MV3 & privacy setup
+│   ├── window/                   # Win32 window creation, DPI layout, chrome header, overlays, dialogs
+│   ├── adblock_engine.rs         # adblock-rust engine compilation, list updater, threat engine
+│   ├── extensions.rs             # Unpacked / ZIP / CRX extension extraction and manifest parsing
+│   ├── ipc.rs                    # UiCommand enums and BrowserStateSnapshot payloads
+│   ├── security.rs               # Windows DPAPI encryption/decryption and password autofill scripts
+│   ├── shortcuts.rs              # Keyboard shortcut mapping
+│   ├── ui_assets.rs              # Extracts embedded ui/ assets to disk for ferox.internal hosting
+│   ├── updater.rs                # GitHub Releases check, SHA-256 verification, silent installer launch
+│   └── main.rs                   # Entry point, single-instance lock, initialization, Win32 message loop
+├── ui/                           # Internal HTML/CSS/JS bundles served on ferox.internal
+├── app.manifest                  # DPI-awareness and Windows compatibility manifest
+├── build.rs                      # Embeds app.manifest and assets/ferox.ico via rc.exe
+└── Cargo.toml                    # Package metadata (version 1.0.0) and crate dependencies
+```
+
+### Internal Execution Lifecycle
+
+<details>
+  <summary><strong>Click to trace startup and event flow from <code>src/main.rs</code></strong></summary>
+
+1. **CLI & Single Instance (`src/os_integration.rs`)**: `parse_cli_args` extracts `--dev`, URLs, and local file paths; `acquire_single_instance` either claims the instance mutex or forwards startup arguments over `WM_COPYDATA` (`COPYDATA_OPEN_URLS`) to an existing window and exits.
+2. **Storage & UI Extraction (`src/storage/`, `src/ui_assets.rs`)**: Initializes `%LOCALAPPDATA%\Ferox\FeroxBrowser\data\ferox.db` (or `data-dev` under `--dev`) in SQLite WAL mode, loads `BrowserSettings`, and writes embedded `ui/` assets to disk for the virtual host.
+3. **Parallel AdBlock & WebView2 Setup**: `AdblockEngine::from_init_config` compiles filter lists on a background thread while `create_environment` initializes the Edge WebView2 environment and main `BrowserWindow` (`CreateWindowExW`).
+4. **Application Loop (`src/app/`)**: Restores tabs/workspaces/extensions/pinned panels, starts `TIMER_AUTO_UPDATE` (8 seconds initial delay, 6-hour interval when `auto_update_app` is enabled), and pumps Win32 messages alongside `mpsc::Receiver<AppEvent>`.
+5. **Shutdown**: Saves session state and settings; if `pending_update_installer` was staged by background auto-update, runs `launch_silent_installer` without `/relaunch=1` to upgrade silently after close.
+
+</details>
+
+### Data Paths & Credential Storage
+
+- **SQLite Database**: `%LOCALAPPDATA%\Ferox\FeroxBrowser\data\ferox.db` (tables for settings, bookmarks, history, downloads, workspaces, sessions, web panels, custom rules, filter list preferences, extensions, and `saved_passwords`).
+- **WebView2 Profile**: `%LOCALAPPDATA%\Ferox\FeroxBrowser\data\profile\` (isolated to `data-dev\` when `--dev` is passed).
+- **AdBlock Cache**: `%LOCALAPPDATA%\Ferox\FeroxBrowser\data\adblock\`.
+- **Credential Protection (`src/security.rs`)**: Passwords are encrypted using `CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN` and stored with a `dpapi:` Base64 prefix. Decryption via `CryptUnprotectData` happens on demand for `ferox://passwords`, clipboard copy, or `FillSavedPassword` after verifying `url_origin(&tab.url) == item.origin`.
+
+---
+
+## Verification & Testing
+
+Run the full verification suite locally before tagging or building a release:
+
+```powershell
+# 1. Run Rust unit tests
+cargo test
+
+# 2. Enforce Clippy lints with warnings treated as errors
+cargo clippy --all-targets -- -D warnings
+
+# 3. Validate syntax across all UI and injected scripts (optional, requires Node.js)
+Get-ChildItem ui\*.js, src\scripts\*.js | ForEach-Object { node --check $_.FullName }
+
+# 4. Build optimized release executable
+cargo build --release
+```
+
+---
+
+## Troubleshooting / FAQ
+
+| Symptom | Likely Cause | Fix / Action |
+| :--- | :--- | :--- |
+| **Browser exits immediately with WebView2 error** | Microsoft Edge WebView2 Runtime is missing or corrupted | Install the Microsoft Edge WebView2 Evergreen Runtime (`x64`) |
+| **Build warning: `rc.exe not found ... skipping ferox.ico resource embedding`** | Windows SDK `rc.exe` is not on `PATH` or under `Windows Kits\10\bin\*\x64\` | Install Windows 10/11 SDK to embed the `.exe` icon; compilation still succeeds without it |
+| **Auto-update does not download or reports checksum mismatch** | Release lacks `FeroxBrowser-Setup-<version>-windows-x64.exe` or `SHA256SUMS.txt` has a UTF-8 BOM / wrong hash | Ensure `SHA256SUMS.txt` is UTF-8 without BOM and matches `Get-FileHash <installer> -Algorithm SHA256` |
+| **Saved passwords fail to appear or decrypt after copying `ferox.db` to another PC/user** | Windows DPAPI binds encryption keys to the local Windows user credentials | Export/re-enter passwords manually; encrypted rows in `saved_passwords` are non-portable across different Windows accounts |
+
+---
+
+## Versioning & Releases
+
+- **Current Version**: `1.0.0` (defined in `Cargo.toml` and `installer/ferox-browser.iss`).
+- **Release Format**: Windows x64 installer (`FeroxBrowser-Setup-1.0.0-windows-x64.exe`) paired with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/bbnahihi/ferox-browser/releases).
+
+<p align="right">(<a href="#readme-top">↑ Back to Top</a>)</p>

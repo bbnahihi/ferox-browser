@@ -3,20 +3,24 @@ use std::path::{Path, PathBuf};
 const UI_FILES: &[(&str, &str)] = &[
     ("styles.css", include_str!("../ui/styles.css")),
     ("shared.js", include_str!("../ui/shared.js")),
-    ("chrome.html", include_str!("../ui/chrome.html")),
-    ("chrome.js", include_str!("../ui/chrome.js")),
-    ("sidebar.html", include_str!("../ui/sidebar.html")),
-    ("sidebar.js", include_str!("../ui/sidebar.js")),
+    ("shell.html", include_str!("../ui/shell.html")),
+    ("shell.js", include_str!("../ui/shell.js")),
+    ("shell_sidebar.js", include_str!("../ui/shell_sidebar.js")),
     ("popup.html", include_str!("../ui/popup.html")),
     ("popup.js", include_str!("../ui/popup.js")),
+    ("popup_panels.js", include_str!("../ui/popup_panels.js")),
     ("pages.js", include_str!("../ui/pages.js")),
+    ("pages_settings.js", include_str!("../ui/pages_settings.js")),
+    ("pages_passwords.js", include_str!("../ui/pages_passwords.js")),
     ("newtab.html", include_str!("../ui/newtab.html")),
     ("adblock.html", include_str!("../ui/adblock.html")),
     ("extensions.html", include_str!("../ui/extensions.html")),
     ("history.html", include_str!("../ui/history.html")),
     ("bookmarks.html", include_str!("../ui/bookmarks.html")),
     ("downloads.html", include_str!("../ui/downloads.html")),
+    ("passwords.html", include_str!("../ui/passwords.html")),
     ("settings.html", include_str!("../ui/settings.html")),
+    ("blocked.html", include_str!("../ui/blocked.html")),
 ];
 
 const STAMP_FILE: &str = ".ferox-ui-stamp";
@@ -77,16 +81,16 @@ mod tests {
 
         let ui_dir = ensure_ui_dir(&temp_root).unwrap();
         assert!(ui_dir.join(STAMP_FILE).exists());
-        assert!(ui_dir.join("chrome.html").exists());
+        assert!(ui_dir.join("shell.html").exists());
 
         // Second call hits fast path without error
         let ui_dir2 = ensure_ui_dir(&temp_root).unwrap();
         assert_eq!(ui_dir, ui_dir2);
 
         // Removing a UI file triggers automatic recovery
-        std::fs::remove_file(ui_dir.join("chrome.html")).unwrap();
+        std::fs::remove_file(ui_dir.join("shell.html")).unwrap();
         ensure_ui_dir(&temp_root).unwrap();
-        assert!(ui_dir.join("chrome.html").exists());
+        assert!(ui_dir.join("shell.html").exists());
 
         let _ = std::fs::remove_dir_all(&temp_root);
     }

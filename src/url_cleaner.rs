@@ -50,21 +50,22 @@ const TRACKING_EXACT_KEYS: &[&str] = &[
     "dib_tag",
 ];
 
+const HOST_SCOPED_TRACKING_PARAMS: &[(&[&str], &[&str])] = &[
+    (&["youtube.com", "youtu.be"], &["feature"]),
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CleanUrlResult {
     pub cleaned: String,
     pub removed_count: usize,
 }
 
-fn is_youtube_host(host: &str) -> bool {
+fn host_matches_domain(host: &str, domain: &str) -> bool {
     let lower = host.to_ascii_lowercase();
-    lower == "youtube.com"
-        || lower.ends_with(".youtube.com")
-        || lower == "youtu.be"
-        || lower.ends_with(".youtu.be")
+    lower == domain || lower.ends_with(&format!(".{}", domain))
 }
 
-fn is_tracking_param(key: &str, youtube_host: bool) -> bool {
+fn is_tracking_param(key: &str, host: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     if TRACKING_PREFIXES
         .iter()
@@ -75,7 +76,10 @@ fn is_tracking_param(key: &str, youtube_host: bool) -> bool {
     if TRACKING_EXACT_KEYS.contains(&lower.as_str()) {
         return true;
     }
-    youtube_host && lower == "feature"
+    HOST_SCOPED_TRACKING_PARAMS.iter().any(|(domains, params)| {
+        params.contains(&lower.as_str())
+            && domains.iter().any(|d| host_matches_domain(host, d))
+    })
 }
 
 /// Strips known tracking query parameters from `http://` and `https://` URLs
@@ -95,12 +99,12 @@ pub fn clean_tracking_url(raw: &str) -> CleanUrlResult {
         };
     }
 
-    let youtube_host = parsed.host_str().is_some_and(is_youtube_host);
+    let host = parsed.host_str().unwrap_or("").to_string();
     let mut kept: Vec<(String, String)> = Vec::new();
     let mut removed_count = 0usize;
 
     for (key, value) in parsed.query_pairs() {
-        if is_tracking_param(&key, youtube_host) {
+        if is_tracking_param(&key, &host) {
             removed_count += 1;
         } else {
             kept.push((key.into_owned(), value.into_owned()));

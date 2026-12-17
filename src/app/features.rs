@@ -1,0 +1,830 @@
+use crate::adblock_engine::{compile_engine_off_thread, download_filter_lists};
+use crate::events::BgEvent;
+use crate::extensions::build_extension_info;
+use crate::importer::{detect_installed_browsers, import_from_detected_browser, BrowserEngineKind};
+use crate::ipc::{
+    BrowserStateSnapshot, DetectedBrowserInfo, HostEvent, PendingPasswordPrompt, SavedPasswordItem,
+    SiteCredentialSummary, SitePermissionItem, TabSummary,
+};
+use crate::security::{build_privacy_shield_script, decrypt_secret_dpapi};
+use crate::urls::{internal_page_name, to_display_url, to_real_url, INTERNAL_PAGES};
+use crate::util::{extract_host, PERMISSION_KINDS};
+use crate::webview::{
+    add_document_created_script, apply_tab_security_settings, clear_browsing_data,
+    close_controller, execute_script, go_back, go_forward, navigate, open_devtools, post_json,
+    reload, remove_document_created_script, set_zoom_factor, stop, url_origin, TabScriptKind,
+};
+use crate::youtube_adblock::YOUTUBE_ADBLOCK_SCRIPT;
+
+use super::BrowserApp;
+
+impl BrowserApp {
+    pub(super) fn should_enable_youtube_adblock(&self) -> bool {
+        self.settings.adblock_enabled
+            && !self.adblock.read().unwrap().is_host_whitelisted("youtube.com")
+    }
+
+    pub(super) fn should_enable_privacy_script(&self) -> bool {
+        self.settings.gpc_enabled || self.settings.anti_fingerprint != "off"
+    }
+
+    pub(super) fn sync_privacy_scripts(&mut self) {
+        let enable = self.should_enable_privacy_script();
+        let script = if enable {
+            build_privacy_shield_script(
+                self.settings.gpc_enabled,
+                &self.settings.anti_fingerprint,
+                self.privacy_seed,
+            )
+        } else {
+            String::new()
+        };
+        for t in &mut self.tabs {
+            let Some(wv) = &t.webview else {
+                t.privacy_script_id = None;
+                continue;
+            };
+            if let Some(old_id) = t.privacy_script_id.take() {
+                remove_document_created_script(wv, &old_id);
+            }
+            if enable {
+                add_document_created_script(
+                    wv,
+                    &script,
+                    t.id,
+                    TabScriptKind::Privacy,
+                    self.tx.clone(),
+                );
+            }
+        }
+    }
+
+    pub(super) fn sync_tab_security_settings(&self) {
+        let perms = self.site_permissions.read().unwrap();
+        for t in &self.tabs {
+            if let Some(wv) = &t.webview {
+                let origin = url_origin(&t.url);
+                let js_enabled = if origin.is_empty() {
+                    true
+                } else {
+                    perms
+                        .get(&(origin, "javascript".to_string()))
+                        .map(|v| v != "deny")
+                        .unwrap_or(true)
+                };
+                apply_tab_security_settings(
+                    wv,
+                    js_enabled,
+                    self.settings.autofill_enabled && !t.is_private,
+                    false,
+                );
+            }
+        }
+    }
+
+    pub(super) fn sync_youtube_adblock_scripts(&mut self) {
+        let enable = self.should_enable_youtube_adblock();
+        for t in &mut self.tabs {
+            let Some(wv) = &t.webview else {
+                t.yt_adblock_script_id = None;
+                continue;
+            };
+            if enable {
+                if t.yt_adblock_script_id.is_none() {
+                    add_document_created_script(
+                        wv,
+                        YOUTUBE_ADBLOCK_SCRIPT,
+                        t.id,
+                        TabScriptKind::Feature,
+                        self.tx.clone(),
+                    );
+                }
+            } else if let Some(sid) = t.yt_adblock_script_id.take() {
+                remove_document_created_script(wv, &sid);
+            }
+        }
+    }
+
+    pub(super) fn lock_browser(&mut self) {
+        if self.is_locked {
+            return;
+        }
+        self.close_popup();
+        self.close_glance();
+        if self.miniplayer_tab_id.is_some() {
+            self.exit_miniplayer(true, false);
+        }
+        self.is_locked = true;
+        self.window.set_lock_screen(true);
+        self.mark_shell_dirty();
+        self.flush_ui_updates();
+    }
+
+    pub(super) fn unlock_browser(&mut self) {
+        if !self.is_locked {
+            return;
+        }
+        self.is_locked = false;
+        self.window.set_lock_screen(false);
+        self.update_layout();
+        self.mark_shell_dirty();
+        self.flush_ui_updates();
+    }
+
+    pub(super) fn burn_session(&mut self) {
+        if self.miniplayer_tab_id.is_some() {
+            self.exit_miniplayer(true, false);
+        }
+        self.close_glance();
+        self.close_side_panel();
+        self.split_pair = None;
+        self.closed_tabs.clear();
+        for mut t in self.tabs.drain(..) {
+            if let Some(ctrl) = t.controller.take() {
+                close_controller(ctrl);
+            }
+        }
+        self.active_tab_id = 0;
+        self.clear_downloads_list();
+        let _ = self.storage.clear_history();
+        let _ = self.storage.clear_session_tabs();
+        if let Some(p7) = &self.profile7 {
+            clear_browsing_data(p7, true, true, true, self.tx.clone());
+        }
+        let home = self.settings.home_url.clone();
+        self.create_tab(&home, false, true, false);
+        self.send_toast(
+            self.tr("Đã đốt sạch phiên duyệt web!", "Burned browsing session!"),
+            "success",
+        );
+    }
+
+    pub(super) fn clear_downloads_list(&mut self) {
+        self.downloads
+            .retain(|d| matches!(d.state.as_str(), "in_progress" | "paused" | "pending_confirm"));
+        let _ = self.storage.clear_downloads();
+        self.shell_dirty_downloads = true;
+        self.mark_shell_dirty();
+    }
+
+    pub(super) fn toggle_bookmarks_bar(&mut self) {
+        self.settings.show_bookmarks_bar = !self.settings.show_bookmarks_bar;
+        let _ = self.storage.save_settings(&self.settings);
+        self.update_layout();
+        self.mark_shell_dirty();
+    }
+
+    pub(super) fn request_lock_browser(&mut self) {
+        if self.pin_hash.is_some() {
+            self.lock_browser();
+        } else {
+            self.send_toast(
+                self.tr(
+                    "Hãy đặt mã PIN trước trong Cài đặt → Bảo mật",
+                    "Set a PIN first in Settings → Security",
+                ),
+                "info",
+            );
+        }
+    }
+
+    pub(super) fn toggle_fullscreen_mode(&mut self) {
+        self.dismiss_floating_overlays();
+        self.window.toggle_fullscreen();
+        self.update_layout();
+    }
+
+    pub(super) fn sync_auxiliary_theme(&self) {
+        let light = self.settings.theme == "light";
+        let en = self.is_en();
+        if self.side_panel_open {
+            self.window
+                .update_panel_chrome(&self.side_panel_title, &self.side_panel_url, light, en);
+        }
+        if self.glance_open {
+            self.window
+                .update_glance_header(&self.glance_title, &self.glance_url, light, en);
+        }
+    }
+
+    pub(super) fn open_command_palette(&mut self) {
+        let (cw, _) = self.window.client_size();
+        let scale = self.window.dpi_scale();
+        let client_w_css = (cw as f64) / scale;
+        let width = 560.0_f64.min((client_w_css - 24.0).max(300.0));
+        let anchor_x = ((client_w_css - width) / 2.0).max(8.0);
+        let anchor_y = self.window.top_inset_css() + self.top_offset_for_content_css() + 14.0;
+        self.open_ui_popup("palette", anchor_x, anchor_y, width, 400.0);
+    }
+
+    pub(super) fn handle_palette_action(&mut self, action: &str) {
+        match action {
+            "split_toggle" => self.toggle_split_view(),
+            "split_swap" => self.swap_split_panes(),
+            "split_close" => self.close_split_view(),
+            "new_workspace" => {
+                let (cw, _) = self.window.client_size();
+                let scale = self.window.dpi_scale();
+                let client_w_css = (cw as f64) / scale;
+                let anchor_x = if self.settings.sidebar_collapsed {
+                    12.0
+                } else {
+                    18.0
+                };
+                let anchor_y = self.window.top_inset_css() + self.top_offset_for_content_css() + 16.0;
+                let w = 310.0_f64.min((client_w_css - 24.0).max(260.0));
+                self.open_ui_popup("workspaces", anchor_x, anchor_y, w, 390.0);
+            }
+            "toggle_sidebar" => self.toggle_sidebar(),
+            "toggle_auto_hide_top" => self.toggle_auto_hide_top_bar(),
+            "open_media" => self.open_media_controls_popup(),
+            "toggle_miniplayer" => self.toggle_miniplayer(None),
+            "toggle_bookmarks_bar" => self.toggle_bookmarks_bar(),
+            "private_tab" => {
+                let home = self.settings.home_url.clone();
+                self.create_tab(&home, true, true, false);
+            }
+            "new_tab" => {
+                let home = self.settings.home_url.clone();
+                self.create_tab(&home, false, true, false);
+            }
+            "sleep_idle" => {
+                let ids: Vec<u64> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| {
+                        t.id != self.active_tab_id
+                            && !self.is_tab_in_active_split(t.id)
+                            && !t.is_pinned
+                            && !t.is_sleeping
+                            && !t.is_playing_audio
+                    })
+                    .map(|t| t.id)
+                    .collect();
+                let count = ids.len();
+                for id in ids {
+                    self.sleep_tab_by_id(id);
+                }
+                let msg = if self.is_en() {
+                    format!("Put {} background tab(s) to sleep", count)
+                } else {
+                    format!("Đã ngủ đông {} tab nền", count)
+                };
+                self.send_toast(&msg, "info");
+            }
+            "toggle_theme" => {
+                self.settings.theme = if self.settings.theme == "light" {
+                    "dark".to_string()
+                } else {
+                    "light".to_string()
+                };
+                let _ = self.storage.save_settings(&self.settings);
+                self.window.set_window_theme(self.settings.theme == "light");
+                self.sync_auxiliary_theme();
+                self.update_layout();
+                self.mark_shell_dirty();
+                for page in INTERNAL_PAGES.iter().filter(|p| p.in_omnibox).map(|p| p.slug) {
+                    self.refresh_open_internal_pages(page);
+                }
+            }
+            "open_settings" => self.open_internal_new_tab("settings"),
+            "open_bookmarks" => self.open_internal_new_tab("bookmarks"),
+            "open_history" => self.open_internal_new_tab("history"),
+            "open_downloads" => self.open_internal_new_tab("downloads"),
+            "open_passwords" => self.open_internal_new_tab("passwords"),
+            "open_extensions" => self.open_internal_new_tab("extensions"),
+            "open_adblock" => self.open_internal_new_tab("adblock"),
+            "devtools" => self.open_devtools(),
+            "fullscreen" => self.toggle_fullscreen_mode(),
+            "reopen_tab" => self.reopen_closed_tab(),
+            "copy_clean_url" => self.copy_clean_url(None),
+            "toggle_reader" => self.toggle_reader_mode(),
+            "capture_visible" => self.capture_screenshot(false),
+            "capture_full" => self.capture_screenshot(true),
+            "toggle_side_panel" => self.toggle_side_panel(),
+            _ => {}
+        }
+    }
+
+    fn open_internal_new_tab(&mut self, slug: &str) {
+        self.create_tab(&format!("ferox://{}", slug), false, true, false);
+    }
+
+    pub(super) fn navigate_active_tab(&mut self, raw_url: &str) {
+        let cleaned = self.maybe_clean_url(raw_url);
+        let display = to_display_url(&cleaned);
+        let real = to_real_url(&display);
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == self.active_tab_id) {
+            t.url = display;
+            if let Some(wv) = &t.webview {
+                navigate(wv, &real);
+            }
+        }
+        self.session_dirty = true;
+        self.mark_shell_dirty();
+    }
+
+    pub(super) fn go_back(&self) {
+        if let Some(wv) = self.active_tab_webview() {
+            go_back(wv);
+        }
+    }
+
+    pub(super) fn go_forward(&self) {
+        if let Some(wv) = self.active_tab_webview() {
+            go_forward(wv);
+        }
+    }
+
+    pub(super) fn reload_active_tab(&self) {
+        if let Some(wv) = self.active_tab_webview() {
+            reload(wv);
+        }
+    }
+
+    pub(super) fn stop_active_tab(&self) {
+        if let Some(wv) = self.active_tab_webview() {
+            stop(wv);
+        }
+    }
+
+    pub(super) fn adjust_zoom(&mut self, delta: f64) {
+        let current = self
+            .tabs
+            .iter()
+            .find(|t| t.id == self.active_tab_id)
+            .map(|t| t.zoom_factor)
+            .unwrap_or(1.0);
+        self.set_zoom((current + delta).clamp(0.25, 3.0));
+    }
+
+    pub(super) fn set_zoom(&mut self, zoom: f64) {
+        let rounded = (zoom * 100.0).round() / 100.0;
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == self.active_tab_id) {
+            t.zoom_factor = rounded;
+            if let Some(ctrl) = &t.controller {
+                set_zoom_factor(ctrl, rounded);
+            }
+        }
+        self.mark_shell_dirty();
+    }
+
+    pub(super) fn open_devtools(&self) {
+        if let Some(wv) = self.active_tab_webview() {
+            open_devtools(wv);
+        }
+    }
+
+    pub(super) fn print_active_tab(&self) {
+        if let Some(wv) = self.active_tab_webview() {
+            execute_script(wv, "window.print();");
+        }
+    }
+
+    fn active_tab_webview(&self) -> Option<&webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2> {
+        self.tabs
+            .iter()
+            .find(|t| t.id == self.active_tab_id)
+            .and_then(|t| t.webview.as_ref())
+    }
+
+    pub(super) fn refresh_bookmarks_cache(&mut self) {
+        self.bookmarks_cache = self.storage.list_bookmarks();
+        self.shell_dirty_bookmarks = true;
+    }
+
+    pub(super) fn toggle_current_bookmark(&mut self) {
+        if let Some(t) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
+            let _ = self.storage.toggle_bookmark(&t.title, &t.url);
+            self.refresh_bookmarks_cache();
+            self.mark_shell_dirty();
+            self.refresh_open_internal_pages("bookmarks");
+        }
+    }
+
+    pub(super) fn close_find_bar(&mut self) {
+        if self.find_bar_open {
+            self.find_bar_open = false;
+            self.update_layout();
+            self.mark_shell_dirty();
+        }
+    }
+
+    pub(super) fn refresh_extensions_cache(&mut self) {
+        self.extensions_cache = self
+            .extensions_runtime
+            .iter()
+            .map(|rt| {
+                build_extension_info(
+                    rt.id.clone(),
+                    rt.wv_name.clone(),
+                    rt.enabled,
+                    self.extensions_meta.get(&rt.id),
+                )
+            })
+            .collect();
+        self.shell_dirty_extensions = true;
+    }
+
+    pub(super) fn build_state_snapshot(&self, force_all: bool) -> BrowserStateSnapshot {
+        let ab = self.adblock.read().unwrap();
+        let perms_for_tabs = self.site_permissions.read().unwrap();
+        let tabs: Vec<TabSummary> = self
+            .tabs
+            .iter()
+            .map(|t| {
+                let org = url_origin(&t.url);
+                let js_disabled = !org.is_empty()
+                    && perms_for_tabs
+                        .get(&(org, "javascript".to_string()))
+                        .is_some_and(|v| v == "deny");
+                TabSummary {
+                    id: t.id,
+                    title: t.title.clone(),
+                    url: t.url.clone(),
+                    display_url: t.url.clone(),
+                    host: extract_host(&t.url),
+                    favicon_url: t.favicon_url.clone(),
+                    is_loading: t.is_loading,
+                    can_go_back: t.can_go_back,
+                    can_go_forward: t.can_go_forward,
+                    is_pinned: t.is_pinned,
+                    is_muted: t.is_muted,
+                    is_playing_audio: t.is_playing_audio,
+                    is_sleeping: t.is_sleeping,
+                    is_private: t.is_private,
+                    zoom_factor: t.zoom_factor,
+                    blocked_count: ab.tab_blocked_count(t.id),
+                    workspace_id: t.workspace_id.clone(),
+                    in_miniplayer: self.miniplayer_tab_id == Some(t.id),
+                    is_spoof_warning: t.spoof_warning.is_some(),
+                    spoof_punycode: t
+                        .spoof_warning
+                        .as_ref()
+                        .map(|(_, p)| p.clone())
+                        .unwrap_or_default(),
+                    cert_error: t.cert_error.clone(),
+                    blocked_popups: t.blocked_popups.clone(),
+                    js_disabled,
+                }
+            })
+            .collect();
+        drop(perms_for_tabs);
+
+        let media_sessions = self.collect_media_sessions();
+        let active_tab_ref = self.tabs.iter().find(|t| t.id == self.active_tab_id);
+        let active_url = active_tab_ref.map(|t| t.url.as_str()).unwrap_or("");
+        let active_is_priv = active_tab_ref.is_some_and(|t| t.is_private);
+        let active_host = extract_host(active_url);
+        let origin = url_origin(active_url);
+        let active_site_passwords: Vec<SiteCredentialSummary> =
+            if !active_is_priv && !origin.is_empty() {
+                self.storage
+                    .list_saved_passwords_for_origin(&origin)
+                    .into_iter()
+                    .map(|p| SiteCredentialSummary {
+                        id: p.id,
+                        origin: p.origin,
+                        username: p.username,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        let pending_password_prompt = self
+            .pending_password_save
+            .as_ref()
+            .filter(|p| !active_is_priv && p.origin == origin)
+            .map(|p| PendingPasswordPrompt {
+                origin: p.origin.clone(),
+                host: p.host.clone(),
+                username: p.username.clone(),
+                is_update: p.is_update,
+            });
+        let current_is_bookmarked =
+            !active_url.is_empty() && self.bookmarks_cache.iter().any(|b| b.url == active_url);
+        let current_site_whitelisted = ab.is_host_whitelisted(&active_host);
+        let perms_map = self.site_permissions.read().unwrap();
+        let active_site_permissions = PERMISSION_KINDS
+            .iter()
+            .map(|&kind| SitePermissionItem {
+                kind: kind.to_string(),
+                state: perms_map
+                    .get(&(origin.clone(), kind.to_string()))
+                    .cloned()
+                    .unwrap_or_else(|| "ask".to_string()),
+            })
+            .collect();
+        drop(perms_map);
+
+        let bookmarks = (force_all || self.shell_dirty_bookmarks)
+            .then(|| self.bookmarks_cache.clone());
+        let extensions = (force_all || self.shell_dirty_extensions)
+            .then(|| self.extensions_cache.clone());
+        let downloads = (force_all || self.shell_dirty_downloads)
+            .then(|| self.downloads.clone());
+        let favicon_cache = (force_all || self.shell_dirty_favicons)
+            .then(|| self.favicon_cache.clone());
+        let split = self.active_split_pair();
+
+        BrowserStateSnapshot {
+            tabs,
+            active_tab_id: self.active_tab_id,
+            settings: self.settings.clone(),
+            bookmarks,
+            current_is_bookmarked,
+            extensions,
+            downloads,
+            adblock_enabled: ab.is_enabled(),
+            current_site_whitelisted,
+            total_blocked_count: ab.total_blocked_count(),
+            find_bar_open: self.find_bar_open,
+            reader_mode_active: self
+                .tabs
+                .iter()
+                .find(|t| t.id == self.active_tab_id)
+                .is_some_and(|t| t.reader_mode_active),
+            is_maximized: self.window.is_maximized(),
+            sidebar_floating: self.sidebar_overlay.hover_open,
+            chrome_floating: self.top_chrome_overlay.hover_open,
+            shell_chrome_height: self.visible_chrome_height_css(),
+            workspaces: self.workspaces.clone(),
+            active_workspace_id: self.active_workspace_id.clone(),
+            split_left_id: split.map(|(l, _)| l),
+            split_right_id: split.map(|(_, r)| r),
+            is_split_active: split.is_some(),
+            active_site_permissions,
+            media_sessions,
+            miniplayer_tab_id: self.miniplayer_tab_id,
+            side_panel_open: self.side_panel_open,
+            side_panel_url: self.side_panel_url.clone(),
+            web_panels: (force_all || self.shell_dirty_web_panels)
+                .then(|| self.web_panels.clone()),
+            favicon_cache,
+            is_locked: self.is_locked,
+            has_pin: self.pin_hash.is_some(),
+            restart_required: self.restart_required,
+            pending_update_version: self
+                .pending_update_installer
+                .as_ref()
+                .map(|(v, _)| v.clone()),
+            active_site_passwords,
+            pending_password_prompt,
+        }
+    }
+
+    pub(super) fn mark_shell_dirty(&mut self) {
+        self.shell_state_dirty = true;
+    }
+
+    pub fn flush_ui_updates(&mut self) {
+        if self.shell_state_dirty {
+            self.shell_state_dirty = false;
+            let snapshot = self.build_state_snapshot(false);
+            let ev = HostEvent::StateUpdate(snapshot);
+            if let Ok(json) = serde_json::to_string(&ev) {
+                post_json(&self.shell_wv, &json);
+            }
+            self.shell_dirty_bookmarks = false;
+            self.shell_dirty_extensions = false;
+            self.shell_dirty_downloads = false;
+            self.shell_dirty_web_panels = false;
+            self.shell_dirty_favicons = false;
+        }
+    }
+
+    pub(super) fn spawn_adblock_rebuild(&mut self) {
+        self.adblock_rebuild_gen = self.adblock_rebuild_gen.wrapping_add(1);
+        let generation = self.adblock_rebuild_gen;
+        let inputs = self.adblock.read().unwrap().prepare_rebuild_inputs();
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let compiled = compile_engine_off_thread(inputs);
+            tx.emit(BgEvent::AdblockEngineCompiled {
+                generation,
+                compiled: Box::new(compiled),
+            });
+        });
+    }
+
+    pub(super) fn send_chrome_event(&self, ev: &HostEvent) {
+        if let Ok(json) = serde_json::to_string(ev) {
+            post_json(&self.shell_wv, &json);
+        }
+    }
+
+    pub(super) fn send_toast(&self, message: &str, level: &str) {
+        self.send_chrome_event(&HostEvent::Toast {
+            message: message.to_string(),
+            level: level.to_string(),
+        });
+    }
+
+    pub(super) fn push_internal_page_data(&self, tab_id: u64, page: &str) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+            return;
+        };
+        let Some(wv) = &tab.webview else { return };
+
+        let active_host = extract_host(&tab.url);
+        let ev = HostEvent::PageData {
+            page: page.to_string(),
+            settings: self.settings.clone(),
+            adblock: (page == "adblock" || page == "newtab")
+                .then(|| self.adblock.read().unwrap().snapshot(tab_id, &active_host)),
+            extensions: (page == "extensions").then(|| self.extensions_cache.clone()),
+            history: (page == "history").then(|| self.storage.list_history(250)),
+            bookmarks: (page == "bookmarks" || page == "newtab")
+                .then(|| self.bookmarks_cache.clone()),
+            downloads: (page == "downloads").then(|| self.downloads.clone()),
+            is_default_browser_registered: (page == "settings")
+                .then(crate::os_integration::is_registered_browser),
+            detected_browsers: (page == "bookmarks" || page == "history" || page == "settings")
+                .then(|| {
+                    detect_installed_browsers()
+                        .into_iter()
+                        .map(|b| DetectedBrowserInfo {
+                            id: b.id,
+                            name: b.name,
+                            browser_name: b.browser_name,
+                            profile_name: b.profile_name,
+                            engine: match b.kind {
+                                BrowserEngineKind::Chromium => "Chromium".to_string(),
+                                BrowserEngineKind::Gecko => "Gecko".to_string(),
+                            },
+                            detected_via: b.detected_via,
+                            exe_path: b.exe_path,
+                            profile_dir: b.profile_dir,
+                            has_bookmarks: b.bookmarks_path.is_some(),
+                            has_history: b.history_path.is_some(),
+                            bookmarks_path: b.bookmarks_path,
+                            bookmarks_size: b.bookmarks_size,
+                            history_path: b.history_path,
+                            history_size: b.history_size,
+                        })
+                        .collect()
+                }),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            update_status: (page == "settings").then(|| self.update_status.clone()),
+            passwords: (page == "passwords").then(|| {
+                self.storage
+                    .list_saved_passwords()
+                    .into_iter()
+                    .filter_map(|p| {
+                        let password = decrypt_secret_dpapi(&p.password_enc).ok()?;
+                        let host = extract_host(&p.origin);
+                        Some(SavedPasswordItem {
+                            id: p.id,
+                            origin: p.origin,
+                            host,
+                            username: p.username,
+                            password,
+                            updated_at: p.updated_at,
+                        })
+                    })
+                    .collect()
+            }),
+            favicon_cache: (page == "newtab" || page == "bookmarks" || page == "history" || page == "passwords")
+                .then(|| self.favicon_cache.clone()),
+            has_pin: self.pin_hash.is_some(),
+            restart_required: self.restart_required,
+        };
+        if let Ok(json) = serde_json::to_string(&ev) {
+            post_json(wv, &json);
+        }
+    }
+
+    pub(super) fn import_browser_data(
+        &mut self,
+        browser_id: &str,
+        want_bookmarks: bool,
+        want_history: bool,
+        permission_granted: bool,
+    ) {
+        if !permission_granted {
+            self.send_toast(
+                self.tr(
+                    "Chưa được cấp quyền đọc dữ liệu trình duyệt nguồn",
+                    "Permission not granted to read source browser data",
+                ),
+                "error",
+            );
+            return;
+        }
+        if !want_bookmarks && !want_history {
+            return;
+        }
+        let detected = detect_installed_browsers();
+        let Some(browser) = detected.into_iter().find(|x| x.id == browser_id) else {
+            self.send_toast(
+                self.tr(
+                    "Không tìm thấy hồ sơ trình duyệt đã chọn",
+                    "Selected browser profile not found",
+                ),
+                "error",
+            );
+            return;
+        };
+        match import_from_detected_browser(&browser, want_bookmarks, want_history) {
+            Ok((bms, hist)) => {
+                let added_bm = if want_bookmarks {
+                    self.storage.import_bookmarks_batch(&bms).unwrap_or(0)
+                } else {
+                    0
+                };
+                let added_hist = if want_history {
+                    self.storage.import_history_batch(&hist).unwrap_or(0)
+                } else {
+                    0
+                };
+                if want_bookmarks {
+                    self.refresh_bookmarks_cache();
+                    self.mark_shell_dirty();
+                    self.refresh_open_internal_pages("bookmarks");
+                }
+                if want_history {
+                    self.refresh_open_internal_pages("history");
+                }
+                let en = self.is_en();
+                let msg = match (want_bookmarks, want_history) {
+                    (true, true) => {
+                        if en {
+                            format!(
+                                "Imported {} new bookmark(s) and {} history item(s) from {}",
+                                added_bm, added_hist, browser.name
+                            )
+                        } else {
+                            format!(
+                                "Đã nhập {} dấu trang mới và {} mục lịch sử từ {}",
+                                added_bm, added_hist, browser.name
+                            )
+                        }
+                    }
+                    (true, false) => {
+                        if en {
+                            format!(
+                                "Imported {} new bookmark(s) from {} ({} total)",
+                                added_bm,
+                                browser.name,
+                                bms.len()
+                            )
+                        } else {
+                            format!(
+                                "Đã nhập {} dấu trang mới từ {} (tổng {})",
+                                added_bm,
+                                browser.name,
+                                bms.len()
+                            )
+                        }
+                    }
+                    (false, true) => {
+                        if en {
+                            format!(
+                                "Imported {} history item(s) from {}",
+                                added_hist, browser.name
+                            )
+                        } else {
+                            format!(
+                                "Đã nhập {} mục lịch sử từ {}",
+                                added_hist, browser.name
+                            )
+                        }
+                    }
+                    (false, false) => unreachable!(),
+                };
+                self.send_toast(&msg, "success");
+            }
+            Err(err) => self.send_toast(&err, "error"),
+        }
+    }
+
+    pub(super) fn refresh_open_internal_pages(&self, page: &str) {
+        let ids: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|t| internal_page_name(&t.url).as_deref() == Some(page))
+            .map(|t| t.id)
+            .collect();
+        for id in ids {
+            self.push_internal_page_data(id, page);
+        }
+    }
+
+    pub(super) fn start_filter_list_update(&mut self) {
+        let targets = {
+            let mut ab = self.adblock.write().unwrap();
+            if ab.is_updating {
+                return;
+            }
+            ab.is_updating = true;
+            ab.enabled_list_targets()
+        };
+        self.refresh_open_internal_pages("adblock");
+
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let results = download_filter_lists(targets);
+            tx.emit(BgEvent::FilterListsDownloaded(results));
+        });
+    }
+}

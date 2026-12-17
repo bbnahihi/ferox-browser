@@ -1,0 +1,1349 @@
+use std::sync::atomic::Ordering;
+
+use crate::extensions::unpack_extension_package;
+use crate::importer::{
+    default_export_path, detect_installed_browsers, export_netscape_bookmarks_html,
+    parse_netscape_bookmarks_html,
+};
+use crate::ipc::{BrowserSettings, HostEvent, UiCommand};
+use crate::os_integration::{open_default_apps_settings, register_default_browser};
+use crate::security::{
+    build_fill_password_script, decrypt_secret_dpapi, encrypt_secret_dpapi, generate_salt,
+    hash_pin, normalize_password_origin, verify_pin,
+};
+use crate::storage::ExtensionMeta;
+use crate::urls::INTERNAL_PAGES;
+use crate::util::extract_host;
+use crate::webview::{
+    add_browser_extension, apply_tracking_prevention, clear_browsing_data,
+    clear_origin_storage_cdp, clear_site_cookies, download_cancel, download_pause,
+    download_resume, execute_find_in_page, execute_script, post_json, remove_extension,
+    set_controller_bounds, set_extension_enabled, set_muted, url_origin,
+};
+use crate::window::{copy_text_to_clipboard, open_shell_path, show_in_explorer};
+
+use super::popups::PopupKind;
+use super::BrowserApp;
+
+impl BrowserApp {
+    pub(super) fn handle_ui_command(&mut self, source_tag: &'static str, cmd: UiCommand) {
+        if self.is_locked {
+            match cmd {
+                UiCommand::ShellReady
+                | UiCommand::UnlockBrowser { .. }
+                | UiCommand::WindowMinimize
+                | UiCommand::WindowToggleMaximize
+                | UiCommand::WindowClose
+                | UiCommand::WindowStartDrag => {}
+                _ => return,
+            }
+        }
+        match cmd {
+            UiCommand::ShellReady => {
+                self.shell_dirty_bookmarks = true;
+                self.shell_dirty_extensions = true;
+                self.shell_dirty_downloads = true;
+                self.shell_dirty_web_panels = true;
+                self.shell_dirty_favicons = true;
+                self.mark_shell_dirty();
+                self.flush_ui_updates();
+            }
+            UiCommand::ToggleSidebar => self.toggle_sidebar(),
+            UiCommand::ToggleAutoHideTopBar => self.toggle_auto_hide_top_bar(),
+            UiCommand::ChromeFocusChanged { focused } => self.chrome_input_focused = focused,
+            UiCommand::PopupReady => {
+                if let Some(kind) = self.popup_kind.clone() {
+                    let suggestions = if kind == PopupKind::Omnibox {
+                        self.omnibox_suggestions.clone()
+                    } else {
+                        Vec::new()
+                    };
+                    self.send_popup_mode(&kind, suggestions);
+                }
+            }
+            UiCommand::PageReady { page } => {
+                self.refresh_open_internal_pages(&page);
+            }
+            UiCommand::NewTab { .. }
+            | UiCommand::SwitchTab { .. }
+            | UiCommand::CloseTab { .. }
+            | UiCommand::ReopenClosedTab
+            | UiCommand::DuplicateTab { .. }
+            | UiCommand::PinTab { .. }
+            | UiCommand::ToggleMuteTab { .. }
+            | UiCommand::SleepTab { .. }
+            | UiCommand::ReorderTab { .. }
+            | UiCommand::Navigate { .. }
+            | UiCommand::Back
+            | UiCommand::Forward
+            | UiCommand::Reload
+            | UiCommand::Stop
+            | UiCommand::Home => self.cmd_tabs_and_nav(cmd),
+
+            UiCommand::ToggleBookmark
+            | UiCommand::AddBookmark { .. }
+            | UiCommand::DeleteBookmark { .. }
+            | UiCommand::ToggleBookmarksBar
+            | UiCommand::ToggleAdblockGlobal
+            | UiCommand::ToggleAdblockSite { .. }
+            | UiCommand::AddCustomFilter { .. }
+            | UiCommand::RemoveCustomFilter { .. }
+            | UiCommand::ToggleFilterList { .. }
+            | UiCommand::UpdateFilterLists
+            | UiCommand::ClearBlockedLog => self.cmd_bookmarks_and_adblock(cmd),
+
+            UiCommand::OpenPopup { .. }
+            | UiCommand::ClosePopup
+            | UiCommand::ResizePopup { .. }
+            | UiCommand::OmniboxInput { .. }
+            | UiCommand::OmniboxMove { .. }
+            | UiCommand::OmniboxSubmit { .. }
+            | UiCommand::OpenExtensionPopup { .. }
+            | UiCommand::InstallExtensionFolder
+            | UiCommand::InstallExtensionPackage
+            | UiCommand::ToggleExtension { .. }
+            | UiCommand::RemoveExtension { .. }
+            | UiCommand::TogglePinExtension { .. }
+            | UiCommand::OpenExtensionOptions { .. } => self.cmd_popups_and_extensions(cmd),
+
+            UiCommand::FindInPage { .. }
+            | UiCommand::CloseFindBar
+            | UiCommand::ZoomIn
+            | UiCommand::ZoomOut
+            | UiCommand::ZoomReset
+            | UiCommand::OpenDevTools
+            | UiCommand::PrintPage
+            | UiCommand::ToggleFullscreen => self.cmd_view_and_find(cmd),
+
+            UiCommand::PauseDownload { .. }
+            | UiCommand::ResumeDownload { .. }
+            | UiCommand::CancelDownload { .. }
+            | UiCommand::OpenDownloadFile { .. }
+            | UiCommand::ShowDownloadInFolder { .. }
+            | UiCommand::ClearDownloads
+            | UiCommand::DeleteHistoryItem { .. }
+            | UiCommand::ClearHistory => self.cmd_downloads_and_history(cmd),
+
+            UiCommand::SaveSettings { settings } => self.cmd_save_settings(*settings),
+            UiCommand::OpenInternalPage { page } => {
+                self.close_popup();
+                let target = format!("ferox://{}", page);
+                if source_tag == "tab" {
+                    self.navigate_active_tab(&target);
+                } else {
+                    self.create_tab(&target, false, true, false);
+                }
+            }
+            UiCommand::WindowMinimize => {
+                self.close_popup();
+                self.window.minimize();
+            }
+            UiCommand::WindowToggleMaximize => {
+                self.close_popup();
+                self.window.toggle_maximize();
+                self.update_layout();
+                self.mark_shell_dirty();
+            }
+            UiCommand::WindowClose => self.window.close(),
+            UiCommand::WindowStartDrag => {
+                self.close_popup();
+                if self.top_chrome_overlay.is_floating_or_animating() {
+                    self.hide_floating_top_chrome_immediately();
+                }
+                self.window.start_drag();
+            }
+            UiCommand::SwitchWorkspace { .. }
+            | UiCommand::CreateWorkspace { .. }
+            | UiCommand::DeleteWorkspace { .. }
+            | UiCommand::MoveTabToWorkspace { .. }
+            | UiCommand::CopyCleanUrl { .. }
+            | UiCommand::ToggleSplitView
+            | UiCommand::SplitWithTab { .. }
+            | UiCommand::SwapSplitPanes
+            | UiCommand::ResetSplitRatio
+            | UiCommand::CloseSplitView
+            | UiCommand::OpenCommandPalette
+            | UiCommand::PaletteAction { .. } => self.cmd_workspaces_and_split(cmd),
+
+            UiCommand::SetSitePermission { .. }
+            | UiCommand::ClearBrowsingData { .. }
+            | UiCommand::BypassSecurityWarning { .. }
+            | UiCommand::ApproveDownload { .. }
+            | UiCommand::OpenBlockedPopup { .. }
+            | UiCommand::ToggleSiteJs { .. }
+            | UiCommand::ClearSiteData { .. }
+            | UiCommand::BurnSession
+            | UiCommand::SetPinLock { .. }
+            | UiCommand::RemovePinLock { .. }
+            | UiCommand::LockBrowser
+            | UiCommand::UnlockBrowser { .. }
+            | UiCommand::SavePassword { .. }
+            | UiCommand::UpdatePassword { .. }
+            | UiCommand::DeletePassword { .. }
+            | UiCommand::CopySavedPassword { .. }
+            | UiCommand::FillSavedPassword { .. }
+            | UiCommand::ConfirmPendingPasswordSave { .. } => self.cmd_privacy_and_security(cmd),
+
+            UiCommand::ImportBrowserData { .. }
+            | UiCommand::RescanBrowsers
+            | UiCommand::ImportBookmarksHtml
+            | UiCommand::ExportBookmarksHtml
+            | UiCommand::RegisterDefaultBrowser
+            | UiCommand::MediaControl { .. }
+            | UiCommand::CloseMiniplayer { .. }
+            | UiCommand::ToggleMiniplayer { .. }
+            | UiCommand::ToggleReaderMode
+            | UiCommand::CaptureScreenshot { .. }
+            | UiCommand::OpenScreenshotsFolder
+            | UiCommand::ToggleSidePanel
+            | UiCommand::OpenSidePanelUrl { .. }
+            | UiCommand::AddWebPanel { .. }
+            | UiCommand::RemoveWebPanel { .. }
+            | UiCommand::CheckForUpdates
+            | UiCommand::DownloadAndInstallUpdate
+            | UiCommand::ApplyPendingUpdate => self.cmd_media_panels_and_import(cmd),
+
+            UiCommand::RestartBrowser => {
+                self.restart_requested.store(true, Ordering::Release);
+                self.window.close();
+            }
+        }
+    }
+
+    fn cmd_tabs_and_nav(&mut self, cmd: UiCommand) {
+        match cmd {
+            UiCommand::NewTab { url, private } => {
+                self.close_popup();
+                let target = url.unwrap_or_else(|| self.settings.home_url.clone());
+                self.create_tab(&target, private, true, false);
+            }
+            UiCommand::SwitchTab { tab_id } => {
+                self.close_popup();
+                self.switch_tab(tab_id);
+            }
+            UiCommand::CloseTab { tab_id } => self.close_tab(tab_id),
+            UiCommand::ReopenClosedTab => self.reopen_closed_tab(),
+            UiCommand::DuplicateTab { tab_id } => {
+                if let Some(t) = self.tabs.iter().find(|t| t.id == tab_id) {
+                    let u = t.url.clone();
+                    let p = t.is_private;
+                    self.create_tab(&u, p, true, false);
+                }
+            }
+            UiCommand::PinTab { tab_id } => {
+                let mut changed_profile = false;
+                if let Some((is_priv, prev_pinned, next_pinned, ws_id)) = self
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.id == tab_id)
+                    .map(|t| {
+                        let prev = t.is_pinned;
+                        t.is_pinned = !t.is_pinned;
+                        (t.is_private, prev, t.is_pinned, t.workspace_id.clone())
+                    })
+                {
+                    let prev_profile = self.effective_profile_name(is_priv, prev_pinned, &ws_id);
+                    let next_profile = self.effective_profile_name(is_priv, next_pinned, &ws_id);
+                    changed_profile = prev_profile != next_profile;
+                }
+                if changed_profile {
+                    self.reset_tab_for_profile_change(tab_id);
+                }
+                self.tabs.sort_by_key(|t| !t.is_pinned);
+                self.session_dirty = true;
+                self.mark_shell_dirty();
+            }
+            UiCommand::ToggleMuteTab { tab_id } => {
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    let next = !t.is_muted;
+                    t.is_muted = next;
+                    if let Some(wv) = &t.webview {
+                        set_muted(wv, next);
+                    }
+                }
+                self.mark_shell_dirty();
+            }
+            UiCommand::SleepTab { tab_id } => self.sleep_tab_by_id(tab_id),
+            UiCommand::ReorderTab { tab_id, to_index } => {
+                if let Some(from) = self.tabs.iter().position(|t| t.id == tab_id) {
+                    let was_pinned = self.tabs[from].is_pinned;
+                    let item = self.tabs.remove(from);
+                    let pinned_count = self.tabs.iter().filter(|t| t.is_pinned).count();
+                    let idx = if was_pinned {
+                        to_index.min(pinned_count)
+                    } else {
+                        to_index.clamp(pinned_count, self.tabs.len())
+                    };
+                    self.tabs.insert(idx, item);
+                    self.session_dirty = true;
+                    self.mark_shell_dirty();
+                }
+            }
+            UiCommand::Navigate { input } => {
+                self.close_popup();
+                let resolved = self.resolve_omnibox_input(&input);
+                self.navigate_active_tab(&resolved);
+            }
+            UiCommand::Back => self.go_back(),
+            UiCommand::Forward => self.go_forward(),
+            UiCommand::Reload => self.reload_active_tab(),
+            UiCommand::Stop => self.stop_active_tab(),
+            UiCommand::Home => {
+                let home = self.settings.home_url.clone();
+                self.navigate_active_tab(&home);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn cmd_bookmarks_and_adblock(&mut self, cmd: UiCommand) {
+        match cmd {
+            UiCommand::ToggleBookmark => self.toggle_current_bookmark(),
+            UiCommand::AddBookmark { title, url } => {
+                let _ = self.storage.add_bookmark(&title, &url);
+                self.refresh_bookmarks_cache();
+                self.mark_shell_dirty();
+                self.refresh_open_internal_pages("bookmarks");
+            }
+            UiCommand::DeleteBookmark { id } => {
+                let _ = self.storage.delete_bookmark(id);
+                self.refresh_bookmarks_cache();
+                self.mark_shell_dirty();
+                self.refresh_open_internal_pages("bookmarks");
+            }
+            UiCommand::ToggleBookmarksBar => self.toggle_bookmarks_bar(),
+            UiCommand::ToggleAdblockGlobal => {
+                let next = !self.adblock.read().unwrap().is_enabled();
+                self.adblock.write().unwrap().set_enabled(next);
+                self.adblock_enabled_flag.store(next, Ordering::Relaxed);
+                self.settings.adblock_enabled = next;
+                let _ = self.storage.save_settings(&self.settings);
+                self.sync_youtube_adblock_scripts();
+                self.mark_shell_dirty();
+                self.refresh_popup_if_open();
+                self.refresh_open_internal_pages("adblock");
+            }
+            UiCommand::ToggleAdblockSite { host } => {
+                let currently = self.adblock.read().unwrap().is_host_whitelisted(&host);
+                let next = !currently;
+                self.adblock.write().unwrap().set_whitelisted(&host, next);
+                let _ = self.storage.set_whitelisted(&host, next);
+                self.sync_youtube_adblock_scripts();
+                self.mark_shell_dirty();
+                self.refresh_popup_if_open();
+                self.refresh_open_internal_pages("adblock");
+                self.reload_active_tab();
+            }
+            UiCommand::AddCustomFilter { rule } => {
+                let _ = self.storage.add_custom_rule(&rule);
+                self.reload_custom_rules_and_rebuild();
+            }
+            UiCommand::RemoveCustomFilter { id } => {
+                let _ = self.storage.remove_custom_rule(id);
+                self.reload_custom_rules_and_rebuild();
+            }
+            UiCommand::ToggleFilterList { id, enabled } => {
+                let pref = self
+                    .adblock
+                    .write()
+                    .unwrap()
+                    .set_list_enabled_no_rebuild(&id, enabled);
+                if let Some(p) = pref {
+                    let _ = self.storage.save_filter_list_pref(&p);
+                }
+                if id == "easylist_cookie" {
+                    self.settings.block_cookie_banners = enabled;
+                    let _ = self.storage.save_settings(&self.settings);
+                    self.mark_shell_dirty();
+                    self.refresh_open_internal_pages("settings");
+                }
+                self.spawn_adblock_rebuild();
+                self.refresh_open_internal_pages("adblock");
+            }
+            UiCommand::UpdateFilterLists => self.start_filter_list_update(),
+            UiCommand::ClearBlockedLog => {
+                self.adblock.write().unwrap().clear_log();
+                self.refresh_open_internal_pages("adblock");
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn cmd_popups_and_extensions(&mut self, cmd: UiCommand) {
+        match cmd {
+            UiCommand::OpenPopup {
+                kind,
+                anchor_x,
+                anchor_y,
+                width,
+                height,
+            } => {
+                let adj_y = anchor_y + self.window.top_inset_css();
+                self.open_ui_popup(&kind, anchor_x, adj_y, width, height);
+            }
+            UiCommand::ClosePopup => self.close_popup(),
+            UiCommand::ResizePopup { width, height } => {
+                if self.popup_kind.as_ref().is_some_and(|k| !k.is_extension()) {
+                    let (w, h) = self.window.resize_popup(width, height);
+                    if let Some(ctrl) = &self.popup_ctrl {
+                        set_controller_bounds(ctrl, w, h);
+                    }
+                }
+            }
+            UiCommand::OmniboxInput { query } => {
+                let suggestions = self.build_omnibox_suggestions(&query);
+                self.omnibox_suggestions = suggestions.clone();
+                self.omnibox_selected = None;
+                if let Some(wv) = &self.popup_wv {
+                    if let Ok(json) = serde_json::to_string(&HostEvent::OmniboxSuggestions {
+                        items: suggestions,
+                        selected: None,
+                    }) {
+                        post_json(wv, &json);
+                    }
+                }
+            }
+            UiCommand::OmniboxMove { delta } => {
+                if !self.omnibox_suggestions.is_empty() {
+                    let len = self.omnibox_suggestions.len() as isize;
+                    let next = match self.omnibox_selected {
+                        Some(cur) => ((cur as isize + delta as isize).rem_euclid(len)) as usize,
+                        None => {
+                            if delta >= 0 {
+                                0
+                            } else {
+                                (len - 1) as usize
+                            }
+                        }
+                    };
+                    self.omnibox_selected = Some(next);
+                    if let Some(wv) = &self.popup_wv {
+                        if let Ok(json) = serde_json::to_string(&HostEvent::OmniboxSuggestions {
+                            items: self.omnibox_suggestions.clone(),
+                            selected: self.omnibox_selected,
+                        }) {
+                            post_json(wv, &json);
+                        }
+                    }
+                }
+            }
+            UiCommand::OmniboxSubmit { input } => {
+                let selected_item = self
+                    .omnibox_selected
+                    .and_then(|idx| self.omnibox_suggestions.get(idx))
+                    .cloned();
+                self.close_popup();
+                if let Some(item) = selected_item {
+                    if let Some(tab_id) = item.tab_id {
+                        self.switch_tab(tab_id);
+                    } else {
+                        let resolved = self.resolve_omnibox_input(&item.url);
+                        self.navigate_active_tab(&resolved);
+                    }
+                } else {
+                    let resolved = self.resolve_omnibox_input(&input);
+                    self.navigate_active_tab(&resolved);
+                }
+            }
+            UiCommand::OpenExtensionPopup {
+                id,
+                anchor_x,
+                anchor_y,
+            } => self.open_extension_popup(&id, anchor_x, anchor_y),
+            UiCommand::InstallExtensionFolder => {
+                self.close_popup();
+                if let Some(folder) = self.window.pick_extension_folder() {
+                    if !folder.join("manifest.json").exists() {
+                        self.send_toast("Thư mục đã chọn không chứa manifest.json", "error");
+                    } else if let Some(p7) = &self.profile7 {
+                        add_browser_extension(p7, &folder, self.tx.clone());
+                    }
+                }
+            }
+            UiCommand::InstallExtensionPackage => {
+                self.close_popup();
+                if let Some(pkg) = self.window.pick_extension_package() {
+                    let ext_root = self.data_dir.join("extensions");
+                    match unpack_extension_package(&pkg, &ext_root) {
+                        Ok(unpacked_dir) => {
+                            if let Some(p7) = &self.profile7 {
+                                add_browser_extension(p7, &unpacked_dir, self.tx.clone());
+                            }
+                        }
+                        Err(err) => self.send_toast(&err, "error"),
+                    }
+                }
+            }
+            UiCommand::ToggleExtension { id, enabled } => {
+                if let Some(rt) = self.extensions_runtime.iter().find(|e| e.id == id) {
+                    set_extension_enabled(&rt.com, enabled, self.tx.clone());
+                }
+            }
+            UiCommand::RemoveExtension { id } => {
+                if let Some(rt) = self.extensions_runtime.iter().find(|e| e.id == id) {
+                    remove_extension(&rt.com, id, self.tx.clone());
+                }
+            }
+            UiCommand::TogglePinExtension { id } => {
+                if let Some(meta) = self.extensions_meta.get_mut(&id) {
+                    meta.pinned = !meta.pinned;
+                    let _ = self.storage.upsert_extension_meta(meta);
+                } else {
+                    let meta = ExtensionMeta {
+                        id: id.clone(),
+                        install_path: String::new(),
+                        pinned: true,
+                    };
+                    let _ = self.storage.upsert_extension_meta(&meta);
+                    self.extensions_meta.insert(id, meta);
+                }
+                self.refresh_extensions_cache();
+                self.mark_shell_dirty();
+                self.refresh_open_internal_pages("extensions");
+            }
+            UiCommand::OpenExtensionOptions { id } => {
+                self.close_popup();
+                if let Some(info) = self.extensions_cache.iter().find(|e| e.id == id) {
+                    if let Some(opt) = &info.options_path {
+                        let url = format!("chrome-extension://{}/{}", id, opt);
+                        self.create_tab(&url, false, true, false);
+                    }
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn cmd_view_and_find(&mut self, cmd: UiCommand) {
+        match cmd {
+            UiCommand::FindInPage {
+                query,
+                forward,
+                match_case,
+            } => {
+                if query.trim().is_empty() {
+                    self.send_chrome_event(&HostEvent::FindResult { query, found: true });
+                } else if let Some(tab) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
+                    if let Some(wv) = &tab.webview {
+                        if let Ok(q_json) = serde_json::to_string(&query) {
+                            let js = format!(
+                                "window.find({}, {}, {}, true, false, true, false);",
+                                q_json,
+                                if match_case { "true" } else { "false" },
+                                if forward { "false" } else { "true" }
+                            );
+                            execute_find_in_page(wv, &js, query, self.tx.clone());
+                        }
+                    }
+                }
+            }
+            UiCommand::CloseFindBar => self.close_find_bar(),
+            UiCommand::ZoomIn => self.adjust_zoom(0.1),
+            UiCommand::ZoomOut => self.adjust_zoom(-0.1),
+            UiCommand::ZoomReset => self.set_zoom(1.0),
+            UiCommand::OpenDevTools => {
+                self.close_popup();
+                self.open_devtools();
+            }
+            UiCommand::PrintPage => {
+                self.close_popup();
+                self.print_active_tab();
+            }
+            UiCommand::ToggleFullscreen => {
+                self.close_popup();
+                self.toggle_fullscreen_mode();
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn cmd_downloads_and_history(&mut self, cmd: UiCommand) {
+        match cmd {
+            UiCommand::PauseDownload { id } => {
+                if let Some(op) = self.download_ops.get(&id) {
+                    download_pause(op);
+                }
+            }
+            UiCommand::ResumeDownload { id } => {
+                if let Some(op) = self.download_ops.get(&id) {
+                    download_resume(op);
+                }
+            }
+            UiCommand::CancelDownload { id } => {
+                if let Some(op) = self.download_ops.get(&id) {
+                    download_cancel(op);
+                }
+            }
+            UiCommand::OpenDownloadFile { id } => {
+                if let Some(item) = self.downloads.iter().find(|d| d.id == id) {
+                    open_shell_path(&item.save_path);
+                }
+            }
+            UiCommand::ShowDownloadInFolder { id } => {
+                if let Some(item) = self.downloads.iter().find(|d| d.id == id) {
+                    show_in_explorer(&item.save_path);
+                }
+            }
+            UiCommand::ClearDownloads => {
+                self.clear_downloads_list();
+                self.refresh_open_internal_pages("downloads");
+            }
+            UiCommand::DeleteHistoryItem { id } => {
+                let _ = self.storage.delete_history_item(id);
+                self.refresh_open_internal_pages("history");
+            }
+            UiCommand::ClearHistory => {
+                let _ = self.storage.clear_history();
+                self.refresh_open_internal_pages("history");
+                self.send_toast(
+                    self.tr("Đã xóa toàn bộ lịch sử duyệt web", "Cleared all browsing history"),
+                    "info",
+                );
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn cmd_save_settings(&mut self, settings: BrowserSettings) {
+        let prev_adblock = self.settings.adblock_enabled;
+        let prev_cosmetic = self.settings.cosmetic_filtering;
+        let prev_cookie_banners = self.settings.block_cookie_banners;
+        let prev_auto_hide = self.settings.auto_hide_top_bar;
+        let prev_lang = self.settings.language.clone();
+        let prev_theme = self.settings.theme.clone();
+        let prev_accent = self.settings.accent_color.clone();
+        let prev_doh_mode = self.settings.doh_mode.clone();
+        let prev_doh_provider = self.settings.doh_provider.clone();
+        let prev_doh_custom = self.settings.doh_custom_url.clone();
+        let prev_webrtc = self.settings.webrtc_ip_protection;
+        let prev_tp = self.settings.tracking_prevention.clone();
+        let prev_gpc = self.settings.gpc_enabled;
+        let prev_fp = self.settings.anti_fingerprint.clone();
+        let prev_autofill = self.settings.autofill_enabled;
+        let prev_pw_save = self.settings.password_autosave_enabled;
+        let prev_auto_update_app = self.settings.auto_update_app;
+
+        self.settings = settings;
+        let _ = self.storage.save_settings(&self.settings);
+
+        {
+            let mut sec = self.security_state.write().unwrap();
+            sec.update_from_settings(&self.settings);
+        }
+        self.gpc_enabled_flag
+            .store(self.settings.gpc_enabled, Ordering::Relaxed);
+
+        let doh_changed = prev_doh_mode != self.settings.doh_mode
+            || prev_doh_provider != self.settings.doh_provider
+            || prev_doh_custom != self.settings.doh_custom_url;
+        let tp_flag_changed = (prev_tp == "off") != (self.settings.tracking_prevention == "off");
+        if doh_changed || prev_webrtc != self.settings.webrtc_ip_protection || tp_flag_changed {
+            let _ = crate::security::apply_doh_to_local_state(
+                &self.data_dir.join("profile"),
+                &self.settings.doh_mode,
+                &self.settings.doh_provider,
+                &self.settings.doh_custom_url,
+            );
+            self.restart_required = true;
+        }
+        if prev_tp != self.settings.tracking_prevention {
+            apply_tracking_prevention(&self.shell_wv, &self.settings.tracking_prevention);
+        }
+        if prev_gpc != self.settings.gpc_enabled || prev_fp != self.settings.anti_fingerprint {
+            self.sync_privacy_scripts();
+        }
+        if prev_autofill != self.settings.autofill_enabled
+            || prev_pw_save != self.settings.password_autosave_enabled
+        {
+            self.sync_tab_security_settings();
+        }
+
+        if prev_adblock != self.settings.adblock_enabled
+            || prev_cosmetic != self.settings.cosmetic_filtering
+        {
+            self.adblock_enabled_flag
+                .store(self.settings.adblock_enabled, Ordering::Relaxed);
+            let mut ab = self.adblock.write().unwrap();
+            ab.set_enabled(self.settings.adblock_enabled);
+            ab.set_cosmetic_enabled(self.settings.cosmetic_filtering);
+            drop(ab);
+            self.sync_youtube_adblock_scripts();
+        }
+
+        if prev_cookie_banners != self.settings.block_cookie_banners {
+            let pref = self
+                .adblock
+                .write()
+                .unwrap()
+                .set_list_enabled_no_rebuild("easylist_cookie", self.settings.block_cookie_banners);
+            if let Some(p) = pref {
+                let _ = self.storage.save_filter_list_pref(&p);
+            }
+            self.spawn_adblock_rebuild();
+        }
+
+        if prev_auto_hide != self.settings.auto_hide_top_bar {
+            self.hide_floating_top_chrome_immediately();
+        }
+
+        if prev_auto_update_app != self.settings.auto_update_app {
+            if self.settings.auto_update_app {
+                self.window.start_auto_update_timer(8_000);
+            } else {
+                self.window.stop_auto_update_timer();
+            }
+        }
+
+        if prev_theme != self.settings.theme {
+            self.window.set_window_theme(self.settings.theme == "light");
+        }
+        self.sync_auxiliary_theme();
+
+        self.update_layout();
+        self.mark_shell_dirty();
+        if prev_lang != self.settings.language
+            || prev_theme != self.settings.theme
+            || prev_accent != self.settings.accent_color
+        {
+            for page in INTERNAL_PAGES.iter().filter(|p| p.in_omnibox).map(|p| p.slug) {
+                self.refresh_open_internal_pages(page);
+            }
+        } else {
+            self.refresh_open_internal_pages("settings");
+        }
+        self.send_toast(self.tr("Đã lưu cài đặt", "Settings saved"), "success");
+    }
+
+    fn cmd_workspaces_and_split(&mut self, cmd: UiCommand) {
+        match cmd {
+            UiCommand::SwitchWorkspace { id } => {
+                self.close_popup();
+                self.switch_workspace(&id);
+            }
+            UiCommand::CreateWorkspace {
+                name,
+                icon,
+                color,
+                isolated,
+            } => {
+                self.create_workspace(&name, &icon, &color, isolated);
+                self.refresh_popup_if_open();
+            }
+            UiCommand::DeleteWorkspace { id } => {
+                self.delete_workspace(&id);
+                self.refresh_popup_if_open();
+            }
+            UiCommand::MoveTabToWorkspace {
+                tab_id,
+                workspace_id,
+            } => {
+                self.close_popup();
+                self.move_tab_to_workspace(tab_id, &workspace_id);
+            }
+            UiCommand::CopyCleanUrl { tab_id } => {
+                self.close_popup();
+                self.copy_clean_url(tab_id);
+            }
+            UiCommand::ToggleSplitView => {
+                self.close_popup();
+                self.toggle_split_view();
+            }
+            UiCommand::SplitWithTab { tab_id } => {
+                self.close_popup();
+                self.split_with_tab(tab_id);
+            }
+            UiCommand::SwapSplitPanes => {
+                self.close_popup();
+                self.swap_split_panes();
+            }
+            UiCommand::ResetSplitRatio => {
+                self.close_popup();
+                self.split_ratio = 0.5;
+                if self.active_split_pair().is_some() {
+                    self.update_layout();
+                }
+            }
+            UiCommand::CloseSplitView => {
+                self.close_popup();
+                self.close_split_view();
+            }
+            UiCommand::OpenCommandPalette => self.open_command_palette(),
+            UiCommand::PaletteAction { action } => {
+                self.close_popup();
+                self.handle_palette_action(&action);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn cmd_privacy_and_security(&mut self, cmd: UiCommand) {
+        match cmd {
+            UiCommand::SetSitePermission {
+                origin,
+                kind,
+                state,
+            } => {
+                let clean_origin = origin.trim().to_ascii_lowercase();
+                let clean_kind = kind.trim().to_ascii_lowercase();
+                let _ = self
+                    .storage
+                    .set_site_permission(&clean_origin, &clean_kind, &state);
+                {
+                    let mut guard = self.site_permissions.write().unwrap();
+                    if state == "allow" || state == "deny" {
+                        guard.insert((clean_origin, clean_kind), state);
+                    } else {
+                        guard.remove(&(clean_origin, clean_kind));
+                    }
+                }
+                self.mark_shell_dirty();
+                self.refresh_popup_if_open();
+            }
+            UiCommand::ClearBrowsingData {
+                history,
+                downloads,
+                cookies,
+                cache,
+                site_data,
+            } => {
+                if history {
+                    let _ = self.storage.clear_history();
+                    self.refresh_open_internal_pages("history");
+                }
+                if downloads {
+                    self.clear_downloads_list();
+                    self.refresh_open_internal_pages("downloads");
+                }
+                if cookies || cache || site_data {
+                    if let Some(p7) = &self.profile7 {
+                        clear_browsing_data(p7, cookies, cache, site_data, self.tx.clone());
+                    } else {
+                        self.send_toast(
+                            self.tr("Đã xóa dữ liệu đã chọn", "Cleared selected data"),
+                            "success",
+                        );
+                    }
+                } else {
+                    self.send_toast(
+                        self.tr("Đã xóa dữ liệu đã chọn", "Cleared selected data"),
+                        "success",
+                    );
+                }
+            }
+            UiCommand::BypassSecurityWarning { kind, url, host } => {
+                let target_host = if host.trim().is_empty() {
+                    extract_host(&url)
+                } else {
+                    host.trim().to_ascii_lowercase()
+                };
+                {
+                    let mut sec = self.security_state.write().unwrap();
+                    match kind.as_str() {
+                        "https" => {
+                            sec.https_exceptions.insert(target_host);
+                        }
+                        "cert" => {
+                            sec.cert_bypass_hosts.insert(target_host);
+                        }
+                        _ => {
+                            sec.threat_bypass_hosts.insert(target_host);
+                        }
+                    }
+                }
+                self.navigate_active_tab(&url);
+            }
+            UiCommand::ApproveDownload { id } => {
+                if let Some(op) = self.download_ops.get(&id) {
+                    download_resume(op);
+                }
+                if let Some(item) = self.downloads.iter_mut().find(|d| d.id == id) {
+                    item.state = "in_progress".to_string();
+                    item.can_resume = true;
+                    let _ = self.storage.upsert_download(item);
+                }
+                self.shell_dirty_downloads = true;
+                self.mark_shell_dirty();
+                self.refresh_open_internal_pages("downloads");
+                self.refresh_popup_if_open();
+            }
+            UiCommand::OpenBlockedPopup { url, allow_host } => {
+                if let Some(h) = allow_host {
+                    let clean = h.trim().to_ascii_lowercase();
+                    if !clean.is_empty() {
+                        self.security_state
+                            .write()
+                            .unwrap()
+                            .popup_allowed_hosts
+                            .insert(clean);
+                    }
+                }
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == self.active_tab_id) {
+                    t.blocked_popups.retain(|u| u != &url);
+                }
+                self.close_popup();
+                if !url.is_empty() {
+                    self.create_tab(&url, false, true, false);
+                }
+                self.mark_shell_dirty();
+            }
+            UiCommand::ToggleSiteJs { origin, enabled } => {
+                let clean_origin = origin.trim().to_ascii_lowercase();
+                if !clean_origin.is_empty() {
+                    let state_str = if enabled { "allow" } else { "deny" };
+                    let _ = self
+                        .storage
+                        .set_site_permission(&clean_origin, "javascript", state_str);
+                    {
+                        let mut guard = self.site_permissions.write().unwrap();
+                        if enabled {
+                            guard.remove(&(clean_origin.clone(), "javascript".to_string()));
+                        } else {
+                            guard.insert((clean_origin, "javascript".to_string()), "deny".to_string());
+                        }
+                    }
+                    self.sync_tab_security_settings();
+                    self.reload_active_tab();
+                    self.mark_shell_dirty();
+                    self.refresh_popup_if_open();
+                }
+            }
+            UiCommand::ClearSiteData { origin, host } => {
+                let clean_host = host.trim().to_ascii_lowercase();
+                if let Some(t) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
+                    if let Some(wv) = &t.webview {
+                        if !clean_host.is_empty() {
+                            clear_site_cookies(wv, &clean_host, self.tx.clone());
+                        }
+                        if !origin.trim().is_empty() {
+                            clear_origin_storage_cdp(wv, origin.trim());
+                        }
+                    }
+                }
+                self.send_toast(
+                    self.tr(
+                        "Đã xóa toàn bộ cookie & dữ liệu trang này",
+                        "Cleared cookies & site storage",
+                    ),
+                    "success",
+                );
+            }
+            UiCommand::BurnSession => {
+                self.close_popup();
+                self.burn_session();
+            }
+            UiCommand::SetPinLock {
+                current_pin,
+                new_pin,
+            } => {
+                let clean_new = new_pin.trim();
+                if clean_new.len() < 4 || clean_new.len() > 16 {
+                    self.send_toast(
+                        self.tr("Mã PIN phải từ 4 đến 16 ký tự", "PIN must be 4 to 16 characters"),
+                        "error",
+                    );
+                } else if let Some(ref existing) = self.pin_hash {
+                    if !verify_pin(current_pin.trim(), existing) {
+                        self.send_toast(
+                            self.tr("Mã PIN hiện tại không đúng", "Current PIN is incorrect"),
+                            "error",
+                        );
+                    } else {
+                        self.apply_new_pin_hash(clean_new, "Đã đổi mã PIN khóa", "PIN updated");
+                    }
+                } else {
+                    self.apply_new_pin_hash(
+                        clean_new,
+                        "Đã bật khóa PIN cho Ferox",
+                        "Browser PIN lock enabled",
+                    );
+                }
+            }
+            UiCommand::RemovePinLock { current_pin } => {
+                if let Some(ref existing) = self.pin_hash {
+                    if !verify_pin(current_pin.trim(), existing) {
+                        self.send_toast(
+                            self.tr("Mã PIN hiện tại không đúng", "Current PIN is incorrect"),
+                            "error",
+                        );
+                    } else if self.storage.set_pin_hash(None).is_err() {
+                        self.send_toast(
+                            self.tr(
+                                "Không thể lưu thay đổi khóa PIN vào cơ sở dữ liệu",
+                                "Failed to save PIN lock removal to database",
+                            ),
+                            "error",
+                        );
+                    } else {
+                        self.pin_hash = None;
+                        self.settings.pin_lock_on_startup = false;
+                        let _ = self.storage.save_settings(&self.settings);
+                        self.mark_shell_dirty();
+                        self.refresh_open_internal_pages("settings");
+                        self.send_toast(self.tr("Đã gỡ khóa PIN", "PIN lock removed"), "info");
+                    }
+                }
+            }
+            UiCommand::LockBrowser => {
+                self.close_popup();
+                self.request_lock_browser();
+            }
+            UiCommand::UnlockBrowser { pin } => {
+                let ok = self
+                    .pin_hash
+                    .as_deref()
+                    .map(|h| verify_pin(pin.trim(), h))
+                    .unwrap_or(true);
+                if ok {
+                    self.unlock_browser();
+                    self.send_chrome_event(&HostEvent::UnlockResult {
+                        ok: true,
+                        message: String::new(),
+                    });
+                } else {
+                    self.send_chrome_event(&HostEvent::UnlockResult {
+                        ok: false,
+                        message: self.tr("Mã PIN không đúng", "Incorrect PIN").to_string(),
+                    });
+                }
+            }
+            UiCommand::SavePassword {
+                origin,
+                username,
+                password,
+            } => {
+                let Some(norm_origin) = normalize_password_origin(&origin) else {
+                    self.send_toast(
+                        self.tr("URL trang web không hợp lệ", "Invalid website URL"),
+                        "error",
+                    );
+                    return;
+                };
+                if password.is_empty() {
+                    self.send_toast(
+                        self.tr("Mật khẩu không được để trống", "Password cannot be empty"),
+                        "error",
+                    );
+                    return;
+                }
+                match encrypt_secret_dpapi(&password).and_then(|enc| {
+                    self.storage
+                        .upsert_saved_password(&norm_origin, username.trim(), &enc)
+                        .map_err(|e| e.to_string())
+                }) {
+                    Ok(()) => {
+                        self.mark_shell_dirty();
+                        self.refresh_open_internal_pages("passwords");
+                        self.send_toast(self.tr("Đã lưu mật khẩu", "Password saved"), "success");
+                    }
+                    Err(_) => {
+                        self.send_toast(
+                            self.tr("Không thể mã hóa và lưu mật khẩu", "Failed to encrypt and save password"),
+                            "error",
+                        );
+                    }
+                }
+            }
+            UiCommand::UpdatePassword {
+                id,
+                origin,
+                username,
+                password,
+            } => {
+                let Some(norm_origin) = normalize_password_origin(&origin) else {
+                    self.send_toast(
+                        self.tr("URL trang web không hợp lệ", "Invalid website URL"),
+                        "error",
+                    );
+                    return;
+                };
+                if password.is_empty() {
+                    self.send_toast(
+                        self.tr("Mật khẩu không được để trống", "Password cannot be empty"),
+                        "error",
+                    );
+                    return;
+                }
+                match encrypt_secret_dpapi(&password).and_then(|enc| {
+                    self.storage
+                        .update_saved_password(id, &norm_origin, username.trim(), &enc)
+                        .map_err(|e| e.to_string())
+                }) {
+                    Ok(()) => {
+                        self.mark_shell_dirty();
+                        self.refresh_open_internal_pages("passwords");
+                        self.send_toast(self.tr("Đã cập nhật mật khẩu", "Password updated"), "success");
+                    }
+                    Err(_) => {
+                        self.send_toast(
+                            self.tr("Không thể cập nhật mật khẩu", "Failed to update password"),
+                            "error",
+                        );
+                    }
+                }
+            }
+            UiCommand::DeletePassword { id } => {
+                let _ = self.storage.delete_saved_password(id);
+                self.mark_shell_dirty();
+                self.refresh_open_internal_pages("passwords");
+                self.send_toast(self.tr("Đã xóa mật khẩu đã lưu", "Deleted saved password"), "info");
+            }
+            UiCommand::CopySavedPassword { id } => {
+                if let Some(item) = self.storage.get_saved_password_by_id(id) {
+                    if let Ok(pw) = decrypt_secret_dpapi(&item.password_enc) {
+                        if copy_text_to_clipboard(self.window.hwnd_main, &pw) {
+                            self.send_toast(
+                                self.tr("Đã chép mật khẩu vào bộ nhớ tạm", "Copied password to clipboard"),
+                                "success",
+                            );
+                        }
+                    } else {
+                        self.send_toast(
+                            self.tr("Không thể giải mã mật khẩu", "Failed to decrypt password"),
+                            "error",
+                        );
+                    }
+                }
+            }
+            UiCommand::FillSavedPassword { id } => {
+                let Some(item) = self.storage.get_saved_password_by_id(id) else {
+                    return;
+                };
+                let Ok(pw) = decrypt_secret_dpapi(&item.password_enc) else {
+                    self.send_toast(
+                        self.tr("Không thể giải mã mật khẩu", "Failed to decrypt password"),
+                        "error",
+                    );
+                    return;
+                };
+                let mut filled = false;
+                if let Some(tab) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
+                    if !tab.is_private && url_origin(&tab.url) == item.origin {
+                        if let Some(wv) = &tab.webview {
+                            let script = build_fill_password_script(&item.username, &pw);
+                            execute_script(wv, &script);
+                            filled = true;
+                        }
+                    }
+                }
+                self.close_popup();
+                if filled {
+                    self.send_toast(
+                        self.tr("Đã điền thông tin đăng nhập", "Filled login credentials"),
+                        "success",
+                    );
+                } else {
+                    self.send_toast(
+                        self.tr(
+                            "Không khớp tên miền trang hiện tại để tự động điền",
+                            "Current site origin does not match saved credential",
+                        ),
+                        "error",
+                    );
+                }
+            }
+            UiCommand::ConfirmPendingPasswordSave { save } => {
+                let pending = self.pending_password_save.take();
+                self.close_popup();
+                if save {
+                    if let Some(p) = pending {
+                        match encrypt_secret_dpapi(&p.password).and_then(|enc| {
+                            self.storage
+                                .upsert_saved_password(&p.origin, &p.username, &enc)
+                                .map_err(|e| e.to_string())
+                        }) {
+                            Ok(()) => {
+                                self.refresh_open_internal_pages("passwords");
+                                self.send_toast(
+                                    if p.is_update {
+                                        self.tr("Đã cập nhật mật khẩu đã lưu", "Updated saved password")
+                                    } else {
+                                        self.tr("Đã lưu mật khẩu cho trang web này", "Saved password for this site")
+                                    },
+                                    "success",
+                                );
+                            }
+                            Err(_) => {
+                                self.send_toast(
+                                    self.tr("Không thể mã hóa và lưu mật khẩu", "Failed to encrypt password"),
+                                    "error",
+                                );
+                            }
+                        }
+                    }
+                }
+                self.mark_shell_dirty();
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn cmd_media_panels_and_import(&mut self, cmd: UiCommand) {
+        match cmd {
+            UiCommand::ImportBrowserData {
+                browser_id,
+                bookmarks,
+                history,
+                permission_granted,
+            } => self.import_browser_data(&browser_id, bookmarks, history, permission_granted),
+            UiCommand::RescanBrowsers => {
+                let count = detect_installed_browsers().len();
+                for page in ["settings", "bookmarks", "history"] {
+                    self.refresh_open_internal_pages(page);
+                }
+                let msg = if self.is_en() {
+                    format!("Detected {} browser profile(s) on this PC", count)
+                } else {
+                    format!("Đã quét thấy {} hồ sơ trình duyệt trên máy", count)
+                };
+                self.send_toast(&msg, "info");
+            }
+            UiCommand::ImportBookmarksHtml => {
+                if let Some(path) = self.window.pick_bookmarks_html_file() {
+                    match std::fs::read_to_string(&path) {
+                        Ok(raw) => {
+                            let items = parse_netscape_bookmarks_html(&raw);
+                            let total_found = items.len();
+                            let added = self.storage.import_bookmarks_batch(&items).unwrap_or(0);
+                            self.refresh_bookmarks_cache();
+                            self.mark_shell_dirty();
+                            self.refresh_open_internal_pages("bookmarks");
+                            let msg = if self.is_en() {
+                                format!(
+                                    "Imported {} new bookmark(s) from HTML ({} total)",
+                                    added, total_found
+                                )
+                            } else {
+                                format!(
+                                    "Đã nhập {} dấu trang mới từ HTML (tổng {})",
+                                    added, total_found
+                                )
+                            };
+                            self.send_toast(&msg, "success");
+                        }
+                        Err(err) => {
+                            let msg = if self.is_en() {
+                                format!("Could not read HTML file: {}", err)
+                            } else {
+                                format!("Không đọc được tệp HTML: {}", err)
+                            };
+                            self.send_toast(&msg, "error");
+                        }
+                    }
+                }
+            }
+            UiCommand::ExportBookmarksHtml => {
+                let html = export_netscape_bookmarks_html(&self.bookmarks_cache);
+                let dest = default_export_path();
+                match std::fs::write(&dest, html) {
+                    Ok(()) => {
+                        show_in_explorer(&dest.to_string_lossy());
+                        let msg = if self.is_en() {
+                            format!(
+                                "Exported {} bookmark(s) to {}",
+                                self.bookmarks_cache.len(),
+                                dest.display()
+                            )
+                        } else {
+                            format!(
+                                "Đã xuất {} dấu trang ra {}",
+                                self.bookmarks_cache.len(),
+                                dest.display()
+                            )
+                        };
+                        self.send_toast(&msg, "success");
+                    }
+                    Err(err) => {
+                        let msg = if self.is_en() {
+                            format!("Bookmark export failed: {}", err)
+                        } else {
+                            format!("Xuất dấu trang thất bại: {}", err)
+                        };
+                        self.send_toast(&msg, "error");
+                    }
+                }
+            }
+            UiCommand::RegisterDefaultBrowser => match register_default_browser() {
+                Ok(()) => {
+                    open_default_apps_settings();
+                    self.refresh_open_internal_pages("settings");
+                    self.send_toast(
+                        self.tr(
+                            "Đã đăng ký Ferox Browser — chọn Ferox trong Cài đặt Windows vừa mở",
+                            "Registered Ferox Browser — select Ferox in the Windows Settings page that just opened",
+                        ),
+                        "success",
+                    );
+                }
+                Err(err) => self.send_toast(&err, "error"),
+            },
+            UiCommand::MediaControl {
+                tab_id,
+                action,
+                value,
+            } => self.handle_media_control(tab_id, &action, value),
+            UiCommand::CloseMiniplayer { pause, focus_tab } => {
+                self.close_popup();
+                self.exit_miniplayer(pause, focus_tab);
+            }
+            UiCommand::ToggleMiniplayer { tab_id } => {
+                self.close_popup();
+                self.toggle_miniplayer(tab_id);
+            }
+            UiCommand::ToggleReaderMode => {
+                self.close_popup();
+                self.toggle_reader_mode();
+            }
+            UiCommand::CaptureScreenshot { full_page } => {
+                self.close_popup();
+                self.capture_screenshot(full_page);
+            }
+            UiCommand::OpenScreenshotsFolder => {
+                self.close_popup();
+                let dir = self.screenshots_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                open_shell_path(&dir.to_string_lossy());
+            }
+            UiCommand::ToggleSidePanel => {
+                self.close_popup();
+                self.toggle_side_panel();
+            }
+            UiCommand::OpenSidePanelUrl { url, title } => {
+                self.close_popup();
+                self.open_side_panel_url(&url, title.as_deref());
+            }
+            UiCommand::AddWebPanel { title, url } => self.add_web_panel(&title, &url),
+            UiCommand::RemoveWebPanel { id, url } => {
+                self.remove_web_panel(id.as_deref(), url.as_deref());
+            }
+            UiCommand::CheckForUpdates => self.start_update_check(false),
+            UiCommand::DownloadAndInstallUpdate => self.start_update_download(false),
+            UiCommand::ApplyPendingUpdate => self.apply_pending_update(true),
+            _ => unreachable!(),
+        }
+    }
+
+    fn reload_custom_rules_and_rebuild(&mut self) {
+        let rules = self.storage.list_custom_rules();
+        self.adblock.write().unwrap().set_custom_rules_no_rebuild(rules);
+        self.spawn_adblock_rebuild();
+        self.refresh_open_internal_pages("adblock");
+    }
+
+    fn apply_new_pin_hash(&mut self, clean_new: &str, msg_vi: &str, msg_en: &str) {
+        let hash = hash_pin(clean_new, &generate_salt());
+        if self.storage.set_pin_hash(Some(&hash)).is_err() {
+            self.send_toast(
+                self.tr(
+                    "Không thể lưu mã PIN vào cơ sở dữ liệu",
+                    "Failed to save PIN to database",
+                ),
+                "error",
+            );
+            return;
+        }
+        self.pin_hash = Some(hash);
+        self.mark_shell_dirty();
+        self.refresh_open_internal_pages("settings");
+        self.send_toast(self.tr(msg_vi, msg_en), "success");
+    }
+}

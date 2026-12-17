@@ -10,6 +10,26 @@ fn default_true() -> bool {
     true
 }
 
+fn default_accent_color() -> String {
+    "cobalt".to_string()
+}
+
+fn default_doh_mode() -> String {
+    "default".to_string()
+}
+
+fn default_doh_provider() -> String {
+    "cloudflare".to_string()
+}
+
+fn default_tracking_prevention() -> String {
+    "balanced".to_string()
+}
+
+fn default_anti_fingerprint() -> String {
+    "standard".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceInfo {
     pub id: String,
@@ -48,6 +68,8 @@ pub struct DetectedBrowserInfo {
 pub struct BrowserSettings {
     pub language: String,          // "vi" | "en"
     pub theme: String,             // "dark" | "light"
+    #[serde(default = "default_accent_color", alias = "accentColor")]
+    pub accent_color: String,
     pub search_engine: String,     // "google" | "duckduckgo" | "bing" | "brave" | "startpage"
     pub home_url: String,          // default "ferox://newtab"
     pub restore_session: bool,     // restore open tabs on startup
@@ -56,8 +78,6 @@ pub struct BrowserSettings {
     pub sidebar_collapsed: bool,
     #[serde(default = "default_true")]
     pub auto_hide_top_bar: bool,
-    #[serde(default = "default_true")]
-    pub auto_pip: bool,
     #[serde(default = "default_true")]
     pub block_cookie_banners: bool,
     #[serde(default = "default_true", alias = "autoCleanUrls")]
@@ -69,6 +89,38 @@ pub struct BrowserSettings {
     pub block_trackers: bool,
     pub cosmetic_filtering: bool,
     pub auto_update_lists: bool,
+    #[serde(default = "default_doh_mode")]
+    pub doh_mode: String, // "off" | "default" | "increased" | "max"
+    #[serde(default = "default_doh_provider")]
+    pub doh_provider: String, // "cloudflare" | "quad9" | "nextdns" | "adguard" | "google" | "mullvad" | "custom"
+    #[serde(default)]
+    pub doh_custom_url: String,
+    #[serde(default = "default_true")]
+    pub https_only_mode: bool,
+    #[serde(default = "default_true")]
+    pub phishing_protection: bool,
+    #[serde(default = "default_true")]
+    pub download_guard_enabled: bool,
+    #[serde(default = "default_true")]
+    pub popup_blocker_enabled: bool,
+    #[serde(default = "default_tracking_prevention")]
+    pub tracking_prevention: String, // "off" | "basic" | "balanced" | "strict"
+    #[serde(default = "default_true")]
+    pub gpc_enabled: bool,
+    #[serde(default = "default_anti_fingerprint")]
+    pub anti_fingerprint: String, // "off" | "standard" | "strict"
+    #[serde(default)]
+    pub webrtc_ip_protection: bool,
+    #[serde(default = "default_true")]
+    pub autofill_enabled: bool,
+    #[serde(default = "default_true")]
+    pub password_autosave_enabled: bool,
+    #[serde(default)]
+    pub clear_on_exit: bool,
+    #[serde(default)]
+    pub pin_lock_on_startup: bool,
+    #[serde(default = "default_true")]
+    pub auto_update_app: bool,
 }
 
 impl Default for BrowserSettings {
@@ -76,13 +128,13 @@ impl Default for BrowserSettings {
         Self {
             language: "vi".to_string(),
             theme: "dark".to_string(),
+            accent_color: default_accent_color(),
             search_engine: "google".to_string(),
             home_url: "ferox://newtab".to_string(),
             restore_session: true,
             show_bookmarks_bar: true,
             sidebar_collapsed: false,
             auto_hide_top_bar: true,
-            auto_pip: true,
             block_cookie_banners: true,
             auto_clean_urls: true,
             active_workspace_id: default_workspace_id(),
@@ -91,6 +143,22 @@ impl Default for BrowserSettings {
             block_trackers: true,
             cosmetic_filtering: true,
             auto_update_lists: true,
+            doh_mode: default_doh_mode(),
+            doh_provider: default_doh_provider(),
+            doh_custom_url: String::new(),
+            https_only_mode: true,
+            phishing_protection: true,
+            download_guard_enabled: true,
+            popup_blocker_enabled: true,
+            tracking_prevention: default_tracking_prevention(),
+            gpc_enabled: true,
+            anti_fingerprint: default_anti_fingerprint(),
+            webrtc_ip_protection: false,
+            autofill_enabled: true,
+            password_autosave_enabled: true,
+            clear_on_exit: false,
+            pin_lock_on_startup: false,
+            auto_update_app: true,
         }
     }
 }
@@ -117,6 +185,16 @@ pub struct TabSummary {
     pub workspace_id: String,
     #[serde(default)]
     pub in_miniplayer: bool,
+    #[serde(default)]
+    pub is_spoof_warning: bool,
+    #[serde(default)]
+    pub spoof_punycode: String,
+    #[serde(default)]
+    pub cert_error: Option<String>,
+    #[serde(default)]
+    pub blocked_popups: Vec<String>,
+    #[serde(default)]
+    pub js_disabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,9 +242,13 @@ pub struct DownloadItem {
     pub save_path: String,
     pub total_bytes: i64,
     pub received_bytes: i64,
-    pub state: String, // "in_progress" | "paused" | "completed" | "interrupted"
+    pub state: String, // "in_progress" | "paused" | "completed" | "interrupted" | "pending_confirm"
     pub can_resume: bool,
     pub started_at: i64,
+    #[serde(default)]
+    pub risk_level: String, // "safe" | "warn" | "danger"
+    #[serde(default)]
+    pub risk_reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -255,6 +337,31 @@ pub struct UpdateStatusInfo {
     pub update_available: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedPasswordItem {
+    pub id: i64,
+    pub origin: String,
+    pub host: String,
+    pub username: String,
+    pub password: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiteCredentialSummary {
+    pub id: i64,
+    pub origin: String,
+    pub username: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingPasswordPrompt {
+    pub origin: String,
+    pub host: String,
+    pub username: String,
+    pub is_update: bool,
+}
+
 impl Default for UpdateStatusInfo {
     fn default() -> Self {
         Self {
@@ -273,17 +380,23 @@ pub struct BrowserStateSnapshot {
     pub tabs: Vec<TabSummary>,
     pub active_tab_id: u64,
     pub settings: BrowserSettings,
-    pub bookmarks: Vec<BookmarkItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bookmarks: Option<Vec<BookmarkItem>>,
     pub current_is_bookmarked: bool,
-    pub extensions: Vec<ExtensionInfo>,
-    pub downloads: Vec<DownloadItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<Vec<ExtensionInfo>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads: Option<Vec<DownloadItem>>,
     pub adblock_enabled: bool,
     pub current_site_whitelisted: bool,
     pub total_blocked_count: u64,
     pub find_bar_open: bool,
+    #[serde(default)]
+    pub reader_mode_active: bool,
     pub is_maximized: bool,
     pub sidebar_floating: bool,
     pub chrome_floating: bool,
+    pub shell_chrome_height: f64,
     pub workspaces: Vec<WorkspaceInfo>,
     pub active_workspace_id: String,
     pub split_left_id: Option<u64>,
@@ -294,15 +407,28 @@ pub struct BrowserStateSnapshot {
     pub miniplayer_tab_id: Option<u64>,
     pub side_panel_open: bool,
     pub side_panel_url: String,
-    pub web_panels: Vec<WebPanelItem>,
-    pub favicon_cache: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_panels: Option<Vec<WebPanelItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favicon_cache: Option<HashMap<String, String>>,
+    #[serde(default)]
+    pub is_locked: bool,
+    #[serde(default)]
+    pub has_pin: bool,
+    #[serde(default)]
+    pub restart_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_update_version: Option<String>,
+    #[serde(default)]
+    pub active_site_passwords: Vec<SiteCredentialSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_password_prompt: Option<PendingPasswordPrompt>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum UiCommand {
-    ChromeReady,
-    SidebarReady,
+    ShellReady,
     PopupReady,
     PageReady { page: String },
     ToggleSidebar,
@@ -392,7 +518,7 @@ pub enum UiCommand {
     DeleteHistoryItem { id: i64 },
     ClearHistory,
 
-    SaveSettings { settings: BrowserSettings },
+    SaveSettings { settings: Box<BrowserSettings> },
     OpenInternalPage { page: String },
 
     WindowMinimize,
@@ -408,14 +534,6 @@ pub enum UiCommand {
         #[serde(default)]
         isolated: bool,
     },
-    UpdateWorkspace {
-        id: String,
-        name: String,
-        icon: String,
-        color: String,
-        #[serde(default)]
-        isolated: bool,
-    },
     DeleteWorkspace { id: String },
     MoveTabToWorkspace { tab_id: u64, workspace_id: String },
 
@@ -423,7 +541,6 @@ pub enum UiCommand {
         #[serde(default)]
         tab_id: Option<u64>,
     },
-    OpenGlance { url: String },
 
     ToggleSplitView,
     SplitWithTab { tab_id: u64 },
@@ -435,7 +552,6 @@ pub enum UiCommand {
     PaletteAction { action: String },
 
     SetSitePermission { origin: String, kind: String, state: String },
-    ClearSiteCookies { host: String },
     ClearBrowsingData {
         history: bool,
         downloads: bool,
@@ -462,7 +578,6 @@ pub enum UiCommand {
         #[serde(default)]
         value: f64,
     },
-    OpenMiniplayer { tab_id: u64 },
     CloseMiniplayer {
         #[serde(default)]
         pause: bool,
@@ -476,7 +591,7 @@ pub enum UiCommand {
 
     ToggleReaderMode,
     CaptureScreenshot {
-        #[serde(default, alias = "fullPage")]
+        #[serde(default)]
         full_page: bool,
     },
     OpenScreenshotsFolder,
@@ -500,6 +615,57 @@ pub enum UiCommand {
 
     CheckForUpdates,
     DownloadAndInstallUpdate,
+    ApplyPendingUpdate,
+
+    BypassSecurityWarning {
+        kind: String,
+        url: String,
+        #[serde(default)]
+        host: String,
+    },
+    ApproveDownload { id: u64 },
+    OpenBlockedPopup {
+        url: String,
+        #[serde(default)]
+        allow_host: Option<String>,
+    },
+    ToggleSiteJs {
+        origin: String,
+        enabled: bool,
+    },
+    ClearSiteData {
+        origin: String,
+        host: String,
+    },
+    BurnSession,
+    SavePassword {
+        origin: String,
+        username: String,
+        password: String,
+    },
+    UpdatePassword {
+        id: i64,
+        origin: String,
+        username: String,
+        password: String,
+    },
+    DeletePassword { id: i64 },
+    CopySavedPassword { id: i64 },
+    FillSavedPassword { id: i64 },
+    ConfirmPendingPasswordSave { save: bool },
+    SetPinLock {
+        #[serde(default)]
+        current_pin: String,
+        new_pin: String,
+    },
+    RemovePinLock {
+        current_pin: String,
+    },
+    LockBrowser,
+    UnlockBrowser {
+        pin: String,
+    },
+    RestartBrowser,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -532,11 +698,16 @@ pub enum HostEvent {
         detected_browsers: Option<Vec<DetectedBrowserInfo>>,
         app_version: String,
         update_status: Option<UpdateStatusInfo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passwords: Option<Vec<SavedPasswordItem>>,
         favicon_cache: Option<HashMap<String, String>>,
+        has_pin: bool,
+        restart_required: bool,
     },
     FocusOmnibox,
     OpenFindBar,
     Toast { message: String, level: String },
+    UnlockResult { ok: bool, message: String },
 }
 
 #[cfg(test)]
@@ -561,5 +732,41 @@ mod tests {
             }
             _ => panic!("Expected ImportBrowserData"),
         }
+    }
+
+    #[test]
+    fn test_browser_settings_accent_color_default_and_alias() {
+        let json_default = r#"{
+            "language":"en",
+            "theme":"light",
+            "search_engine":"google",
+            "home_url":"ferox://newtab",
+            "restore_session":true,
+            "show_bookmarks_bar":true,
+            "tab_sleep_minutes":15,
+            "adblock_enabled":true,
+            "block_trackers":true,
+            "cosmetic_filtering":true,
+            "auto_update_lists":true
+        }"#;
+        let parsed: BrowserSettings = serde_json::from_str(json_default).unwrap();
+        assert_eq!(parsed.accent_color, "cobalt");
+
+        let json_alias = r#"{
+            "language":"en",
+            "theme":"dark",
+            "accentColor":"grad_aurora",
+            "search_engine":"google",
+            "home_url":"ferox://newtab",
+            "restore_session":true,
+            "show_bookmarks_bar":true,
+            "tab_sleep_minutes":15,
+            "adblock_enabled":true,
+            "block_trackers":true,
+            "cosmetic_filtering":true,
+            "auto_update_lists":true
+        }"#;
+        let parsed2: BrowserSettings = serde_json::from_str(json_alias).unwrap();
+        assert_eq!(parsed2.accent_color, "grad_aurora");
     }
 }

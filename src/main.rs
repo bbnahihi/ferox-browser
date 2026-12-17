@@ -2,16 +2,21 @@
 
 mod adblock_engine;
 mod app;
+mod events;
 mod extensions;
 mod importer;
 mod ipc;
 mod media_bridge;
 mod os_integration;
 mod reader_mode;
+mod security;
+mod shortcuts;
 mod storage;
 mod ui_assets;
 mod updater;
 mod url_cleaner;
+mod urls;
+mod util;
 mod webview;
 mod window;
 mod youtube_adblock;
@@ -19,6 +24,7 @@ mod youtube_adblock;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, RwLock};
 
 use directories::ProjectDirs;
@@ -28,7 +34,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use adblock_engine::AdblockEngine;
-use app::{AppEvent, BrowserApp};
+use app::BrowserApp;
+use events::{AppEvent, EventSender};
 use storage::Storage;
 use webview::create_environment;
 use window::BrowserWindow;
@@ -50,7 +57,7 @@ fn resolve_data_dir(dev_mode: bool) -> PathBuf {
 
 fn main() {
     let cli = os_integration::parse_cli_args(std::env::args().skip(1));
-    let _instance_guard = match os_integration::acquire_single_instance(&cli.urls, cli.dev_mode) {
+    let instance_guard = match os_integration::acquire_single_instance(&cli.urls, cli.dev_mode) {
         os_integration::StartupInstance::Primary(guard) => guard,
         os_integration::StartupInstance::ForwardedToExisting => return,
     };
@@ -83,26 +90,13 @@ fn main() {
 
     let settings = storage.load_settings();
     let adblock_dir = data_dir.join("adblock");
-    let ab_enabled = settings.adblock_enabled;
-    let ab_cosmetic = settings.cosmetic_filtering;
-    let ab_whitelist = storage.list_whitelist();
-    let ab_custom_rules = storage.list_custom_rules();
-    let ab_prefs = storage.list_filter_list_prefs();
-    let ab_total_blocked = storage.get_total_blocked();
+    let ab_config = AdblockEngine::collect_init_config(&storage, &settings);
 
     let adblock_handle = std::thread::spawn(move || {
-        Arc::new(RwLock::new(AdblockEngine::new(
-            adblock_dir,
-            ab_enabled,
-            ab_cosmetic,
-            ab_whitelist,
-            ab_custom_rules,
-            ab_prefs,
-            ab_total_blocked,
-        )))
+        Arc::new(RwLock::new(AdblockEngine::from_init_config(adblock_dir, ab_config)))
     });
 
-    let env = match create_environment(&data_dir.join("profile")) {
+    let env = match create_environment(&data_dir.join("profile"), &settings) {
         Ok(e) => e,
         Err(err) => {
             eprintln!("{}", err);
@@ -110,7 +104,8 @@ fn main() {
         }
     };
 
-    let (tx, rx) = mpsc::channel::<AppEvent>();
+    let (raw_tx, rx) = mpsc::channel::<AppEvent>();
+    let tx = EventSender::new(raw_tx);
     let window = match BrowserWindow::create(tx.clone(), cli.dev_mode) {
         Ok(w) => w,
         Err(err) => {
@@ -118,6 +113,7 @@ fn main() {
             return;
         }
     };
+    tx.set_hwnd_main(window.hwnd_main);
 
     let adblock = match adblock_handle.join() {
         Ok(ab) => ab,
@@ -127,6 +123,7 @@ fn main() {
         }
     };
 
+    let restart_requested = Arc::new(AtomicBool::new(false));
     let app = match BrowserApp::new(
         data_dir,
         ui_dir,
@@ -137,6 +134,7 @@ fn main() {
         settings,
         cli.urls,
         tx,
+        Arc::clone(&restart_requested),
     ) {
         Ok(a) => a,
         Err(err) => {
@@ -174,4 +172,16 @@ fn main() {
     }
     window::clear_miniplayer_resize_callback();
     window::clear_resize_callback();
+    drop(app);
+    drop(instance_guard);
+
+    if restart_requested.load(Ordering::Acquire) {
+        if let Ok(exe) = std::env::current_exe() {
+            let mut cmd = std::process::Command::new(exe);
+            if cli.dev_mode {
+                cmd.arg("--dev");
+            }
+            let _ = cmd.spawn();
+        }
+    }
 }

@@ -154,3 +154,12 @@ music.youtube.com##ytmusic-mealbar-promo-renderer
 ###cookie-notice
 ###cookie-law-info-bar
 ##.cc-window
+
+! Baseline Cryptominer & Test Malware / Phishing Rules
+||testsafebrowsing.appspot.com^
+||malware.testing.google.test^
+||coinhive.com^
+||coin-hive.com^
+||cryptoloot.pro^
+||authedmine.com^
+||minero.cc^

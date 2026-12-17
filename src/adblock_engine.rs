@@ -7,12 +7,22 @@ use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
 use adblock::Engine;
 use chrono::Utc;
-use url::Url;
 
-use crate::ipc::{BlockedLogEntry, CustomRuleItem, FilterListInfo};
-use crate::storage::FilterListPref;
+use crate::ipc::{BlockedLogEntry, BrowserSettings, CustomRuleItem, FilterListInfo};
+use crate::storage::{FilterListPref, Storage};
+use crate::util::{
+    extract_host, is_internal_scheme_url, is_virtual_host_url, write_atomic, USER_AGENT_BROWSER,
+};
 
-pub const DEFAULT_FILTERS: &str = include_str!("../assets/default_filters.txt");
+const DEFAULT_FILTERS: &str = include_str!("../assets/default_filters.txt");
+const DEFAULT_THREAT_FILTERS: &str = "\
+||testsafebrowsing.appspot.com^\n\
+||malware.testing.google.test^\n\
+||coinhive.com^\n\
+||coin-hive.com^\n\
+||cryptoloot.pro^\n\
+||authedmine.com^\n\
+||minero.cc^\n";
 const MAX_BLOCKED_LOG: usize = 150;
 
 #[cfg(test)]
@@ -21,21 +31,23 @@ pub struct BlockDecision {
     pub blocked: bool,
 }
 
-pub struct BuiltinListDef {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub description: &'static str,
-    pub url: &'static str,
-    pub default_enabled: bool,
+struct BuiltinListDef {
+    id: &'static str,
+    name: &'static str,
+    description: &'static str,
+    url: &'static str,
+    default_enabled: bool,
+    is_threat: bool,
 }
 
-pub const BUILTIN_LISTS: &[BuiltinListDef] = &[
+const BUILTIN_LISTS: &[BuiltinListDef] = &[
     BuiltinListDef {
         id: "easylist",
         name: "EasyList",
         description: "Bộ lọc quảng cáo quốc tế chuẩn (banner, popup, video ads)",
         url: "https://easylist.to/easylist/easylist.txt",
         default_enabled: true,
+        is_threat: false,
     },
     BuiltinListDef {
         id: "easyprivacy",
@@ -43,6 +55,7 @@ pub const BUILTIN_LISTS: &[BuiltinListDef] = &[
         description: "Chặn trình theo dõi, analytics, telemetry bên thứ ba",
         url: "https://easylist.to/easylist/easyprivacy.txt",
         default_enabled: true,
+        is_threat: false,
     },
     BuiltinListDef {
         id: "peterlowe",
@@ -50,6 +63,7 @@ pub const BUILTIN_LISTS: &[BuiltinListDef] = &[
         description: "Danh sách tên miền quảng cáo & theo dõi nhẹ, độ chính xác cao",
         url: "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext",
         default_enabled: true,
+        is_threat: false,
     },
     BuiltinListDef {
         id: "ublock_quick_fixes",
@@ -57,6 +71,7 @@ pub const BUILTIN_LISTS: &[BuiltinListDef] = &[
         description: "Bộ lọc cập nhật nhanh chuyên trị quảng cáo YouTube & popup chặn trình chặn quảng cáo",
         url: "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt",
         default_enabled: true,
+        is_threat: false,
     },
     BuiltinListDef {
         id: "easylist_cookie",
@@ -64,6 +79,31 @@ pub const BUILTIN_LISTS: &[BuiltinListDef] = &[
         description: "Tự động ẩn popup xin chấp nhận Cookie / GDPR trên các trang web",
         url: "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
         default_enabled: true,
+        is_threat: false,
+    },
+    BuiltinListDef {
+        id: "urlhaus_malware",
+        name: "URLHaus Malware Filter",
+        description: "Chặn tên miền phát tán mã độc (abuse.ch URLHaus)",
+        url: "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-online.txt",
+        default_enabled: true,
+        is_threat: true,
+    },
+    BuiltinListDef {
+        id: "phishing_army",
+        name: "Phishing Army Blocklist",
+        description: "Chặn trang web lừa đảo đánh cắp tài khoản",
+        url: "https://phishing.army/download/phishing_army_blocklist.txt",
+        default_enabled: true,
+        is_threat: true,
+    },
+    BuiltinListDef {
+        id: "ublock_badware",
+        name: "uBlock Origin — Badware Risks",
+        description: "Cảnh báo trang chứa phần mềm nguy hiểm & đào coin",
+        url: "https://ublockorigin.github.io/uAssets/filters/badware.txt",
+        default_enabled: true,
+        is_threat: true,
     },
 ];
 
@@ -75,6 +115,7 @@ pub struct RebuildInputs {
 
 pub struct CompiledEngine {
     pub engine: Engine,
+    pub threat_engine: Engine,
     pub compiled_rules_count: usize,
     pub list_rule_counts: Vec<(String, usize)>,
 }
@@ -83,6 +124,7 @@ const COSMETIC_CACHE_CAP: usize = 64;
 
 pub struct AdblockEngine {
     engine: Engine,
+    threat_engine: Engine,
     enabled: bool,
     cosmetic_enabled: bool,
     cache_dir: PathBuf,
@@ -97,7 +139,39 @@ pub struct AdblockEngine {
     pub is_updating: bool,
 }
 
+pub struct AdblockInitConfig {
+    enabled: bool,
+    cosmetic_enabled: bool,
+    whitelist: Vec<String>,
+    custom_rules: Vec<CustomRuleItem>,
+    prefs: Vec<FilterListPref>,
+    total_blocked: u64,
+}
+
 impl AdblockEngine {
+    pub fn collect_init_config(storage: &Storage, settings: &BrowserSettings) -> AdblockInitConfig {
+        AdblockInitConfig {
+            enabled: settings.adblock_enabled,
+            cosmetic_enabled: settings.cosmetic_filtering,
+            whitelist: storage.list_whitelist(),
+            custom_rules: storage.list_custom_rules(),
+            prefs: storage.list_filter_list_prefs(),
+            total_blocked: storage.get_total_blocked(),
+        }
+    }
+
+    pub fn from_init_config(cache_dir: PathBuf, cfg: AdblockInitConfig) -> Self {
+        Self::new(
+            cache_dir,
+            cfg.enabled,
+            cfg.cosmetic_enabled,
+            cfg.whitelist,
+            cfg.custom_rules,
+            cfg.prefs,
+            cfg.total_blocked,
+        )
+    }
+
     pub fn new(
         cache_dir: PathBuf,
         enabled: bool,
@@ -111,7 +185,7 @@ impl AdblockEngine {
         let pref_map: HashMap<String, FilterListPref> =
             prefs.into_iter().map(|p| (p.id.clone(), p)).collect();
 
-        let filter_lists: Vec<FilterListInfo> = BUILTIN_LISTS
+        let mut filter_lists: Vec<FilterListInfo> = BUILTIN_LISTS
             .iter()
             .map(|def| {
                 let pref = pref_map.get(def.id);
@@ -127,23 +201,37 @@ impl AdblockEngine {
             })
             .collect();
 
-        let mut this = Self {
-            engine: Engine::new_with_filter_set(FilterSet::new(false)),
+        let inputs = RebuildInputs {
+            cache_dir: cache_dir.clone(),
+            filter_lists: filter_lists
+                .iter()
+                .map(|l| (l.id.clone(), l.enabled))
+                .collect(),
+            custom_rules: custom_rules.iter().map(|r| r.rule.clone()).collect(),
+        };
+        let compiled = compile_engine_off_thread(inputs);
+        for (id, cnt) in compiled.list_rule_counts {
+            if let Some(list) = filter_lists.iter_mut().find(|l| l.id == id) {
+                list.rule_count = cnt;
+            }
+        }
+
+        Self {
+            engine: compiled.engine,
+            threat_engine: compiled.threat_engine,
             enabled,
             cosmetic_enabled,
             cache_dir,
             whitelist: whitelist.into_iter().map(|h| h.to_ascii_lowercase()).collect(),
             custom_rules,
             filter_lists,
-            compiled_rules_count: 0,
+            compiled_rules_count: compiled.compiled_rules_count,
             total_blocked,
             tab_blocked: HashMap::new(),
             recent_blocked: VecDeque::with_capacity(MAX_BLOCKED_LOG),
             cosmetic_cache: Mutex::new(HashMap::new()),
             is_updating: false,
-        };
-        this.rebuild_engine();
-        this
+        }
     }
 
     pub fn has_cached_lists(&self) -> bool {
@@ -153,7 +241,7 @@ impl AdblockEngine {
             .any(|l| self.list_cache_path(&l.id).exists())
     }
 
-    pub fn list_cache_path(&self, id: &str) -> PathBuf {
+    fn list_cache_path(&self, id: &str) -> PathBuf {
         self.cache_dir.join(format!("{}.txt", id))
     }
 
@@ -171,6 +259,7 @@ impl AdblockEngine {
 
     pub fn install_compiled_engine(&mut self, compiled: CompiledEngine) {
         self.engine = compiled.engine;
+        self.threat_engine = compiled.threat_engine;
         self.compiled_rules_count = compiled.compiled_rules_count;
         for (id, cnt) in compiled.list_rule_counts {
             if let Some(list) = self.filter_lists.iter_mut().find(|l| l.id == id) {
@@ -178,11 +267,6 @@ impl AdblockEngine {
             }
         }
         self.clear_cosmetic_cache();
-    }
-
-    pub fn rebuild_engine(&mut self) {
-        let compiled = compile_engine_off_thread(self.prepare_rebuild_inputs());
-        self.install_compiled_engine(compiled);
     }
 
     fn clear_cosmetic_cache(&self) {
@@ -243,12 +327,6 @@ impl AdblockEngine {
         self.custom_rules = rules;
     }
 
-    #[allow(dead_code)]
-    pub fn set_custom_rules(&mut self, rules: Vec<CustomRuleItem>) {
-        self.set_custom_rules_no_rebuild(rules);
-        self.rebuild_engine();
-    }
-
     pub fn set_list_enabled_no_rebuild(&mut self, id: &str, enabled: bool) -> Option<FilterListPref> {
         let mut updated = None;
         for list in &mut self.filter_lists {
@@ -263,13 +341,6 @@ impl AdblockEngine {
                 break;
             }
         }
-        updated
-    }
-
-    #[allow(dead_code)]
-    pub fn set_list_enabled(&mut self, id: &str, enabled: bool) -> Option<FilterListPref> {
-        let updated = self.set_list_enabled_no_rebuild(id, enabled);
-        self.rebuild_engine();
         updated
     }
 
@@ -300,12 +371,12 @@ impl AdblockEngine {
         if !self.enabled {
             return None;
         }
-        if url.starts_with("https://ferox.app/")
+        if is_virtual_host_url(url)
             || url.starts_with("chrome-extension://")
             || url.starts_with("data:")
             || url.starts_with("blob:")
             || url.starts_with("about:")
-            || source_url.starts_with("https://ferox.app/")
+            || is_virtual_host_url(source_url)
         {
             return None;
         }
@@ -332,6 +403,27 @@ impl AdblockEngine {
                     .as_ref()
                     .map(|f| format!("{:?}", f))
                     .unwrap_or_else(|| "network-rule".to_string()),
+            )
+        } else {
+            None
+        }
+    }
+
+    pub fn check_navigation_threat(&self, url: &str) -> Option<String> {
+        if is_internal_scheme_url(url)
+            || url.starts_with("data:")
+            || url.starts_with("blob:")
+        {
+            return None;
+        }
+        let req = Request::new(url, url, "document", "get").ok()?;
+        let res = self.threat_engine.check_network_request(&req);
+        if res.should_block() {
+            Some(
+                res.filter
+                    .as_ref()
+                    .map(|f| format!("{:?}", f))
+                    .unwrap_or_else(|| "threat-blocklist".to_string()),
             )
         } else {
             None
@@ -383,7 +475,7 @@ impl AdblockEngine {
         if !self.enabled || !self.cosmetic_enabled {
             return None;
         }
-        if page_url.starts_with("https://ferox.app/")
+        if is_virtual_host_url(page_url)
             || page_url.starts_with("chrome-extension://")
             || page_url.starts_with("about:")
         {
@@ -475,14 +567,29 @@ impl AdblockEngine {
     }
 }
 
+fn fnv1a_hex(chunks: &[&[u8]]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for chunk in chunks {
+        for b in *chunk {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{:016x}", h)
+}
+
 fn compute_snapshot_signature(
     cache_dir: &Path,
     filter_lists: &[(String, bool)],
     custom_rules: &[String],
 ) -> String {
-    let mut sig = String::from("v2");
-    sig.push('|');
-    sig.push_str(&DEFAULT_FILTERS.len().to_string());
+    let mut sig = String::from("v4|");
+    sig.push_str(&fnv1a_hex(&[
+        DEFAULT_FILTERS.as_bytes(),
+        DEFAULT_THREAT_FILTERS.as_bytes(),
+    ]));
     for (id, enabled) in filter_lists {
         if !*enabled {
             continue;
@@ -518,11 +625,14 @@ pub fn compile_engine_off_thread(inputs: RebuildInputs) -> CompiledEngine {
         &inputs.custom_rules,
     );
     let dat_path = inputs.cache_dir.join("engine.dat");
+    let threat_dat_path = inputs.cache_dir.join("threat_engine.dat");
     let sig_path = inputs.cache_dir.join("engine.sig");
 
-    if let (Ok(sig_text), Ok(dat_bytes)) =
-        (std::fs::read_to_string(&sig_path), std::fs::read(&dat_path))
-    {
+    if let (Ok(sig_text), Ok(dat_bytes), Ok(threat_bytes)) = (
+        std::fs::read_to_string(&sig_path),
+        std::fs::read(&dat_path),
+        std::fs::read(&threat_dat_path),
+    ) {
         let mut lines = sig_text.splitn(2, '\n');
         let cached_sig = lines.next().unwrap_or("");
         let cached_count = lines
@@ -530,9 +640,13 @@ pub fn compile_engine_off_thread(inputs: RebuildInputs) -> CompiledEngine {
             .and_then(|s| s.trim().parse::<usize>().ok());
         if cached_sig == sig {
             let mut cached_engine = Engine::default();
-            if cached_engine.deserialize(&dat_bytes).is_ok() {
+            let mut cached_threat = Engine::default();
+            if cached_engine.deserialize(&dat_bytes).is_ok()
+                && cached_threat.deserialize(&threat_bytes).is_ok()
+            {
                 return CompiledEngine {
                     engine: cached_engine,
+                    threat_engine: cached_threat,
                     compiled_rules_count: cached_count.unwrap_or(0),
                     list_rule_counts: Vec::new(),
                 };
@@ -541,8 +655,10 @@ pub fn compile_engine_off_thread(inputs: RebuildInputs) -> CompiledEngine {
     }
 
     let mut filter_set = FilterSet::new(false);
+    let mut threat_set = FilterSet::new(false);
     let mut rule_count = count_effective_rules_str(DEFAULT_FILTERS);
     filter_set.add_filter_list(DEFAULT_FILTERS.to_string(), ParseOptions::default());
+    threat_set.add_filter_list(DEFAULT_THREAT_FILTERS.to_string(), ParseOptions::default());
 
     let mut list_rule_counts = Vec::new();
     for (id, enabled) in &inputs.filter_lists {
@@ -554,6 +670,9 @@ pub fn compile_engine_off_thread(inputs: RebuildInputs) -> CompiledEngine {
             let effective = count_effective_rules_str(&content);
             rule_count += effective;
             list_rule_counts.push((id.clone(), effective));
+            if BUILTIN_LISTS.iter().any(|d| d.id == id && d.is_threat) {
+                threat_set.add_filter_list(content.clone(), ParseOptions::default());
+            }
             filter_set.add_filter_list(content, ParseOptions::default());
         }
     }
@@ -565,14 +684,19 @@ pub fn compile_engine_off_thread(inputs: RebuildInputs) -> CompiledEngine {
     }
 
     let engine = Engine::new_with_filter_set(filter_set);
+    let threat_engine = Engine::new_with_filter_set(threat_set);
     let serialized = engine.serialize();
-    if write_atomic(&dat_path, &serialized).is_ok() {
+    let threat_serialized = threat_engine.serialize();
+    if write_atomic(&dat_path, &serialized).is_ok()
+        && write_atomic(&threat_dat_path, &threat_serialized).is_ok()
+    {
         let sig_payload = format!("{}\n{}", sig, rule_count);
         let _ = write_atomic(&sig_path, sig_payload.as_bytes());
     }
 
     CompiledEngine {
         engine,
+        threat_engine,
         compiled_rules_count: rule_count,
         list_rule_counts,
     }
@@ -588,7 +712,7 @@ pub fn download_filter_lists(targets: Vec<(String, String, PathBuf)>) -> Vec<(St
     for (id, url, dest) in targets {
         let resp = match agent
             .get(&url)
-            .set("User-Agent", "FeroxBrowser/0.1 (Windows NT 10.0; Win64; x64)")
+            .set("User-Agent", USER_AGENT_BROWSER)
             .call()
         {
             Ok(r) => r,
@@ -609,63 +733,13 @@ pub fn download_filter_lists(targets: Vec<(String, String, PathBuf)>) -> Vec<(St
     results
 }
 
-fn write_atomic(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = dest.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, dest)?;
-    Ok(())
-}
-
-pub fn count_effective_rules_str(text: &str) -> usize {
+fn count_effective_rules_str(text: &str) -> usize {
     text.lines()
         .filter(|l| {
             let t = l.trim();
             !t.is_empty() && !t.starts_with('!') && !t.starts_with('[')
         })
         .count()
-}
-
-#[allow(dead_code)]
-pub fn count_effective_rules(lines: &[&str]) -> usize {
-    lines
-        .iter()
-        .filter(|l| {
-            let t = l.trim();
-            !t.is_empty() && !t.starts_with('!') && !t.starts_with('[')
-        })
-        .count()
-}
-
-pub fn extract_host(raw_url: &str) -> String {
-    let rest = if let Some(s) = raw_url.strip_prefix("https://") {
-        s
-    } else if let Some(s) = raw_url.strip_prefix("http://") {
-        s
-    } else {
-        return Url::parse(raw_url)
-            .ok()
-            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
-            .unwrap_or_default();
-    };
-    let authority = rest.split(&['/', '?', '#'][..]).next().unwrap_or("");
-    let host_port = authority
-        .rsplit_once('@')
-        .map(|(_, hp)| hp)
-        .unwrap_or(authority);
-    if host_port.starts_with('[') {
-        return Url::parse(raw_url)
-            .ok()
-            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
-            .unwrap_or_default();
-    }
-    host_port
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -855,5 +929,34 @@ mod tests {
             DEFAULT_FILTERS.contains("#onetrust-consent-sdk"),
             "DEFAULT_FILTERS should contain #onetrust-consent-sdk"
         );
+    }
+
+    #[test]
+    fn test_threat_engine_flags_malware_and_allows_clean_site() {
+        let dir = temp_cache_dir("threat");
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = AdblockEngine::new(dir.clone(), true, true, vec![], vec![], vec![], 0);
+        assert!(
+            engine
+                .check_navigation_threat("https://testsafebrowsing.appspot.com/s/malware.html")
+                .is_some(),
+            "Expected built-in threat filter to flag malware test URL"
+        );
+        assert!(
+            engine
+                .check_navigation_threat("https://example.com/")
+                .is_none(),
+            "Expected clean domain to pass threat check"
+        );
+
+        let mut engine_wl = engine;
+        engine_wl.set_whitelisted("testsafebrowsing.appspot.com", true);
+        assert!(
+            engine_wl
+                .check_navigation_threat("https://testsafebrowsing.appspot.com/s/malware.html")
+                .is_some(),
+            "Adblock whitelist must not bypass navigation threat protection"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

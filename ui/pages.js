@@ -8,15 +8,10 @@ let historyLimit = 60;
 let didInitialAnimate = false;
 const t = (key, vars) => window.FEROX_T(currentLang, key, vars);
 
-function dlStateLabel(state) {
-  if (state === "completed") return t("dlCompleted");
-  if (state === "paused") return t("dlPaused");
-  if (state === "interrupted") return t("dlInterrupted");
-  return t("dlInProgress");
-}
+const dlStateLabel = (st) => window.FEROX_DL_LABEL(currentLang, st);
 
 function shortcutLogoHtml(url) {
-  const faviconUrl = window.FEROX_FAVICON(url, 64);
+  const faviconUrl = window.FEROX_FAVICON(url);
   if (faviconUrl) {
     let originFav = "";
     try {
@@ -34,64 +29,23 @@ function shortcutLogoHtml(url) {
   return `<span class="quick-tile-logo" style="color:var(--accent);">${icon}</span>`;
 }
 
-const send = (type, payload) => {
-  window.chrome.webview.postMessage(
-    payload === undefined ? { type } : { type, payload }
-  );
-};
+const send = window.FEROX_SEND;
 
-function esc(s) {
-  return String(s || "").replace(/[&<>"']/g, (c) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
-  }[c]));
-}
+const esc = window.FEROX_ESC;
 
 function fmtDate(ts) {
   if (!ts) return "—";
   return new Date(ts * 1000).toLocaleString(currentLang === "en" ? "en-US" : "vi-VN");
 }
 
-function fmtBytes(b) {
-  if (!b || b <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  let i = 0;
-  let v = b;
-  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-  return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
-}
+const fmtBytes = window.FEROX_FMT_BYTES;
 
-function extractHost(url) {
-  try {
-    if (url.startsWith("ferox://")) return url;
-    return new URL(url).hostname;
-  } catch {
-    return url;
-  }
-}
+const extractHost = window.FEROX_EXTRACT_HOST;
 
 /**
  * Two-step inline confirmation for destructive actions without modal interruption.
  */
-function armConfirm(btn, confirmLabel, onConfirmed) {
-  let armed = false;
-  let timer = null;
-  const origHtml = btn.innerHTML;
-  btn.addEventListener("click", () => {
-    if (!armed) {
-      armed = true;
-      btn.classList.add("confirming");
-      btn.textContent = confirmLabel;
-      timer = setTimeout(() => {
-        armed = false;
-        btn.classList.remove("confirming");
-        btn.innerHTML = origHtml;
-      }, 3000);
-    } else {
-      clearTimeout(timer);
-      onConfirmed();
-    }
-  });
-}
+const armConfirm = window.FEROX_ARM_CONFIRM;
 
 function capturePageFocus() {
   const a = document.activeElement;
@@ -109,10 +63,23 @@ window.chrome.webview.addEventListener("message", (ev) => {
   if (!msg || msg.type !== "PageData") return;
   const focusSel = capturePageFocus();
   const data = msg.payload;
-  window.__feroxFaviconCache = data.faviconCache || data.favicon_cache || {};
+  window.__feroxFaviconCache = data.favicon_cache || {};
   currentLang = data.settings.language || "vi";
-  document.documentElement.lang = currentLang;
-  document.body.classList.toggle("theme-light", data.settings.theme === "light");
+  window.FEROX_APPLY_APPEARANCE(data.settings);
+  const pageTitleMap = {
+    newtab: "pageTitleNewtab",
+    adblock: "pageTitleAdblock",
+    extensions: "pageTitleExtensions",
+    history: "pageTitleHistory",
+    bookmarks: "pageTitleBookmarks",
+    downloads: "pageTitleDownloads",
+    passwords: "pageTitlePasswords",
+    settings: "pageTitleSettings",
+    blocked: "pageTitleBlocked",
+  };
+  if (pageTitleMap[PAGE]) {
+    document.title = t(pageTitleMap[PAGE]);
+  }
   root.setAttribute("aria-busy", "false");
 
   if (PAGE === "newtab") renderNewTab(data);
@@ -121,7 +88,9 @@ window.chrome.webview.addEventListener("message", (ev) => {
   else if (PAGE === "history") renderHistoryPage(data);
   else if (PAGE === "bookmarks") renderBookmarksPage(data);
   else if (PAGE === "downloads") renderDownloadsPage(data);
+  else if (PAGE === "passwords" && typeof renderPasswordsPage === "function") renderPasswordsPage(data);
   else if (PAGE === "settings") renderSettingsPage(data);
+  else if (PAGE === "blocked") renderBlockedPage(data);
 
   if (focusSel) {
     root.querySelector(focusSel)?.focus();
@@ -353,8 +322,8 @@ function renderExtensionsPage(data) {
         ${list.map((ext) => `
           <div class="card ${ext.enabled ? "" : "ext-card disabled"}" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px;margin:0;">
             <div style="display:flex;gap:12px;align-items:flex-start;">
-              ${ext.icon_data_url
-                ? `<img src="${ext.icon_data_url}" alt="" width="36" height="36" style="width:36px;height:36px;border-radius:7px;" />`
+              ${typeof ext.icon_data_url === "string" && ext.icon_data_url.startsWith("data:image/")
+                ? `<img src="${esc(ext.icon_data_url)}" alt="" width="36" height="36" style="width:36px;height:36px;border-radius:7px;" />`
                 : `<div class="ext-fallback" style="width:36px;height:36px;font-size:15px;">${esc((ext.name || "E")[0])}</div>`}
               <div style="min-width:0;flex:1;">
                 <div style="display:flex;align-items:center;gap:8px;">
@@ -404,212 +373,6 @@ function renderExtensionsPage(data) {
   root.querySelectorAll("[data-opt]").forEach((b) => {
     b.addEventListener("click", () => send("OpenExtensionOptions", { id: b.dataset.opt }));
   });
-}
-
-function locatedFilesForBrowser(browser, wantBm, wantHist) {
-  if (!browser) return [];
-  const rows = [];
-  const bmPath = wantBm && browser.has_bookmarks ? browser.bookmarks_path : null;
-  const histPath = wantHist && browser.has_history ? browser.history_path : null;
-
-  if (bmPath && histPath && bmPath === histPath) {
-    rows.push({
-      label: t("migrateFilesCombined"),
-      path: bmPath,
-      size: browser.bookmarks_size || browser.history_size || 0,
-    });
-    return rows;
-  }
-  if (bmPath) {
-    rows.push({
-      label: t("migrateFileBookmarks"),
-      path: bmPath,
-      size: browser.bookmarks_size || 0,
-    });
-  }
-  if (histPath) {
-    rows.push({
-      label: t("migrateFileHistory"),
-      path: histPath,
-      size: browser.history_size || 0,
-    });
-  }
-  return rows;
-}
-
-function renderLocatedFilesRows(browser, wantBm, wantHist) {
-  const files = locatedFilesForBrowser(browser, wantBm, wantHist);
-  if (files.length === 0) {
-    return `<div class="row-meta">${esc(t("migrateFileMissing"))}</div>`;
-  }
-  return files
-    .map(
-      (f) => `
-      <div class="perm-file-row">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-          <span class="badge">${esc(f.label)}</span>
-          <span class="row-meta">${esc(fmtBytes(f.size))}</span>
-        </div>
-        <div class="perm-file-path">${esc(f.path)}</div>
-      </div>`
-    )
-    .join("");
-}
-
-function openImportPermissionModal({
-  browsers,
-  initialBrowserId,
-  wantBookmarks,
-  wantHistory,
-  allowBrowserSwitch = false,
-  triggerEl = null,
-}) {
-  if (!browsers || browsers.length === 0) return;
-  document.getElementById("feroxPermModal")?.remove();
-
-  let selectedBrowser =
-    browsers.find((b) => b.id === initialBrowserId) || browsers[0];
-  let bmChecked = Boolean(wantBookmarks && selectedBrowser.has_bookmarks);
-  let histChecked = Boolean(wantHistory && selectedBrowser.has_history);
-
-  const backdrop = document.createElement("div");
-  backdrop.id = "feroxPermModal";
-  backdrop.className = "perm-backdrop";
-  backdrop.innerHTML = `
-    <div class="perm-modal" role="dialog" aria-modal="true" aria-labelledby="permModalTitle">
-      <div class="perm-header">
-        <span class="perm-icon">${ICONS.shield}</span>
-        <div style="min-width:0;flex:1;">
-          <h2 id="permModalTitle" class="perm-title">${esc(t("permModalTitle"))}</h2>
-          <p class="row-meta" style="white-space:normal;margin-top:2px;">${esc(t("permModalDesc"))}</p>
-        </div>
-      </div>
-
-      <div class="perm-body">
-        ${allowBrowserSwitch && browsers.length > 1
-          ? `
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-              <label for="permBrowserSelect" class="row-title">${esc(t("migrateSourceLabel"))}</label>
-              <select id="permBrowserSelect" class="select-input" style="max-width:100%;">
-                ${browsers.map((b) => `<option value="${esc(b.id)}" ${b.id === selectedBrowser.id ? "selected" : ""}>${esc(b.name)}</option>`).join("")}
-              </select>
-            </div>
-          `
-          : `
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <span id="permBrowserTitle" class="row-title">${esc(selectedBrowser.name)}</span>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <span id="permEngineBadge" class="badge">${esc(selectedBrowser.engine || "")}</span>
-                <span id="permViaBadge" class="badge">${esc(selectedBrowser.detected_via || "")}</span>
-              </div>
-            </div>
-          `}
-
-        ${allowBrowserSwitch && browsers.length > 1
-          ? `<div id="permMetaBadges" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-               <span id="permEngineBadgeAlt" class="badge">${esc(selectedBrowser.engine || "")}</span>
-               <span id="permViaBadgeAlt" class="badge">${esc(selectedBrowser.detected_via || "")}</span>
-             </div>`
-          : ""}
-
-        <div class="perm-scope-group">
-          <div class="row-meta" style="margin-bottom:4px;">${esc(t("permModalScopeLabel"))}</div>
-          <label class="clear-opt">
-            <input id="permOptBm" type="checkbox" ${bmChecked ? "checked" : ""} ${!selectedBrowser.has_bookmarks ? "disabled" : ""} />
-            <span>${esc(t("migrateBookmarksOpt"))}</span>
-          </label>
-          <label class="clear-opt">
-            <input id="permOptHist" type="checkbox" ${histChecked ? "checked" : ""} ${!selectedBrowser.has_history ? "disabled" : ""} />
-            <span>${esc(t("migrateHistoryOpt"))}</span>
-          </label>
-        </div>
-
-        <div class="perm-files">
-          <div class="row-meta">${esc(t("migrateLocatedFilesLabel"))}</div>
-          <div id="permFilesList"></div>
-        </div>
-
-        <div class="perm-note">${esc(t("permModalReadOnlyNote"))}</div>
-      </div>
-
-      <div class="perm-footer">
-        <button id="permDenyBtn" type="button" class="btn">${esc(t("permModalDenyBtn"))}</button>
-        <button id="permAllowBtn" type="button" class="btn btn-primary">${ICONS.shield}<span>${esc(t("permModalAllowBtn"))}</span></button>
-      </div>
-    </div>
-  `;
-
-  document.body.appendChild(backdrop);
-
-  const selectEl = document.getElementById("permBrowserSelect");
-  const optBm = document.getElementById("permOptBm");
-  const optHist = document.getElementById("permOptHist");
-  const filesList = document.getElementById("permFilesList");
-  const allowBtn = document.getElementById("permAllowBtn");
-  const denyBtn = document.getElementById("permDenyBtn");
-
-  const syncModal = () => {
-    const engineBadge = document.getElementById("permEngineBadge") || document.getElementById("permEngineBadgeAlt");
-    const viaBadge = document.getElementById("permViaBadge") || document.getElementById("permViaBadgeAlt");
-    if (engineBadge) engineBadge.textContent = selectedBrowser.engine || "";
-    if (viaBadge) viaBadge.textContent = selectedBrowser.detected_via || "";
-
-    optBm.disabled = !selectedBrowser.has_bookmarks;
-    if (!selectedBrowser.has_bookmarks) optBm.checked = false;
-    optHist.disabled = !selectedBrowser.has_history;
-    if (!selectedBrowser.has_history) optHist.checked = false;
-
-    bmChecked = Boolean(optBm.checked);
-    histChecked = Boolean(optHist.checked);
-    filesList.innerHTML = renderLocatedFilesRows(selectedBrowser, bmChecked, histChecked);
-    allowBtn.disabled = !bmChecked && !histChecked;
-  };
-
-  syncModal();
-
-  selectEl?.addEventListener("change", () => {
-    const next = browsers.find((b) => b.id === selectEl.value);
-    if (!next) return;
-    selectedBrowser = next;
-    optBm.checked = Boolean((wantBookmarks || bmChecked) && next.has_bookmarks);
-    optHist.checked = Boolean((wantHistory || histChecked) && next.has_history);
-    syncModal();
-  });
-  optBm.addEventListener("change", syncModal);
-  optHist.addEventListener("change", syncModal);
-
-  const closeModal = () => {
-    document.removeEventListener("keydown", onKey);
-    backdrop.remove();
-    if (triggerEl && typeof triggerEl.focus === "function") {
-      triggerEl.focus();
-    }
-  };
-
-  const onKey = (e) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      closeModal();
-    }
-  };
-  document.addEventListener("keydown", onKey);
-
-  backdrop.addEventListener("click", (e) => {
-    if (e.target === backdrop) closeModal();
-  });
-  denyBtn.addEventListener("click", closeModal);
-  allowBtn.addEventListener("click", () => {
-    if (!bmChecked && !histChecked) return;
-    send("ImportBrowserData", {
-      browser_id: selectedBrowser.id,
-      bookmarks: bmChecked,
-      history: histChecked,
-      permission_granted: true,
-    });
-    closeModal();
-  });
-
-  allowBtn.focus();
 }
 
 function renderHistoryPage(data) {
@@ -777,13 +540,21 @@ function renderDownloadsPage(data) {
       <section class="section-block" style="padding-top:0;">
         ${dls.map((d) => {
           const pct = d.total_bytes > 0 ? Math.min(100, Math.round((d.received_bytes / d.total_bytes) * 100)) : 0;
+          const riskLevel = d.risk_level || "safe";
+          const riskBadge = riskLevel === "danger"
+            ? `<span class="risk-badge danger">${esc(t("dlRiskDanger"))}</span>`
+            : riskLevel === "warn"
+            ? `<span class="risk-badge warn">${esc(t("dlRiskWarn"))}</span>`
+            : "";
           return `<div class="row-item">
             <div class="row-main">
-              <div class="row-title">${esc(d.filename)} <span class="badge">${esc(dlStateLabel(d.state))}</span></div>
+              <div class="row-title">${esc(d.filename)} <span class="badge">${esc(dlStateLabel(d.state))}</span> ${riskBadge}</div>
               <div class="row-meta">${esc(d.save_path)} • ${fmtBytes(d.received_bytes)}${d.total_bytes > 0 ? " / " + fmtBytes(d.total_bytes) : ""}</div>
+              ${d.risk_reason ? `<div class="row-meta" style="color:var(--${riskLevel === "danger" ? "danger" : "warn"});white-space:normal;">${esc(d.risk_reason)}</div>` : ""}
               ${d.state === "in_progress" ? `<div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="progress-fill" style="width:${pct}%"></div></div>` : ""}
             </div>
-            <div style="display:flex;gap:6px;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              ${d.state === "pending_confirm" ? `<button type="button" class="btn-sm" data-approve="${d.id}">${esc(t("dlKeepBtn"))}</button><button type="button" class="btn-sm btn-danger" data-cancel="${d.id}">${esc(t("dlDiscardBtn"))}</button>` : ""}
               ${d.state === "completed" ? `<button type="button" class="btn-sm" data-open="${d.id}">${esc(t("openFile"))}</button><button type="button" class="btn-sm" data-folder="${d.id}">${esc(t("openFolder"))}</button>` : ""}
               ${d.state === "in_progress" ? `<button type="button" class="btn-sm" data-pause="${d.id}">${esc(t("pause"))}</button><button type="button" class="btn-sm" data-cancel="${d.id}">${esc(t("cancel"))}</button>` : ""}
               ${d.state === "paused" ? `<button type="button" class="btn-sm" data-resume="${d.id}">${esc(t("resume"))}</button><button type="button" class="btn-sm" data-cancel="${d.id}">${esc(t("cancel"))}</button>` : ""}
@@ -795,6 +566,7 @@ function renderDownloadsPage(data) {
   `;
   const clearBtn = document.getElementById("btnClearDl");
   if (clearBtn) armConfirm(clearBtn, t("confirmClearFinished"), () => send("ClearDownloads"));
+  root.querySelectorAll("[data-approve]").forEach((b) => b.addEventListener("click", () => send("ApproveDownload", { id: Number(b.dataset.approve) })));
   root.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => send("OpenDownloadFile", { id: Number(b.dataset.open) })));
   root.querySelectorAll("[data-folder]").forEach((b) => b.addEventListener("click", () => send("ShowDownloadInFolder", { id: Number(b.dataset.folder) })));
   root.querySelectorAll("[data-pause]").forEach((b) => b.addEventListener("click", () => send("PauseDownload", { id: Number(b.dataset.pause) })));
@@ -802,303 +574,53 @@ function renderDownloadsPage(data) {
   root.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", () => send("CancelDownload", { id: Number(b.dataset.cancel) })));
 }
 
-function renderSettingsPage(data) {
-  const s = { ...data.settings };
-  const autoCleanChecked = (s.autoCleanUrls ?? s.auto_clean_urls) !== false;
-  const appVersion = data.appVersion || data.app_version || "1.0.0";
-  const upd = data.updateStatus || data.update_status || {};
-  const updState = upd.state || "idle";
-  const latestVer = upd.latestVersion || upd.latest_version || "";
-  const updMsg = upd.message || "";
-  const releaseNotes = upd.releaseNotes || upd.release_notes || "";
-  const canInstall = Boolean(
-    upd.updateAvailable ??
-    upd.update_available ??
-    (updState === "available" || updState === "ready" || upd.downloadUrl || upd.download_url)
-  );
-  const isUpdBusy = updState === "checking" || updState === "downloading" || updState === "verifying";
-  const updStateMap = {
-    idle: { label: t("updIdle"), cls: "" },
-    checking: { label: t("updChecking"), cls: "badge-info" },
-    up_to_date: { label: t("updUpToDate"), cls: "badge-ok" },
-    available: { label: t("updAvailable"), cls: "badge-info" },
-    downloading: { label: t("updDownloading"), cls: "badge-info" },
-    verifying: { label: t("updVerifying"), cls: "badge-info" },
-    ready: { label: t("updReady"), cls: "badge-ok" },
-    error: { label: t("updError"), cls: "badge-err" },
-  };
-  const updMeta = updStateMap[updState] || updStateMap.idle;
+function renderBlockedPage() {
+  const qs = new URLSearchParams(window.location.search);
+  const kind = qs.get("kind") || "threat";
+  const targetUrl = qs.get("url") || "";
+  const reason = qs.get("reason") || "";
+  const issuer = qs.get("issuer") || "";
+  const titleKey = kind === "https"
+    ? "blockedHttpsTitle"
+    : kind === "cert"
+    ? "blockedCertTitle"
+    : "blockedThreatTitle";
+  const descKey = kind === "https"
+    ? "blockedHttpsDesc"
+    : kind === "cert"
+    ? "blockedCertDesc"
+    : "blockedThreatDesc";
   root.innerHTML = `
-    <main class="page-shell">
-      <form id="settingsForm">
-      <div class="page-header">
-        <div>
-          <h1 class="page-title">${ICONS.settings}<span>${esc(t("settingsTitle"))}</span></h1>
-          <div class="page-subtitle">${esc(t("settingsSub"))}</div>
+    <main class="blocked-shell">
+      <section class="blocked-card ${esc(kind)}" role="alert">
+        <div class="blocked-icon" aria-hidden="true">${ICONS.alert}</div>
+        <h1 class="blocked-title">${esc(t(titleKey))}</h1>
+        <p class="blocked-desc">${esc(t(descKey))}</p>
+        <div class="blocked-details">
+          ${targetUrl ? `<div><span class="row-meta">${esc(t("blockedTargetLabel"))}</span><div class="perm-file-path">${esc(targetUrl)}</div></div>` : ""}
+          ${reason ? `<div><span class="row-meta">${esc(t("blockedReasonLabel"))}</span><div>${esc(reason)}</div></div>` : ""}
+          ${issuer ? `<div><span class="row-meta">${esc(t("blockedIssuerLabel"))}</span><div>${esc(issuer)}</div></div>` : ""}
         </div>
-        <button id="btnSave" type="submit" class="btn btn-primary">${esc(t("saveSettings"))}</button>
-      </div>
-
-      <section class="section-block" style="padding-top:0;">
-        <div class="row-item">
-          <div><label for="sLang" class="row-title">${esc(t("langLabel"))}</label><div class="row-meta">${esc(t("langDesc"))}</div></div>
-          <select id="sLang" class="select-input">
-            <option value="vi" ${s.language === "vi" ? "selected" : ""}>Tiếng Việt</option>
-            <option value="en" ${s.language === "en" ? "selected" : ""}>English</option>
-          </select>
-        </div>
-        <div class="row-item">
-          <div><label for="sTheme" class="row-title">${esc(t("themeLabel"))}</label><div class="row-meta">${esc(t("themeDesc"))}</div></div>
-          <select id="sTheme" class="select-input">
-            <option value="dark" ${s.theme === "dark" ? "selected" : ""}>${esc(t("themeDark"))}</option>
-            <option value="light" ${s.theme === "light" ? "selected" : ""}>${esc(t("themeLight"))}</option>
-          </select>
-        </div>
-        <div class="row-item">
-          <div><label for="sSearch" class="row-title">${esc(t("searchLabel"))}</label><div class="row-meta">${esc(t("searchDesc"))}</div></div>
-          <select id="sSearch" class="select-input">
-            <option value="google" ${s.search_engine === "google" ? "selected" : ""}>Google</option>
-            <option value="duckduckgo" ${s.search_engine === "duckduckgo" ? "selected" : ""}>DuckDuckGo</option>
-            <option value="bing" ${s.search_engine === "bing" ? "selected" : ""}>Bing</option>
-            <option value="brave" ${s.search_engine === "brave" ? "selected" : ""}>Brave Search</option>
-            <option value="startpage" ${s.search_engine === "startpage" ? "selected" : ""}>Startpage</option>
-          </select>
-        </div>
-        <div class="row-item">
-          <div><label for="sHome" class="row-title">${esc(t("homeLabel"))}</label></div>
-          <input id="sHome" class="text-input" value="${esc(s.home_url)}" style="width:260px;" />
-        </div>
-        <div class="row-item">
-          <div><label for="sSleep" class="row-title">${esc(t("sleepLabel"))}</label><div class="row-meta">${esc(t("sleepDesc"))}</div></div>
-          <input id="sSleep" type="number" min="0" max="240" class="text-input" value="${s.tab_sleep_minutes}" style="width:100px;" />
-        </div>
-        <div class="row-item">
-          <label for="sRestore" class="row-title">${esc(t("restoreLabel"))}</label>
-          <span class="switch"><input id="sRestore" type="checkbox" ${s.restore_session ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <label for="sBmBar" class="row-title">${esc(t("bmBarLabel"))}</label>
-          <span class="switch"><input id="sBmBar" type="checkbox" ${s.show_bookmarks_bar ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <div><label for="sAutoHideTop" class="row-title">${esc(t("autoHideTopLabel"))}</label><div class="row-meta">${esc(t("autoHideTopDesc"))}</div></div>
-          <span class="switch"><input id="sAutoHideTop" type="checkbox" ${s.auto_hide_top_bar !== false ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <div><label for="sAutoPip" class="row-title">${esc(t("autoPipLabel"))}</label><div class="row-meta">${esc(t("autoPipDesc"))}</div></div>
-          <span class="switch"><input id="sAutoPip" type="checkbox" ${s.auto_pip !== false ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <label for="sAb" class="row-title">${esc(t("abEnableLabel"))}</label>
-          <span class="switch"><input id="sAb" type="checkbox" ${s.adblock_enabled ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <label for="sCosmetic" class="row-title">${esc(t("cosmeticLabel"))}</label>
-          <span class="switch"><input id="sCosmetic" type="checkbox" ${s.cosmetic_filtering ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <div><label for="sCookieBanner" class="row-title">${esc(t("cookieBannerLabel"))}</label><div class="row-meta">${esc(t("cookieBannerDesc"))}</div></div>
-          <span class="switch"><input id="sCookieBanner" type="checkbox" ${s.block_cookie_banners !== false ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <div><label for="sAutoCleanUrl" class="row-title">${esc(t("autoCleanUrlsLabel"))}</label><div class="row-meta">${esc(t("autoCleanUrlsDesc"))}</div></div>
-          <span class="switch"><input id="sAutoCleanUrl" type="checkbox" ${autoCleanChecked ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-        <div class="row-item">
-          <label for="sAutoUpd" class="row-title">${esc(t("autoUpdateLabel"))}</label>
-          <span class="switch"><input id="sAutoUpd" type="checkbox" ${s.auto_update_lists ? "checked" : ""}/><span class="slider"></span></span>
-        </div>
-      </section>
-      </form>
-
-      <section class="section-block">
-        <div class="section-heading">
-          <span>${esc(t("migrateTitle"))}</span>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="badge">${esc(t("migrateDetectedCount", { n: (data.detected_browsers || []).length }))}</span>
-            <button id="btnRescanBrowsers" type="button" class="btn-sm">${esc(t("migrateRescanBtn"))}</button>
-          </div>
-        </div>
-        <div class="row-meta" style="margin-bottom:10px;">${esc(t("migrateSub"))}</div>
-        <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-          ${(data.detected_browsers || []).length === 0
-            ? `<div class="row-meta">${esc(t("migrateNoBrowsers"))}</div>`
-            : `
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-                <label for="migBrowser" class="row-title">${esc(t("migrateSourceLabel"))}</label>
-                <select id="migBrowser" class="select-input">
-                  ${(data.detected_browsers || []).map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("")}
-                </select>
-              </div>
-              <label class="clear-opt"><input id="migBm" type="checkbox" checked /><span>${esc(t("migrateBookmarksOpt"))}</span></label>
-              <label class="clear-opt"><input id="migHist" type="checkbox" checked /><span>${esc(t("migrateHistoryOpt"))}</span></label>
-              <div id="migLocatedFiles" class="mig-files-box"></div>
-              <div>
-                <button id="btnMigrateNow" type="button" class="btn btn-primary">${ICONS.importIcon}<span>${esc(t("migrateBtn"))}</span></button>
-              </div>
-            `}
-        </div>
-      </section>
-
-      <section class="section-block">
-        <div class="section-heading">
-          <span>${esc(t("updatesTitle"))}</span>
-          <span class="badge">v${esc(appVersion)}</span>
-        </div>
-        <div class="row-meta" style="margin-bottom:10px;">${esc(t("updatesSub"))}</div>
-        <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-            <div style="min-width:0;flex:1;">
-              <div class="row-title">${esc(t("currentVersion"))}: v${esc(appVersion)}${latestVer ? ` &rarr; ${esc(t("latestVersion"))}: v${esc(latestVer)}` : ""}</div>
-              <div class="row-meta" style="margin-top:2px;white-space:normal;">${esc(updMsg || updMeta.label)}</div>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="badge ${updMeta.cls}">${esc(updMeta.label)}</span>
-              <button id="btnCheckUpdates" type="button" class="btn" ${isUpdBusy ? "disabled" : ""}>${ICONS.reload}<span>${esc(t("checkUpdates"))}</span></button>
-              ${canInstall ? `<button id="btnInstallUpdate" type="button" class="btn btn-primary" ${isUpdBusy ? "disabled" : ""}>${ICONS.download}<span>${esc(t("downloadInstallUpdate"))}</span></button>` : ""}
-            </div>
-          </div>
-          ${releaseNotes ? `
-            <div class="update-notes-box">
-              <div class="row-meta" style="font-weight:600;margin-bottom:4px;">${esc(t("releaseNotes"))}</div>
-              <div class="update-notes-text">${esc(releaseNotes)}</div>
-            </div>
-          ` : ""}
-        </div>
-      </section>
-
-      <section class="section-block">
-        <div class="row-item">
-          <div>
-            <div class="row-title">${esc(t("defaultBrowserTitle"))}</div>
-            <div class="row-meta">${esc(t("defaultBrowserSub"))}</div>
-          </div>
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <span class="badge">${esc(data.is_default_browser_registered ? t("defaultBrowserRegistered") : t("defaultBrowserNotRegistered"))}</span>
-            <button id="btnRegDefault" type="button" class="btn">${esc(t("setDefaultBrowser"))}</button>
-          </div>
-        </div>
-      </section>
-
-      <section class="section-block">
-        <div class="section-heading">
-          <span>${esc(t("clearDataTitle"))}</span>
-          <span class="row-meta">${esc(t("clearDataSub"))}</span>
-        </div>
-        <div class="card" style="display:flex;flex-direction:column;gap:8px;">
-          <label class="clear-opt"><input id="cdHist" type="checkbox" checked /><span>${esc(t("clearHistoryOpt"))}</span></label>
-          <label class="clear-opt"><input id="cdDl" type="checkbox" /><span>${esc(t("clearDownloadsOpt"))}</span></label>
-          <label class="clear-opt"><input id="cdCookies" type="checkbox" /><span>${esc(t("clearCookiesOpt"))}</span></label>
-          <label class="clear-opt"><input id="cdCache" type="checkbox" checked /><span>${esc(t("clearCacheOpt"))}</span></label>
-          <label class="clear-opt"><input id="cdSite" type="checkbox" /><span>${esc(t("clearSiteDataOpt"))}</span></label>
-          <div style="margin-top:6px;">
-            <button id="btnClearData" type="button" class="btn btn-danger">${esc(t("clearDataBtn"))}</button>
-          </div>
+        <div class="blocked-actions">
+          <button id="btnBlockedBack" type="button" class="btn btn-primary">${esc(t("blockedGoBack"))}</button>
+          ${targetUrl ? `<button id="btnBlockedProceed" type="button" class="btn btn-danger">${esc(t("blockedProceedRisk"))}</button>` : ""}
         </div>
       </section>
     </main>
   `;
-
-  document.getElementById("btnRescanBrowsers")?.addEventListener("click", () => send("RescanBrowsers"));
-
-  const browsersList = data.detected_browsers || [];
-  const migSelect = document.getElementById("migBrowser");
-  const migBm = document.getElementById("migBm");
-  const migHist = document.getElementById("migHist");
-  const migLocatedFiles = document.getElementById("migLocatedFiles");
-  const migBtn = document.getElementById("btnMigrateNow");
-
-  const renderMigPreview = (chosen) => {
-    if (!migLocatedFiles || !chosen) return;
-    migLocatedFiles.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-        <span class="row-meta">${esc(t("migrateDetectedViaLabel"))}</span>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <span class="badge">${esc(chosen.engine || "")}</span>
-          <span class="badge">${esc(chosen.detected_via || "")}</span>
-        </div>
-      </div>
-      <div>
-        <div class="row-meta">${esc(t("migrateProfileDirLabel"))}</div>
-        <div class="perm-file-path">${esc(chosen.profile_dir || "")}</div>
-      </div>
-      <div style="display:flex;flex-direction:column;gap:6px;">
-        <div class="row-meta">${esc(t("migrateLocatedFilesLabel"))}</div>
-        ${renderLocatedFilesRows(chosen, Boolean(migBm.checked), Boolean(migHist.checked))}
-      </div>
-    `;
-    if (migBtn) migBtn.disabled = !migBm.checked && !migHist.checked;
-  };
-
-  const syncMigOpts = (resetChecks = true) => {
-    if (!migSelect) return;
-    const chosen = browsersList.find((b) => b.id === migSelect.value);
-    if (!chosen) return;
-    migBm.disabled = !chosen.has_bookmarks;
-    migHist.disabled = !chosen.has_history;
-    if (resetChecks) {
-      migBm.checked = Boolean(chosen.has_bookmarks);
-      migHist.checked = Boolean(chosen.has_history);
+  document.getElementById("btnBlockedBack")?.addEventListener("click", () => {
+    if (window.history.length > 1) {
+      window.history.back();
     } else {
-      if (!chosen.has_bookmarks) migBm.checked = false;
-      if (!chosen.has_history) migHist.checked = false;
+      send("Navigate", { input: "ferox://newtab" });
     }
-    renderMigPreview(chosen);
-  };
-  if (migSelect) {
-    syncMigOpts(true);
-    migSelect.addEventListener("change", () => syncMigOpts(true));
-    migBm.addEventListener("change", () => syncMigOpts(false));
-    migHist.addEventListener("change", () => syncMigOpts(false));
-    migBtn?.addEventListener("click", () => {
-      openImportPermissionModal({
-        browsers: browsersList,
-        initialBrowserId: migSelect.value,
-        wantBookmarks: Boolean(migBm.checked),
-        wantHistory: Boolean(migHist.checked),
-        allowBrowserSwitch: false,
-        triggerEl: migBtn,
-      });
+  });
+  document.getElementById("btnBlockedProceed")?.addEventListener("click", () => {
+    send("BypassSecurityWarning", {
+      kind,
+      url: targetUrl,
+      host: extractHost(targetUrl),
     });
-  }
-
-  document.getElementById("btnCheckUpdates")?.addEventListener("click", () => send("CheckForUpdates"));
-  document.getElementById("btnInstallUpdate")?.addEventListener("click", () => send("DownloadAndInstallUpdate"));
-  document.getElementById("btnRegDefault")?.addEventListener("click", () => send("RegisterDefaultBrowser"));
-  const clearDataBtn = document.getElementById("btnClearData");
-  if (clearDataBtn) {
-    armConfirm(clearDataBtn, t("confirmClearData"), () => {
-      send("ClearBrowsingData", {
-        history: document.getElementById("cdHist").checked,
-        downloads: document.getElementById("cdDl").checked,
-        cookies: document.getElementById("cdCookies").checked,
-        cache: document.getElementById("cdCache").checked,
-        site_data: document.getElementById("cdSite").checked,
-      });
-    });
-  }
-
-  document.getElementById("settingsForm").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const updated = {
-      ...s,
-      language: document.getElementById("sLang").value,
-      theme: document.getElementById("sTheme").value,
-      search_engine: document.getElementById("sSearch").value,
-      home_url: document.getElementById("sHome").value.trim() || "ferox://newtab",
-      tab_sleep_minutes: Math.max(0, Number(document.getElementById("sSleep").value) || 0),
-      restore_session: document.getElementById("sRestore").checked,
-      show_bookmarks_bar: document.getElementById("sBmBar").checked,
-      auto_hide_top_bar: document.getElementById("sAutoHideTop").checked,
-      auto_pip: document.getElementById("sAutoPip").checked,
-      adblock_enabled: document.getElementById("sAb").checked,
-      cosmetic_filtering: document.getElementById("sCosmetic").checked,
-      block_cookie_banners: document.getElementById("sCookieBanner").checked,
-      autoCleanUrls: document.getElementById("sAutoCleanUrl").checked,
-      auto_update_lists: document.getElementById("sAutoUpd").checked,
-    };
-    send("SaveSettings", { settings: updated });
   });
 }
 
-send("PageReady", { page: PAGE });

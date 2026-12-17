@@ -70,3 +70,10 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 
 [Run]
 Filename: "{app}\ferox-browser.exe"; Description: "{cm:LaunchProgram,Ferox Browser}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\ferox-browser.exe"; Flags: nowait; Check: ShouldRelaunchAfterSilentUpdate
+
+[Code]
+function ShouldRelaunchAfterSilentUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;

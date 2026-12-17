@@ -9,8 +9,13 @@ use zip::ZipArchive;
 use crate::ipc::ExtensionInfo;
 use crate::storage::ExtensionMeta;
 
+const MAX_EXTENSION_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_EXTENSION_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_EXTENSION_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_EXTENSION_ICON_BYTES: u64 = 2 * 1024 * 1024;
+
 #[derive(Debug, Clone)]
-pub struct ParsedManifest {
+struct ParsedManifest {
     pub name: String,
     pub version: String,
     pub description: String,
@@ -46,7 +51,7 @@ struct OptionsUi {
     page: Option<String>,
 }
 
-pub fn parse_manifest(ext_dir: &Path) -> Result<ParsedManifest, String> {
+fn parse_manifest(ext_dir: &Path) -> Result<ParsedManifest, String> {
     let manifest_path = ext_dir.join("manifest.json");
     let raw_str = std::fs::read_to_string(&manifest_path)
         .map_err(|e| format!("Không đọc được manifest.json: {}", e))?;
@@ -157,9 +162,26 @@ fn pick_best_icon(
 }
 
 fn load_icon_data_url(ext_dir: &Path, rel: &str) -> Option<String> {
-    let path = ext_dir.join(rel);
-    let bytes = std::fs::read(&path).ok()?;
-    let mime = match path
+    let rel_path = Path::new(rel);
+    if rel_path.components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return None;
+    }
+    let base_dir = std::fs::canonicalize(ext_dir).ok()?;
+    let canon_path = std::fs::canonicalize(ext_dir.join(rel_path)).ok()?;
+    if !canon_path.starts_with(&base_dir) {
+        return None;
+    }
+    let meta = canon_path.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_EXTENSION_ICON_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(&canon_path).ok()?;
+    let mime = match canon_path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("png")
@@ -177,6 +199,11 @@ fn load_icon_data_url(ext_dir: &Path, rel: &str) -> Option<String> {
 
 /// Unpack a `.zip` or `.crx` extension archive safely into `extensions_root/<slug>`.
 pub fn unpack_extension_package(package_path: &Path, extensions_root: &Path) -> Result<PathBuf, String> {
+    let pkg_meta = std::fs::metadata(package_path)
+        .map_err(|e| format!("Không đọc được gói extension: {}", e))?;
+    if pkg_meta.len() > MAX_EXTENSION_PACKAGE_BYTES {
+        return Err("Gói extension vượt quá giới hạn 64 MB".into());
+    }
     let bytes = std::fs::read(package_path)
         .map_err(|e| format!("Không đọc được gói extension: {}", e))?;
 
@@ -195,67 +222,82 @@ pub fn unpack_extension_package(package_path: &Path, extensions_root: &Path) -> 
     std::fs::create_dir_all(&dest_dir)
         .map_err(|e| format!("Không tạo được thư mục extension: {}", e))?;
 
-    let cursor = Cursor::new(zip_bytes);
-    let mut archive = ZipArchive::new(cursor)
-        .map_err(|e| format!("File nén extension không hợp lệ: {}", e))?;
+    let result = (|| -> Result<PathBuf, String> {
+        let cursor = Cursor::new(zip_bytes);
+        let mut archive = ZipArchive::new(cursor)
+            .map_err(|e| format!("File nén extension không hợp lệ: {}", e))?;
+        let mut total_bytes: u64 = 0;
 
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| format!("Lỗi đọc mục trong gói nén: {}", e))?;
+        for i in 0..archive.len() {
+            let entry = archive
+                .by_index(i)
+                .map_err(|e| format!("Lỗi đọc mục trong gói nén: {}", e))?;
 
-        let enclosed = match entry.enclosed_name() {
-            Some(p) => p.to_path_buf(),
-            None => return Err("Phát hiện đường dẫn không an toàn (zip-slip) trong gói extension".into()),
-        };
-        if enclosed
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-        {
-            return Err("Đường dẫn không hợp lệ trong gói extension".into());
-        }
-
-        let out_path = dest_dir.join(&enclosed);
-        if entry.is_dir() {
-            std::fs::create_dir_all(&out_path)
-                .map_err(|e| format!("Không tạo được thư mục con: {}", e))?;
-        } else {
-            if let Some(parent) = out_path.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Không tạo được thư mục cha: {}", e))?;
+            let enclosed = match entry.enclosed_name() {
+                Some(p) => p.to_path_buf(),
+                None => return Err("Phát hiện đường dẫn không an toàn (zip-slip) trong gói extension".into()),
+            };
+            if enclosed
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            {
+                return Err("Đường dẫn không hợp lệ trong gói extension".into());
             }
-            let mut out_file = std::fs::File::create(&out_path)
-                .map_err(|e| format!("Không ghi được file extension: {}", e))?;
-            let mut buf = Vec::new();
-            entry
-                .read_to_end(&mut buf)
-                .map_err(|e| format!("Lỗi giải nén dữ liệu: {}", e))?;
-            std::io::Write::write_all(&mut out_file, &buf)
-                .map_err(|e| format!("Lỗi ghi dữ liệu giải nén: {}", e))?;
-        }
-    }
 
-    if !dest_dir.join("manifest.json").exists() {
-        // Handle packages that wrap everything in a single top-level directory
-        let subdirs: Vec<PathBuf> = std::fs::read_dir(&dest_dir)
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e.ok().map(|x| x.path()))
-            .filter(|p| p.is_dir())
-            .collect();
-        if subdirs.len() == 1 && subdirs[0].join("manifest.json").exists() {
-            return Ok(subdirs[0].clone());
+            let out_path = dest_dir.join(&enclosed);
+            if entry.is_dir() {
+                std::fs::create_dir_all(&out_path)
+                    .map_err(|e| format!("Không tạo được thư mục con: {}", e))?;
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("Không tạo được thư mục cha: {}", e))?;
+                }
+                let mut out_file = std::fs::File::create(&out_path)
+                    .map_err(|e| format!("Không ghi được file extension: {}", e))?;
+                let mut buf = Vec::new();
+                entry
+                    .take(MAX_EXTENSION_ENTRY_BYTES + 1)
+                    .read_to_end(&mut buf)
+                    .map_err(|e| format!("Lỗi giải nén dữ liệu: {}", e))?;
+                if buf.len() as u64 > MAX_EXTENSION_ENTRY_BYTES {
+                    return Err("Tệp trong gói extension vượt quá giới hạn 32 MB".into());
+                }
+                total_bytes = total_bytes.saturating_add(buf.len() as u64);
+                if total_bytes > MAX_EXTENSION_TOTAL_BYTES {
+                    return Err("Tổng dung lượng giải nén extension vượt quá giới hạn 128 MB".into());
+                }
+                std::io::Write::write_all(&mut out_file, &buf)
+                    .map_err(|e| format!("Lỗi ghi dữ liệu giải nén: {}", e))?;
+            }
         }
+
+        if !dest_dir.join("manifest.json").exists() {
+            // Handle packages that wrap everything in a single top-level directory
+            let subdirs: Vec<PathBuf> = std::fs::read_dir(&dest_dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.ok().map(|x| x.path()))
+                .filter(|p| p.is_dir())
+                .collect();
+            if subdirs.len() == 1 && subdirs[0].join("manifest.json").exists() {
+                return Ok(subdirs[0].clone());
+            }
+            return Err("Không tìm thấy manifest.json trong gói extension".into());
+        }
+
+        Ok(dest_dir.clone())
+    })();
+
+    if result.is_err() {
         let _ = std::fs::remove_dir_all(&dest_dir);
-        return Err("Không tìm thấy manifest.json trong gói extension".into());
     }
-
-    Ok(dest_dir)
+    result
 }
 
 /// Strips CRX2/CRX3 headers if present and returns the ZIP payload starting at `PK\x03\x04`.
-pub fn extract_zip_slice(bytes: &[u8]) -> Result<&[u8], String> {
+fn extract_zip_slice(bytes: &[u8]) -> Result<&[u8], String> {
     if bytes.starts_with(b"PK\x03\x04") {
         return Ok(bytes);
     }
@@ -414,6 +456,21 @@ mod tests {
 
         let res = unpack_extension_package(&zip_path, &base);
         assert!(res.is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_icon_path_traversal_rejected() {
+        let base = std::env::temp_dir().join(format!("ferox_icon_trav_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let ext_dir = base.join("ext");
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        std::fs::write(base.join("secret.png"), b"PNG").unwrap();
+        std::fs::write(ext_dir.join("ok.png"), b"OKPNG").unwrap();
+
+        assert!(load_icon_data_url(&ext_dir, "../secret.png").is_none());
+        assert!(load_icon_data_url(&ext_dir, "ok.png").is_some());
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -1,0 +1,371 @@
+use chrono::Utc;
+use rusqlite::{params, Result, Row};
+
+use super::Storage;
+use crate::ipc::{BookmarkItem, DownloadItem, HistoryItem};
+use crate::util::{is_http_url, DEFAULT_BOOKMARK_FOLDER};
+
+fn map_history_row(row: &Row<'_>) -> Result<HistoryItem> {
+    Ok(HistoryItem {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        url: row.get(2)?,
+        visit_count: row.get(3)?,
+        visited_at: row.get(4)?,
+    })
+}
+
+fn map_bookmark_row(row: &Row<'_>) -> Result<BookmarkItem> {
+    Ok(BookmarkItem {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        url: row.get(2)?,
+        folder: row.get(3)?,
+        created_at: row.get(4)?,
+    })
+}
+
+fn build_fts_query(query: &str) -> Option<String> {
+    let tokens: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("\"{}\"*", t))
+        .collect();
+    if tokens.is_empty() {
+        None
+    } else {
+        Some(tokens.join(" "))
+    }
+}
+
+impl Storage {
+    fn query_fts_or_like<T, F>(
+        &self,
+        query: &str,
+        limit: usize,
+        fts_sql: &str,
+        like_sql: &str,
+        mapper: F,
+    ) -> Result<Vec<T>>
+    where
+        F: Fn(&Row<'_>) -> Result<T>,
+    {
+        if let Some(fts_query) = build_fts_query(query) {
+            if let Ok(mut stmt) = self.conn.prepare_cached(fts_sql) {
+                if let Ok(rows) = stmt.query_map(params![fts_query, limit as i64], &mapper) {
+                    if let Ok(items) = rows.collect::<Result<Vec<T>>>() {
+                        return Ok(items);
+                    }
+                }
+            }
+        }
+        let pattern = format!("%{}%", query.trim());
+        let mut stmt = self.conn.prepare_cached(like_sql)?;
+        let rows = stmt.query_map(params![pattern, limit as i64], &mapper)?;
+        rows.collect()
+    }
+
+    pub fn record_history(&self, url: &str, title: &str) -> Result<()> {
+        if !is_http_url(url) {
+            return Ok(());
+        }
+        let now = Utc::now().timestamp();
+        let clean_title = if title.trim().is_empty() { url } else { title };
+        let mut stmt = self.conn.prepare_cached(
+            "INSERT INTO history(url, title, visit_count, visited_at)
+             VALUES(?1, ?2, 1, ?3)
+             ON CONFLICT(url) DO UPDATE SET
+               title = excluded.title,
+               visit_count = history.visit_count + 1,
+               visited_at = excluded.visited_at",
+        )?;
+        stmt.execute(params![url, clean_title, now])?;
+        Ok(())
+    }
+
+    pub fn update_history_title(&self, url: &str, title: &str) -> Result<()> {
+        let clean_title = title.trim();
+        if clean_title.is_empty() || !is_http_url(url) {
+            return Ok(());
+        }
+        let mut stmt = self
+            .conn
+            .prepare_cached("UPDATE history SET title = ?2 WHERE url = ?1 AND title != ?2")?;
+        stmt.execute(params![url, clean_title])?;
+        Ok(())
+    }
+
+    pub fn list_history(&self, limit: usize) -> Vec<HistoryItem> {
+        let mut stmt = match self.conn.prepare_cached(
+            "SELECT id, title, url, visit_count, visited_at FROM history ORDER BY visited_at DESC LIMIT ?1",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = match stmt.query_map(params![limit as i64], map_history_row) {
+            Ok(r) => r,
+            Err(_) => return Vec::new(),
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn search_history(&self, query: &str, limit: usize) -> Vec<HistoryItem> {
+        self.query_fts_or_like(
+            query,
+            limit,
+            "SELECT h.id, h.title, h.url, h.visit_count, h.visited_at
+             FROM history_fts
+             JOIN history h ON h.id = history_fts.rowid
+             WHERE history_fts MATCH ?1
+             ORDER BY bm25(history_fts, 2.0, 1.0), h.visit_count DESC, h.visited_at DESC
+             LIMIT ?2",
+            "SELECT id, title, url, visit_count, visited_at FROM history
+             WHERE url LIKE ?1 OR title LIKE ?1
+             ORDER BY visit_count DESC, visited_at DESC LIMIT ?2",
+            map_history_row,
+        )
+        .unwrap_or_default()
+    }
+
+    pub fn delete_history_item(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM history WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn clear_history(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM history", [])?;
+        Ok(())
+    }
+
+    pub fn list_bookmarks(&self) -> Vec<BookmarkItem> {
+        let mut stmt = match self.conn.prepare(
+            "SELECT id, title, url, folder, created_at FROM bookmarks ORDER BY id DESC",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = match stmt.query_map([], map_bookmark_row) {
+            Ok(r) => r,
+            Err(_) => return Vec::new(),
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn search_bookmarks(&self, query: &str, limit: usize) -> Result<Vec<BookmarkItem>> {
+        self.query_fts_or_like(
+            query,
+            limit,
+            "SELECT b.id, b.title, b.url, b.folder, b.created_at
+             FROM bookmarks_fts
+             JOIN bookmarks b ON b.id = bookmarks_fts.rowid
+             WHERE bookmarks_fts MATCH ?1
+             ORDER BY bm25(bookmarks_fts, 2.0, 1.0, 0.5), b.id DESC
+             LIMIT ?2",
+            "SELECT id, title, url, folder, created_at FROM bookmarks
+             WHERE title LIKE ?1 OR url LIKE ?1 OR folder LIKE ?1
+             ORDER BY id DESC LIMIT ?2",
+            map_bookmark_row,
+        )
+    }
+
+    pub(super) fn is_bookmarked(&self, url: &str) -> bool {
+        self.conn
+            .prepare_cached("SELECT 1 FROM bookmarks WHERE url = ?1 LIMIT 1")
+            .and_then(|mut stmt| stmt.query_row(params![url], |_| Ok(true)))
+            .unwrap_or(false)
+    }
+
+    pub fn toggle_bookmark(&self, title: &str, url: &str) -> Result<bool> {
+        if self.is_bookmarked(url) {
+            self.conn
+                .execute("DELETE FROM bookmarks WHERE url = ?1", params![url])?;
+            Ok(false)
+        } else {
+            self.add_bookmark(title, url)?;
+            Ok(true)
+        }
+    }
+
+    pub fn add_bookmark(&self, title: &str, url: &str) -> Result<()> {
+        if url.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().timestamp();
+        let clean_title = if title.trim().is_empty() { url } else { title };
+        self.conn.execute(
+            "INSERT INTO bookmarks(title, url, folder, created_at)
+             VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(url) DO UPDATE SET title = excluded.title",
+            params![clean_title, url, DEFAULT_BOOKMARK_FOLDER, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_bookmark(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM bookmarks WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn upsert_download(&self, item: &DownloadItem) -> Result<()> {
+        let mut stmt = self.conn.prepare_cached(
+            "INSERT INTO downloads(id, filename, url, save_path, total_bytes, received_bytes, state, started_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+               filename = excluded.filename,
+               save_path = excluded.save_path,
+               total_bytes = excluded.total_bytes,
+               received_bytes = excluded.received_bytes,
+               state = excluded.state",
+        )?;
+        stmt.execute(params![
+            item.id as i64,
+            item.filename,
+            item.url,
+            item.save_path,
+            item.total_bytes,
+            item.received_bytes,
+            item.state,
+            item.started_at
+        ])?;
+        Ok(())
+    }
+
+    pub fn list_downloads(&self) -> Vec<DownloadItem> {
+        let mut stmt = match self.conn.prepare(
+            "SELECT id, filename, url, save_path, total_bytes, received_bytes, state, started_at
+             FROM downloads ORDER BY started_at DESC, id DESC LIMIT 100",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = match stmt.query_map([], |row| {
+            let state: String = row.get(6)?;
+            Ok(DownloadItem {
+                id: row.get::<_, i64>(0)? as u64,
+                filename: row.get(1)?,
+                url: row.get(2)?,
+                save_path: row.get(3)?,
+                total_bytes: row.get(4)?,
+                received_bytes: row.get(5)?,
+                can_resume: state == "paused",
+                state,
+                started_at: row.get(7)?,
+                risk_level: String::new(),
+                risk_reason: String::new(),
+            })
+        }) {
+            Ok(r) => r,
+            Err(_) => return Vec::new(),
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn clear_downloads(&self) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM downloads WHERE state NOT IN ('in_progress', 'paused', 'pending_confirm')",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn import_bookmarks_batch(&self, items: &[(String, String, String)]) -> Result<usize> {
+        if items.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().timestamp();
+        let tx = self.conn.unchecked_transaction()?;
+        let mut inserted = 0usize;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR IGNORE INTO bookmarks(title, url, folder, created_at)
+                 VALUES(?1, ?2, ?3, ?4)",
+            )?;
+            for (title, url, folder) in items {
+                let clean_url = url.trim();
+                if clean_url.is_empty() {
+                    continue;
+                }
+                let clean_title = if title.trim().is_empty() {
+                    clean_url
+                } else {
+                    title.trim()
+                };
+                let clean_folder = if folder.trim().is_empty() {
+                    DEFAULT_BOOKMARK_FOLDER
+                } else {
+                    folder.trim()
+                };
+                inserted += stmt.execute(params![clean_title, clean_url, clean_folder, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(inserted)
+    }
+
+    pub fn import_history_batch(&self, items: &[(String, String, i64, i64)]) -> Result<usize> {
+        if items.is_empty() {
+            return Ok(0);
+        }
+        let fallback_now = Utc::now().timestamp();
+        let tx = self.conn.unchecked_transaction()?;
+        let mut affected = 0usize;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO history(url, title, visit_count, visited_at)
+                 VALUES(?1, ?2, ?3, ?4)
+                 ON CONFLICT(url) DO UPDATE SET
+                   title = CASE WHEN excluded.visited_at >= history.visited_at THEN excluded.title ELSE history.title END,
+                   visit_count = MAX(history.visit_count, excluded.visit_count),
+                   visited_at = MAX(history.visited_at, excluded.visited_at)",
+            )?;
+            for (title, url, visit_count, visited_at) in items {
+                let clean_url = url.trim();
+                if clean_url.is_empty() || !is_http_url(clean_url) {
+                    continue;
+                }
+                let clean_title = if title.trim().is_empty() {
+                    clean_url
+                } else {
+                    title.trim()
+                };
+                let count = (*visit_count).max(1);
+                let ts = if *visited_at > 0 { *visited_at } else { fallback_now };
+                affected += stmt.execute(params![clean_url, clean_title, count, ts])?;
+            }
+        }
+        tx.commit()?;
+        Ok(affected)
+    }
+
+    pub fn save_favicon(&self, host: &str, icon_data_url: &str) -> Result<()> {
+        const MAX_FAVICON_BYTES: usize = 256 * 1024;
+        let clean_host = host.trim().to_ascii_lowercase();
+        let clean_icon = icon_data_url.trim();
+        if clean_host.is_empty() || clean_icon.is_empty() || clean_icon.len() > MAX_FAVICON_BYTES {
+            return Ok(());
+        }
+        let now = Utc::now().timestamp();
+        let mut stmt = self.conn.prepare_cached(
+            "INSERT INTO site_favicons(host, icon_data_url, updated_at)
+             VALUES(?1, ?2, ?3)
+             ON CONFLICT(host) DO UPDATE SET
+               icon_data_url = excluded.icon_data_url,
+               updated_at = excluded.updated_at",
+        )?;
+        stmt.execute(params![clean_host, clean_icon, now])?;
+        Ok(())
+    }
+
+    pub fn list_favicons(&self, limit: usize) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT host, icon_data_url FROM site_favicons
+             ORDER BY updated_at DESC, host ASC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect()
+    }
+}
