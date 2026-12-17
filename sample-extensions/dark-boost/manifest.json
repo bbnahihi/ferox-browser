@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Dark Boost (Ferox Sample)",
+  "version": "1.0.0",
+  "description": "Extension mẫu Manifest V3: bật/tắt chế độ nền tối tương phản cao cho mọi trang web.",
+  "permissions": ["storage", "activeTab"],
+  "icons": {
+    "48": "icon.png",
+    "128": "icon.png"
+  },
+  "action": {
+    "default_title": "Dark Boost",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "48": "icon.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

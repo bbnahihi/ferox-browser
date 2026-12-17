@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Ferox Sidebar</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="sidebar-body">
+  <div id="sidebarInner" class="sidebar-inner">
+    <div class="sidebar-scroll">
+      <div id="essentialsGrid" class="essentials-grid" aria-label="Tab đã ghim"></div>
+      <div class="ws-header">
+        <button id="btnWorkspace" type="button" class="ws-header-btn" title="Không gian làm việc" aria-label="Không gian làm việc">
+          <span id="wsIcon" class="ws-icon" aria-hidden="true"></span>
+          <span id="wsName" class="ws-name">Chung</span>
+          <span id="wsChevron" class="ws-chevron" aria-hidden="true"></span>
+        </button>
+      </div>
+      <nav id="vtabsList" class="vtabs-list" aria-label="Các tab đang mở"></nav>
+      <button id="btnNewTab" type="button" class="vtab-new-btn" title="Tab mới (Ctrl+T)" aria-label="Tab mới (Ctrl+T)">
+        <span id="newTabIcon" aria-hidden="true"></span>
+        <span id="newTabLabel">Tab mới</span>
+      </button>
+    </div>
+
+    <section id="zenMediaBar" class="zen-media-bar" aria-label="Điều khiển Media" hidden></section>
+
+    <div id="wsStrip" class="ws-strip" aria-label="Không gian làm việc"></div>
+
+    <footer class="sidebar-footer" aria-label="Tiện ích nhanh">
+      <button id="sbPrivate" type="button" class="icon-btn" title="Tab riêng tư (Ctrl+Shift+N)" aria-label="Tab riêng tư (Ctrl+Shift+N)"></button>
+      <button id="sbHistory" type="button" class="icon-btn" title="Lịch sử (Ctrl+H)" aria-label="Lịch sử (Ctrl+H)"></button>
+      <button id="sbBookmarks" type="button" class="icon-btn" title="Dấu trang (Ctrl+Shift+O)" aria-label="Dấu trang (Ctrl+Shift+O)"></button>
+      <button id="sbDownloads" type="button" class="icon-btn" title="Tải xuống (Ctrl+J)" aria-label="Tải xuống (Ctrl+J)"></button>
+      <button id="sbAdblock" type="button" class="icon-btn" title="Ferox AdBlock" aria-label="Ferox AdBlock"></button>
+      <button id="sbSettings" type="button" class="icon-btn" title="Cài đặt" aria-label="Cài đặt"></button>
+    </footer>
+  </div>
+
+  <script src="shared.js"></script>
+  <script src="sidebar.js"></script>
+</body>
+</html>

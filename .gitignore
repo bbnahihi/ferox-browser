@@ -1,0 +1,11 @@
+/target
+.unslop-anything/
+*.log
+*.tmp
+*.db
+*.db-wal
+*.db-shm
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
