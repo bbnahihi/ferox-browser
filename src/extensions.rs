@@ -1,0 +1,420 @@
+use std::collections::HashMap;
+use std::io::{Cursor, Read};
+use std::path::{Component, Path, PathBuf};
+
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use serde::Deserialize;
+use zip::ZipArchive;
+
+use crate::ipc::ExtensionInfo;
+use crate::storage::ExtensionMeta;
+
+#[derive(Debug, Clone)]
+pub struct ParsedManifest {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub popup_path: Option<String>,
+    pub options_path: Option<String>,
+    pub icon_data_url: Option<String>,
+    pub permissions: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawManifest {
+    name: Option<String>,
+    version: Option<String>,
+    description: Option<String>,
+    action: Option<ActionSection>,
+    browser_action: Option<ActionSection>,
+    page_action: Option<ActionSection>,
+    icons: Option<HashMap<String, String>>,
+    options_page: Option<String>,
+    options_ui: Option<OptionsUi>,
+    permissions: Option<Vec<String>>,
+    host_permissions: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ActionSection {
+    default_popup: Option<String>,
+    default_icon: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OptionsUi {
+    page: Option<String>,
+}
+
+pub fn parse_manifest(ext_dir: &Path) -> Result<ParsedManifest, String> {
+    let manifest_path = ext_dir.join("manifest.json");
+    let raw_str = std::fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("Không đọc được manifest.json: {}", e))?;
+    let raw: RawManifest = serde_json::from_str(&raw_str)
+        .map_err(|e| format!("manifest.json không hợp lệ: {}", e))?;
+
+    let mut name = raw
+        .name
+        .unwrap_or_else(|| {
+            ext_dir
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Extension".to_string())
+        });
+    if name.starts_with("__MSG_") {
+        if let Some(resolved) = resolve_i18n_message(ext_dir, &name) {
+            name = resolved;
+        }
+    }
+
+    let mut description = raw.description.unwrap_or_default();
+    if description.starts_with("__MSG_") {
+        if let Some(resolved) = resolve_i18n_message(ext_dir, &description) {
+            description = resolved;
+        }
+    }
+
+    let action = raw
+        .action
+        .as_ref()
+        .or(raw.browser_action.as_ref())
+        .or(raw.page_action.as_ref());
+
+    let popup_path = action
+        .and_then(|a| a.default_popup.clone())
+        .map(|p| p.trim_start_matches('/').to_string());
+
+    let options_path = raw
+        .options_page
+        .clone()
+        .or_else(|| raw.options_ui.and_then(|u| u.page))
+        .map(|p| p.trim_start_matches('/').to_string());
+
+    let icon_rel = pick_best_icon(action.and_then(|a| a.default_icon.as_ref()), raw.icons.as_ref());
+    let icon_data_url = icon_rel.and_then(|rel| load_icon_data_url(ext_dir, &rel));
+
+    let mut permissions = raw.permissions.unwrap_or_default();
+    if let Some(hosts) = raw.host_permissions {
+        permissions.extend(hosts);
+    }
+
+    Ok(ParsedManifest {
+        name,
+        version: raw.version.unwrap_or_else(|| "1.0.0".to_string()),
+        description,
+        popup_path,
+        options_path,
+        icon_data_url,
+        permissions,
+    })
+}
+
+fn resolve_i18n_message(ext_dir: &Path, key: &str) -> Option<String> {
+    let trimmed = key.strip_prefix("__MSG_")?.strip_suffix("__")?;
+    for locale in ["vi", "en", "en_US"] {
+        let p = ext_dir.join("_locales").join(locale).join("messages.json");
+        if let Ok(txt) = std::fs::read_to_string(p) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
+                if let Some(msg) = val.get(trimmed).and_then(|v| v.get("message")).and_then(|m| m.as_str()) {
+                    return Some(msg.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn pick_best_icon(
+    default_icon: Option<&serde_json::Value>,
+    icons: Option<&HashMap<String, String>>,
+) -> Option<String> {
+    if let Some(val) = default_icon {
+        if let Some(s) = val.as_str() {
+            return Some(s.trim_start_matches('/').to_string());
+        }
+        if let Some(map) = val.as_object() {
+            for size in ["48", "32", "64", "128", "16"] {
+                if let Some(s) = map.get(size).and_then(|v| v.as_str()) {
+                    return Some(s.trim_start_matches('/').to_string());
+                }
+            }
+            if let Some(s) = map.values().find_map(|v| v.as_str()) {
+                return Some(s.trim_start_matches('/').to_string());
+            }
+        }
+    }
+    if let Some(map) = icons {
+        for size in ["48", "64", "128", "32", "16"] {
+            if let Some(s) = map.get(size) {
+                return Some(s.trim_start_matches('/').to_string());
+            }
+        }
+        if let Some(s) = map.values().next() {
+            return Some(s.trim_start_matches('/').to_string());
+        }
+    }
+    None
+}
+
+fn load_icon_data_url(ext_dir: &Path, rel: &str) -> Option<String> {
+    let path = ext_dir.join(rel);
+    let bytes = std::fs::read(&path).ok()?;
+    let mime = match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "svg" => "image/svg+xml",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        _ => "image/png",
+    };
+    Some(format!("data:{};base64,{}", mime, B64.encode(bytes)))
+}
+
+/// Unpack a `.zip` or `.crx` extension archive safely into `extensions_root/<slug>`.
+pub fn unpack_extension_package(package_path: &Path, extensions_root: &Path) -> Result<PathBuf, String> {
+    let bytes = std::fs::read(package_path)
+        .map_err(|e| format!("Không đọc được gói extension: {}", e))?;
+
+    let zip_bytes = extract_zip_slice(&bytes)?;
+    let slug = package_path
+        .file_stem()
+        .map(|s| sanitize_slug(&s.to_string_lossy()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "extension".to_string());
+
+    let mut dest_dir = extensions_root.join(&slug);
+    if dest_dir.exists() {
+        let ts = chrono::Utc::now().timestamp();
+        dest_dir = extensions_root.join(format!("{}_{}", slug, ts));
+    }
+    std::fs::create_dir_all(&dest_dir)
+        .map_err(|e| format!("Không tạo được thư mục extension: {}", e))?;
+
+    let cursor = Cursor::new(zip_bytes);
+    let mut archive = ZipArchive::new(cursor)
+        .map_err(|e| format!("File nén extension không hợp lệ: {}", e))?;
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Lỗi đọc mục trong gói nén: {}", e))?;
+
+        let enclosed = match entry.enclosed_name() {
+            Some(p) => p.to_path_buf(),
+            None => return Err("Phát hiện đường dẫn không an toàn (zip-slip) trong gói extension".into()),
+        };
+        if enclosed
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        {
+            return Err("Đường dẫn không hợp lệ trong gói extension".into());
+        }
+
+        let out_path = dest_dir.join(&enclosed);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out_path)
+                .map_err(|e| format!("Không tạo được thư mục con: {}", e))?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Không tạo được thư mục cha: {}", e))?;
+            }
+            let mut out_file = std::fs::File::create(&out_path)
+                .map_err(|e| format!("Không ghi được file extension: {}", e))?;
+            let mut buf = Vec::new();
+            entry
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("Lỗi giải nén dữ liệu: {}", e))?;
+            std::io::Write::write_all(&mut out_file, &buf)
+                .map_err(|e| format!("Lỗi ghi dữ liệu giải nén: {}", e))?;
+        }
+    }
+
+    if !dest_dir.join("manifest.json").exists() {
+        // Handle packages that wrap everything in a single top-level directory
+        let subdirs: Vec<PathBuf> = std::fs::read_dir(&dest_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|x| x.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        if subdirs.len() == 1 && subdirs[0].join("manifest.json").exists() {
+            return Ok(subdirs[0].clone());
+        }
+        let _ = std::fs::remove_dir_all(&dest_dir);
+        return Err("Không tìm thấy manifest.json trong gói extension".into());
+    }
+
+    Ok(dest_dir)
+}
+
+/// Strips CRX2/CRX3 headers if present and returns the ZIP payload starting at `PK\x03\x04`.
+pub fn extract_zip_slice(bytes: &[u8]) -> Result<&[u8], String> {
+    if bytes.starts_with(b"PK\x03\x04") {
+        return Ok(bytes);
+    }
+    if bytes.starts_with(b"Cr24") {
+        // Search for ZIP local file header PK\x03\x04 after CRX header
+        if bytes.len() >= 12 {
+            let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+            if version == 3 {
+                let header_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+                let offset = 12 + header_len;
+                if offset < bytes.len() && bytes[offset..].starts_with(b"PK\x03\x04") {
+                    return Ok(&bytes[offset..]);
+                }
+            } else if version == 2 && bytes.len() >= 16 {
+                let pub_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+                let sig_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+                let offset = 16 + pub_len + sig_len;
+                if offset < bytes.len() && bytes[offset..].starts_with(b"PK\x03\x04") {
+                    return Ok(&bytes[offset..]);
+                }
+            }
+        }
+        if let Some(pos) = bytes.windows(4).position(|w| w == b"PK\x03\x04") {
+            return Ok(&bytes[pos..]);
+        }
+    }
+    Err("Định dạng không hỗ trợ (chỉ hỗ trợ .zip, .crx hoặc thư mục unpacked)".into())
+}
+
+fn sanitize_slug(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect()
+}
+
+pub fn build_extension_info(
+    id: String,
+    wv_name: String,
+    enabled: bool,
+    meta: Option<&ExtensionMeta>,
+) -> ExtensionInfo {
+    let install_path = meta.map(|m| m.install_path.clone()).unwrap_or_default();
+    let pinned = meta.map(|m| m.pinned).unwrap_or(true);
+
+    if !install_path.is_empty() {
+        let dir = Path::new(&install_path);
+        if let Ok(parsed) = parse_manifest(dir) {
+            return ExtensionInfo {
+                id,
+                name: parsed.name,
+                version: parsed.version,
+                description: parsed.description,
+                enabled,
+                pinned,
+                install_path,
+                popup_path: parsed.popup_path,
+                options_path: parsed.options_path,
+                icon_data_url: parsed.icon_data_url,
+                permissions: parsed.permissions,
+            };
+        }
+    }
+
+    ExtensionInfo {
+        id,
+        name: if wv_name.is_empty() {
+            "Extension".to_string()
+        } else {
+            wv_name
+        },
+        version: "—".to_string(),
+        description: String::new(),
+        enabled,
+        pinned,
+        install_path,
+        popup_path: None,
+        options_path: None,
+        icon_data_url: None,
+        permissions: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    #[test]
+    fn test_manifest_parse_and_crx3_unpack() {
+        let base = std::env::temp_dir().join(format!("ferox_ext_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        // Create a zip in memory
+        let mut zip_buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut zip_buf));
+            let opts = SimpleFileOptions::default();
+            zw.start_file("manifest.json", opts).unwrap();
+            zw.write_all(
+                br#"{
+                    "manifest_version": 3,
+                    "name": "Test Ext",
+                    "version": "1.2.3",
+                    "description": "Sample MV3",
+                    "action": { "default_popup": "popup.html" },
+                    "permissions": ["storage"]
+                }"#,
+            )
+            .unwrap();
+            zw.start_file("popup.html", opts).unwrap();
+            zw.write_all(b"<h1>Hi</h1>").unwrap();
+            zw.finish().unwrap();
+        }
+
+        // Prepend a synthetic CRX3 header
+        let fake_header = b"PROTOBUF_HEADER";
+        let mut crx = Vec::new();
+        crx.extend_from_slice(b"Cr24");
+        crx.extend_from_slice(&3u32.to_le_bytes());
+        crx.extend_from_slice(&(fake_header.len() as u32).to_le_bytes());
+        crx.extend_from_slice(fake_header);
+        crx.extend_from_slice(&zip_buf);
+
+        let crx_path = base.join("test_ext.crx");
+        std::fs::write(&crx_path, &crx).unwrap();
+
+        let unpacked = unpack_extension_package(&crx_path, &base).unwrap();
+        let parsed = parse_manifest(&unpacked).unwrap();
+        assert_eq!(parsed.name, "Test Ext");
+        assert_eq!(parsed.version, "1.2.3");
+        assert_eq!(parsed.popup_path.as_deref(), Some("popup.html"));
+        assert_eq!(parsed.permissions, vec!["storage".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_zip_slip_rejected() {
+        let base = std::env::temp_dir().join(format!("ferox_zipslip_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let mut zip_buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut zip_buf));
+            let opts = SimpleFileOptions::default();
+            zw.start_file("../evil.txt", opts).unwrap();
+            zw.write_all(b"pwned").unwrap();
+            zw.finish().unwrap();
+        }
+        let zip_path = base.join("bad.zip");
+        std::fs::write(&zip_path, &zip_buf).unwrap();
+
+        let res = unpack_extension_package(&zip_path, &base);
+        assert!(res.is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
