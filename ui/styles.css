@@ -3062,23 +3062,26 @@ body.theme-light .switch input:checked + .slider { background: var(--accent-grad
 
 .nt-search-wrap {
   position: relative;
+  z-index: 40;
   width: 100%;
   max-width: 640px;
+  margin: 0 0 22px;
 }
 .nt-search-wrap .newtab-search {
   max-width: none;
+  margin: 0;
 }
 .nt-suggest {
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
   right: 0;
-  z-index: 40;
-  background: var(--bg-elevated, var(--bg-panel));
-  border: 1px solid var(--border);
+  z-index: 100;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
   border-radius: 12px;
   padding: 6px;
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.36);
   display: flex;
   flex-direction: column;
   gap: 2px;
