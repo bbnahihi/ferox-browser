@@ -1,13 +1,15 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2ContextMenuItemCollection, ICoreWebView2Controller,
     ICoreWebView2DownloadOperation, ICoreWebView2Environment, ICoreWebView2Environment9,
-    ICoreWebView2NavigationStartingEventArgs3, ICoreWebView2ProcessFailedEventArgs2,
-    ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2_11, ICoreWebView2_14,
-    ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_4, ICoreWebView2_8,
+    ICoreWebView2NavigationStartingEventArgs3, ICoreWebView2NewWindowRequestedEventArgs,
+    ICoreWebView2ProcessFailedEventArgs2, ICoreWebView2WebMessageReceivedEventArgs,
+    ICoreWebView2_11, ICoreWebView2_14, ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_4,
+    ICoreWebView2_8,
     COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
     COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
     COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
@@ -62,7 +64,9 @@ use super::{
 };
 use crate::adblock_engine::AdblockEngine;
 use crate::events::{AppEvent, EventSender};
-use crate::security::should_upgrade_to_https;
+use crate::security::{
+    evaluate_popup_policy, registrable_site_key, should_upgrade_to_https, PopupDecision,
+};
 use crate::shortcuts::is_browser_shortcut;
 use crate::urls::{map_browser_internal_scheme, search_engine_label};
 use crate::util::{
@@ -176,6 +180,15 @@ struct OpenMiniplayerBridgeMsg {
     #[serde(rename = "__feroxOpenMiniplayer")]
     ferox_open_mp: bool,
     ferox_token: String,
+}
+
+#[derive(serde::Deserialize)]
+struct PopupBlockedBridgeMsg {
+    #[serde(rename = "__feroxPopupBlocked")]
+    ferox_popup_blocked: bool,
+    ferox_token: String,
+    #[serde(default)]
+    url: String,
 }
 
 unsafe fn get_web_message_source(args: &ICoreWebView2WebMessageReceivedEventArgs) -> String {
@@ -340,6 +353,18 @@ fn attach_tab_message_handler(
                     if msg.ferox_open_mp && constant_time_token_eq(&bridge_token, &msg.ferox_token)
                     {
                         tx.emit(AppEvent::OpenTabMiniplayer { tab_id });
+                    }
+                } else if let Ok(msg) = serde_json::from_str::<PopupBlockedBridgeMsg>(&json) {
+                    if msg.ferox_popup_blocked
+                        && constant_time_token_eq(&bridge_token, &msg.ferox_token)
+                        && msg.url.len() <= 4096
+                    {
+                        let source_host = extract_host(&top_src);
+                        tx.emit(AppEvent::PopupBlocked {
+                            tab_id,
+                            source_host,
+                            url: msg.url,
+                        });
                     }
                 }
             }
@@ -508,6 +533,7 @@ pub fn wire_auxiliary_events(
     controller: &ICoreWebView2Controller,
     env: &ICoreWebView2Environment,
     ab: &AdblockEventRefs,
+    security_state: &Arc<RwLock<RuntimeSecurityState>>,
     tx: EventSender,
 ) {
     attach_accelerator_handler(controller, tx.clone(), None);
@@ -538,16 +564,22 @@ pub fn wire_auxiliary_events(
         let _ = webview.add_DocumentTitleChanged(&tc_handler, &mut tok);
 
         let tx_nw = tx;
-        let nw_handler = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+        let ab_nw = ab.clone();
+        let sec_nw = Arc::clone(security_state);
+        let recent_nw: Arc<Mutex<VecDeque<Instant>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let nw_handler = NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
             if let Some(a) = args {
                 let mut pw = PWSTR::null();
                 if a.Uri(&mut pw).is_ok() {
                     let uri = take_pwstr(pw);
-                    let _ = a.SetHandled(true);
-                    tx_nw.emit(AppEvent::OpenUrlInNewTab {
-                        url: uri,
-                        from_tab_id: 0,
-                    });
+                    let source_url = sender.as_ref().map(get_source_url).unwrap_or_default();
+                    if should_allow_new_window(0, &a, &uri, &source_url, &ab_nw, &sec_nw, &recent_nw, &tx_nw) {
+                        let _ = a.SetHandled(true);
+                        tx_nw.emit(AppEvent::OpenUrlInNewTab {
+                            url: uri,
+                            from_tab_id: 0,
+                        });
+                    }
                 }
             }
             Ok(())
@@ -855,6 +887,115 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
     let _ = webview.add_HistoryChanged(&hc_handler, &mut tok);
 }
 
+#[allow(clippy::too_many_arguments)]
+unsafe fn should_allow_new_window(
+    tab_id: u64,
+    args: &ICoreWebView2NewWindowRequestedEventArgs,
+    uri: &str,
+    source_url: &str,
+    ab: &AdblockEventRefs,
+    sec: &Arc<RwLock<RuntimeSecurityState>>,
+    recent_cross_site: &Mutex<VecDeque<Instant>>,
+    tx: &EventSender,
+) -> bool {
+    if is_virtual_host_url(uri) && !is_virtual_host_url(source_url) {
+        let _ = args.SetHandled(true);
+        return false;
+    }
+
+    let mut user_init = windows_core::BOOL(1);
+    let _ = args.IsUserInitiated(&mut user_init);
+
+    let has_window_features = if let Ok(wf) = args.WindowFeatures() {
+        let mut has_size = windows_core::BOOL(0);
+        let mut has_pos = windows_core::BOOL(0);
+        let mut show_toolbar = windows_core::BOOL(1);
+        let _ = wf.HasSize(&mut has_size);
+        let _ = wf.HasPosition(&mut has_pos);
+        let _ = wf.ShouldDisplayToolbar(&mut show_toolbar);
+        has_size.as_bool() || has_pos.as_bool() || !show_toolbar.as_bool()
+    } else {
+        false
+    };
+
+    let popup_match = ab
+        .adblock
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .check_popup_target(uri, source_url);
+    let (threat_matched, adblock_matched, matched_filter) = match popup_match {
+        Some((true, reason)) => (true, false, Some(reason)),
+        Some((false, filter)) => (false, true, Some(filter)),
+        None => (false, false, None),
+    };
+
+    let now = Instant::now();
+    let (recent_short, recent_window) = {
+        let mut q = recent_cross_site.lock().unwrap_or_else(|e| e.into_inner());
+        while q.front().is_some_and(|t| now.duration_since(*t).as_secs() >= 15) {
+            q.pop_front();
+        }
+        let short = q
+            .iter()
+            .filter(|t| now.duration_since(**t).as_millis() <= 2500)
+            .count();
+        (short, q.len())
+    };
+
+    let source_host = extract_host(source_url);
+    let (popup_blocker_enabled, source_allowed) = {
+        let guard = sec.read().unwrap_or_else(|e| e.into_inner());
+        (
+            guard.popup_blocker_enabled,
+            guard.popup_allowed_hosts.contains(&source_host),
+        )
+    };
+
+    match evaluate_popup_policy(
+        popup_blocker_enabled,
+        source_allowed,
+        user_init.as_bool(),
+        source_url,
+        uri,
+        has_window_features,
+        recent_short,
+        recent_window,
+        adblock_matched,
+        threat_matched,
+    ) {
+        PopupDecision::Block(reason) => {
+            let _ = args.SetHandled(true);
+            if reason == "adblock" || reason == "threat" {
+                let filter_str = matched_filter.unwrap_or_else(|| reason.to_string());
+                ab.adblock
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .record_blocked(tab_id, uri, source_url, "popup", filter_str);
+                if !ab.adblock_event_pending.swap(true, Ordering::AcqRel) {
+                    tx.emit(AppEvent::AdBlocked);
+                }
+            }
+            tx.emit(AppEvent::PopupBlocked {
+                tab_id,
+                source_host,
+                url: uri.to_string(),
+            });
+            false
+        }
+        PopupDecision::Allow => {
+            let src_key = registrable_site_key(source_url);
+            let dst_key = registrable_site_key(uri);
+            if src_key.is_none() || src_key != dst_key {
+                recent_cross_site
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push_back(now);
+            }
+            true
+        }
+    }
+}
+
 unsafe fn attach_new_window_handler(
     webview: &ICoreWebView2,
     env: &ICoreWebView2Environment,
@@ -868,6 +1009,8 @@ unsafe fn attach_new_window_handler(
     let pending_nw = ctx.miniplayer_pending.clone();
     let profile_nw = ctx.profile_name.clone();
     let sec_nw = ctx.security_state.clone();
+    let ab_nw = ctx.adblock.clone();
+    let recent_nw: Arc<Mutex<VecDeque<Instant>>> = Arc::new(Mutex::new(VecDeque::new()));
     let nw_handler = NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
         if let Some(a) = args {
             let mut pw = PWSTR::null();
@@ -935,26 +1078,16 @@ unsafe fn attach_new_window_handler(
                 }
 
                 let source_url = sender.as_ref().map(get_source_url).unwrap_or_default();
-                if is_virtual_host_url(&uri) && !is_virtual_host_url(&source_url) {
-                    let _ = a.SetHandled(true);
-                    return Ok(());
-                }
-                let mut user_init = windows_core::BOOL(1);
-                let _ = a.IsUserInitiated(&mut user_init);
-                let source_host = extract_host(&source_url);
-                let block_popup = if !user_init.as_bool() {
-                    let sec = sec_nw.read().unwrap_or_else(|e| e.into_inner());
-                    sec.popup_blocker_enabled && !sec.popup_allowed_hosts.contains(&source_host)
-                } else {
-                    false
-                };
-                if block_popup {
-                    let _ = a.SetHandled(true);
-                    tx_nw.emit(AppEvent::PopupBlocked {
-                        tab_id,
-                        source_host,
-                        url: uri,
-                    });
+                if !should_allow_new_window(
+                    tab_id,
+                    &a,
+                    &uri,
+                    &source_url,
+                    &ab_nw,
+                    &sec_nw,
+                    &recent_nw,
+                    &tx_nw,
+                ) {
                     return Ok(());
                 }
 

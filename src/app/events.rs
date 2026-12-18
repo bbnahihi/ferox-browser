@@ -741,12 +741,18 @@ impl BrowserApp {
                         t.blocked_popups.push(url);
                     }
                 }
-                let msg = if self.is_en() {
-                    format!("Blocked pop-up from {}", source_host)
-                } else {
-                    format!("Đã chặn cửa sổ bật lên từ {}", source_host)
-                };
-                self.send_toast(&msg, "info");
+                let should_toast = self
+                    .last_popup_toast_at
+                    .is_none_or(|t| t.elapsed().as_secs() >= 4);
+                if should_toast {
+                    self.last_popup_toast_at = Some(Instant::now());
+                    let msg = if self.is_en() {
+                        format!("Blocked pop-up from {}", source_host)
+                    } else {
+                        format!("Đã chặn cửa sổ bật lên từ {}", source_host)
+                    };
+                    self.send_toast(&msg, "info");
+                }
                 self.mark_shell_dirty();
             }
         }
@@ -1083,12 +1089,28 @@ impl BrowserApp {
                 .find(|t| t.id == tab_id)
                 .and_then(|t| t.webview.as_ref())
             {
+                let active_host = extract_host(&display);
+                let guard_enabled = self.settings.popup_blocker_enabled
+                    && !self
+                        .security_state
+                        .read()
+                        .unwrap()
+                        .popup_allowed_hosts
+                        .contains(&active_host);
                 execute_script(
                     wv,
                     if self.settings.hover_miniplayer_btn {
                         "window.__feroxHoverPipEnabled = true;"
                     } else {
                         "window.__feroxHoverPipEnabled = false; window.__feroxHideHoverPip && window.__feroxHideHoverPip();"
+                    },
+                );
+                execute_script(
+                    wv,
+                    if guard_enabled {
+                        "window.__feroxPopupGuardEnabled = true;"
+                    } else {
+                        "window.__feroxPopupGuardEnabled = false;"
                     },
                 );
             }

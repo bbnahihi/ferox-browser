@@ -912,6 +912,7 @@ impl BrowserApp {
         let prev_pw_save = self.settings.password_autosave_enabled;
         let prev_auto_update_app = self.settings.auto_update_app;
         let prev_hover_pip = self.settings.hover_miniplayer_btn;
+        let prev_popup_blocker = self.settings.popup_blocker_enabled;
 
         self.settings = settings;
         let _ = self.storage.save_settings(&self.settings);
@@ -957,6 +958,29 @@ impl BrowserApp {
             for t in &self.tabs {
                 if let Some(wv) = &t.webview {
                     execute_script(wv, js);
+                }
+            }
+        }
+        if prev_popup_blocker != self.settings.popup_blocker_enabled {
+            let allowed_hosts = self
+                .security_state
+                .read()
+                .unwrap()
+                .popup_allowed_hosts
+                .clone();
+            for t in &self.tabs {
+                if let Some(wv) = &t.webview {
+                    let host = extract_host(&t.url);
+                    let enabled =
+                        self.settings.popup_blocker_enabled && !allowed_hosts.contains(&host);
+                    execute_script(
+                        wv,
+                        if enabled {
+                            "window.__feroxPopupGuardEnabled = true;"
+                        } else {
+                            "window.__feroxPopupGuardEnabled = false;"
+                        },
+                    );
                 }
             }
         }
@@ -1186,15 +1210,24 @@ impl BrowserApp {
                             .write()
                             .unwrap()
                             .popup_allowed_hosts
-                            .insert(clean);
+                            .insert(clean.clone());
+                        if let Some(t) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
+                            if extract_host(&t.url) == clean {
+                                if let Some(wv) = &t.webview {
+                                    execute_script(wv, "window.__feroxPopupGuardEnabled = false;");
+                                }
+                            }
+                        }
                     }
                 }
+                let mut active_is_priv = false;
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == self.active_tab_id) {
                     t.blocked_popups.retain(|u| u != &url);
+                    active_is_priv = t.is_private;
                 }
                 self.close_popup();
                 if !url.is_empty() {
-                    self.create_tab(&url, false, true, false);
+                    self.create_tab(&url, active_is_priv, true, false);
                 }
                 self.mark_shell_dirty();
             }

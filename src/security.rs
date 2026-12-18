@@ -15,7 +15,7 @@ use windows::Win32::Security::Cryptography::{
 };
 
 use crate::ipc::BrowserSettings;
-use crate::util::{extract_host, sha256_hex, write_atomic};
+use crate::util::{extract_host, is_internal_scheme_url, sha256_hex, write_atomic};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpoofCheck {
@@ -720,6 +720,131 @@ pub const PASSWORD_BRIDGE_SCRIPT_TEMPLATE: &str = include_str!("scripts/password
 
 pub fn build_password_bridge_script(bridge_token: &str) -> String {
     PASSWORD_BRIDGE_SCRIPT_TEMPLATE.replace("__FEROX_BRIDGE_TOKEN__", bridge_token)
+}
+
+pub const POPUP_GUARD_SCRIPT_TEMPLATE: &str = include_str!("scripts/popup_guard.js");
+
+pub fn build_popup_guard_script(bridge_token: &str) -> String {
+    POPUP_GUARD_SCRIPT_TEMPLATE.replace("__FEROX_BRIDGE_TOKEN__", bridge_token)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupDecision {
+    Allow,
+    Block(&'static str),
+}
+
+pub fn is_trusted_auth_or_payment_host(host: &str) -> bool {
+    let clean = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if clean.is_empty() {
+        return false;
+    }
+    const TRUSTED: &[&str] = &[
+        "accounts.google.com",
+        "login.microsoftonline.com",
+        "login.live.com",
+        "appleid.apple.com",
+        "github.com",
+        "facebook.com",
+        "paypal.com",
+        "checkout.stripe.com",
+        "discord.com",
+        "x.com",
+        "twitter.com",
+        "linkedin.com",
+        "auth0.com",
+        "okta.com",
+        "login.yahoo.com",
+        "id.zalo.me",
+    ];
+    TRUSTED
+        .iter()
+        .any(|&h| clean == h || clean.ends_with(&format!(".{}", h)))
+}
+
+pub fn looks_like_ad_redirect_popup(target_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(target_url) else {
+        return false;
+    };
+    if let Some(host) = parsed.host_str() {
+        if let Ok(ip) = host.trim_matches(['[', ']']).parse::<Ipv4Addr>() {
+            if !ip.is_loopback() && !ip.is_private() && !ip.is_link_local() {
+                return true;
+            }
+        }
+    }
+    let path_and_q = format!(
+        "{}?{}",
+        parsed.path().to_ascii_lowercase(),
+        parsed.query().unwrap_or("").to_ascii_lowercase()
+    );
+    const PATTERNS: &[&str] = &[
+        "/afu.php",
+        "/popunder",
+        "/pop.php",
+        "/pop/redirect",
+        "/click.php?",
+        "/clk?",
+        "/adclick",
+        "/go/ad",
+    ];
+    PATTERNS.iter().any(|p| path_and_q.contains(p))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_popup_policy(
+    popup_blocker_enabled: bool,
+    source_allowed: bool,
+    is_user_initiated: bool,
+    source_url: &str,
+    target_url: &str,
+    has_window_features: bool,
+    recent_cross_site_short: usize,
+    recent_cross_site_window: usize,
+    adblock_matched: bool,
+    threat_matched: bool,
+) -> PopupDecision {
+    if threat_matched {
+        return PopupDecision::Block("threat");
+    }
+    if source_allowed {
+        return PopupDecision::Allow;
+    }
+    if adblock_matched {
+        return PopupDecision::Block("adblock");
+    }
+    if !popup_blocker_enabled {
+        return PopupDecision::Allow;
+    }
+    if !is_user_initiated {
+        return PopupDecision::Block("unsolicited");
+    }
+    let lower_target = target_url.trim().to_ascii_lowercase();
+    if lower_target.is_empty()
+        || lower_target == "about:blank"
+        || lower_target.starts_with("javascript:")
+    {
+        return PopupDecision::Block("blank_popup");
+    }
+    let same_site = is_internal_scheme_url(source_url)
+        || (registrable_site_key(source_url).is_some()
+            && registrable_site_key(source_url) == registrable_site_key(target_url));
+    if !same_site {
+        let target_host = extract_host(target_url);
+        if is_trusted_auth_or_payment_host(&target_host) {
+            return PopupDecision::Allow;
+        }
+        if has_window_features {
+            return PopupDecision::Block("popunder_features");
+        }
+        if recent_cross_site_short >= 1 || recent_cross_site_window >= 2 {
+            return PopupDecision::Block("burst");
+        }
+        if looks_like_ad_redirect_popup(target_url) {
+            return PopupDecision::Block("ad_redirect");
+        }
+    }
+    PopupDecision::Allow
 }
 
 pub fn generate_bridge_token() -> String {
@@ -1532,5 +1657,71 @@ mod tests {
         let auto = build_fill_password_script("alice@ex.com", "p\"ass", true);
         assert!(auto.contains("const IS_AUTO = true;"));
         assert!(auto.contains("new-password"));
+    }
+
+    #[test]
+    fn test_evaluate_popup_policy() {
+        let src = "https://movie-site.example/watch";
+        // Threat always blocked even if source_allowed
+        assert_eq!(
+            evaluate_popup_policy(true, true, true, src, "https://bad.test/", false, 0, 0, false, true),
+            PopupDecision::Block("threat")
+        );
+        // source_allowed overrides non-threat blocks
+        assert_eq!(
+            evaluate_popup_policy(true, true, false, src, "https://ads.test/", true, 3, 5, true, false),
+            PopupDecision::Allow
+        );
+        // Adblock match blocks even with user click
+        assert_eq!(
+            evaluate_popup_policy(true, false, true, src, "https://popads.net/p", false, 0, 0, true, false),
+            PopupDecision::Block("adblock")
+        );
+        // Unsolicited popup blocked
+        assert_eq!(
+            evaluate_popup_policy(true, false, false, src, "https://other.org/", false, 0, 0, false, false),
+            PopupDecision::Block("unsolicited")
+        );
+        // Blank popup blocked
+        assert_eq!(
+            evaluate_popup_policy(true, false, true, src, "about:blank", false, 0, 0, false, false),
+            PopupDecision::Block("blank_popup")
+        );
+        // Cross-site popunder with window features blocked
+        assert_eq!(
+            evaluate_popup_policy(true, false, true, src, "https://other.org/", true, 0, 0, false, false),
+            PopupDecision::Block("popunder_features")
+        );
+        // Trusted OAuth/payment host allowed even with window features
+        assert_eq!(
+            evaluate_popup_policy(
+                true,
+                false,
+                true,
+                src,
+                "https://accounts.google.com/o/oauth2/v2/auth",
+                true,
+                0,
+                0,
+                false,
+                false
+            ),
+            PopupDecision::Allow
+        );
+        // Same-site navigation allowed
+        assert_eq!(
+            evaluate_popup_policy(true, false, true, src, "https://cdn.movie-site.example/ep2", true, 0, 0, false, false),
+            PopupDecision::Allow
+        );
+        // Burst limiting blocks rapid cross-site popups
+        assert_eq!(
+            evaluate_popup_policy(true, false, true, src, "https://other.org/", false, 1, 1, false, false),
+            PopupDecision::Block("burst")
+        );
+        // Ad redirect path pattern blocked
+        assert_eq!(
+            evaluate_popup_policy(true, false, true, src, "https://redir.xyz/afu.php?zone=1", false, 0, 0, false, false),
+            PopupDecision::Block("ad_redirect")
+        );
     }
 }

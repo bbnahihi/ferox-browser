@@ -91,6 +91,7 @@ impl BrowserApp {
             &ctrl,
             &self.env,
             &self.adblock_event_refs(),
+            &self.security_state,
             self.tx.clone(),
         );
         self.side_panel_ctrl = Some(ctrl);
@@ -393,6 +394,7 @@ impl BrowserApp {
             &ctrl,
             &self.env,
             &self.adblock_event_refs(),
+            &self.security_state,
             self.tx.clone(),
         );
         self.glance_ctrl = Some(ctrl);

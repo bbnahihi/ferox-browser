@@ -436,6 +436,54 @@ impl AdblockEngine {
         }
     }
 
+    pub fn check_popup_target(&self, target_url: &str, source_url: &str) -> Option<(bool, String)> {
+        if target_url.is_empty()
+            || is_internal_scheme_url(target_url)
+            || target_url.starts_with("data:")
+            || target_url.starts_with("blob:")
+            || is_virtual_host_url(source_url)
+        {
+            return None;
+        }
+        if let Some(reason) = self.check_navigation_threat(target_url) {
+            return Some((true, reason));
+        }
+        if !self.enabled {
+            return None;
+        }
+        if !self.whitelist.is_empty() {
+            let source_host = extract_host(source_url);
+            if self.is_host_whitelisted(&source_host) {
+                return None;
+            }
+        }
+        let src_key = crate::security::registrable_site_key(source_url);
+        let dst_key = crate::security::registrable_site_key(target_url);
+        let is_cross_site = source_url.is_empty() || src_key.is_none() || src_key != dst_key;
+        if !is_cross_site {
+            return None;
+        }
+        let effective_source = if source_url.is_empty() {
+            target_url
+        } else {
+            source_url
+        };
+        for rtype in ["document", "other"] {
+            if let Ok(req) = Request::new(target_url, effective_source, rtype, "get") {
+                let res = self.engine.check_network_request(&req);
+                if res.should_block() {
+                    let filter_str = res
+                        .filter
+                        .as_ref()
+                        .map(|f| format!("{:?}", f))
+                        .unwrap_or_else(|| "popup-rule".to_string());
+                    return Some((false, filter_str));
+                }
+            }
+        }
+        None
+    }
+
     pub fn record_blocked(
         &self,
         tab_id: u64,
@@ -986,6 +1034,43 @@ mod tests {
                 .is_some(),
             "Adblock whitelist must not bypass navigation threat protection"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_check_popup_target_blocks_popunder_and_threat_allows_normal() {
+        let dir = temp_cache_dir("popup_target");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = AdblockEngine::new(dir.clone(), true, true, vec![], vec![], vec![], 0);
+        assert_eq!(
+            engine
+                .check_popup_target("https://popads.net/pop?id=123", "https://example.com/watch")
+                .map(|(threat, _)| threat),
+            Some(false)
+        );
+        assert_eq!(
+            engine
+                .check_popup_target("https://clickadu.com/afu.php", "https://example.com/watch")
+                .map(|(threat, _)| threat),
+            Some(false)
+        );
+        assert_eq!(
+            engine
+                .check_popup_target(
+                    "https://testsafebrowsing.appspot.com/s/malware.html",
+                    "https://example.com/watch"
+                )
+                .map(|(threat, _)| threat),
+            Some(true)
+        );
+        assert!(engine
+            .check_popup_target("https://github.com/rust-lang", "https://example.com/watch")
+            .is_none());
+
+        engine.set_whitelisted("example.com", true);
+        assert!(engine
+            .check_popup_target("https://popads.net/pop?id=123", "https://example.com/watch")
+            .is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -7,7 +7,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2
 use crate::events::AppEvent;
 use crate::media_bridge::{build_media_bridge_script, RawMediaSnapshot};
 use crate::security::{
-    build_password_bridge_script, build_privacy_shield_script, check_homograph_host,
+    build_password_bridge_script, build_popup_guard_script, build_privacy_shield_script,
+    check_homograph_host,
 };
 use crate::storage::StoredSessionTab;
 use crate::urls::{to_display_url, to_real_url};
@@ -360,6 +361,14 @@ impl BrowserApp {
         }
         let media_script = build_media_bridge_script(&self.bridge_token);
         add_document_created_script_fire_and_forget(wv, &media_script);
+        let popup_guard_script = build_popup_guard_script(&self.bridge_token);
+        add_document_created_script_fire_and_forget(wv, &popup_guard_script);
+        if !self.settings.popup_blocker_enabled {
+            add_document_created_script_fire_and_forget(
+                wv,
+                "window.__feroxPopupGuardEnabled = false;",
+            );
+        }
         if !private {
             let pw_script = build_password_bridge_script(&self.bridge_token);
             add_document_created_script_fire_and_forget(wv, &pw_script);
