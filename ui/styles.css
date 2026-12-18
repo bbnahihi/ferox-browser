@@ -73,6 +73,10 @@ body.theme-light {
   padding: 0;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html, body {
   font-family: var(--font-sans);
   color: var(--text-primary);
