@@ -6,6 +6,10 @@ const t = (key, vars) => window.FEROX_T(state?.settings?.language || "en", key, 
 
 let state = null;
 let omniboxFocused = false;
+let omniboxPopupOpen = false;
+let omniboxIsComposing = false;
+let omniboxLastWasDelete = false;
+let omniboxTypedQuery = "";
 let matchCase = false;
 let lastLang = null;
 let lastBmSignature = "";
@@ -655,18 +659,59 @@ document.querySelector(".nav-bar").addEventListener("mousedown", (e) => {
 });
 
 const omni = dom.omniboxInput;
+function acceptOmniboxInlineCompletion() {
+  if (
+    omniboxFocused &&
+    omni.selectionStart !== null &&
+    omni.selectionEnd !== null &&
+    omni.selectionStart < omni.selectionEnd &&
+    omni.selectionEnd === omni.value.length
+  ) {
+    const len = omni.value.length;
+    omni.setSelectionRange(len, len);
+    omniboxTypedQuery = omni.value;
+    return true;
+  }
+  return false;
+}
+
+omni.addEventListener("compositionstart", () => {
+  omniboxIsComposing = true;
+});
+omni.addEventListener("compositionend", () => {
+  omniboxIsComposing = false;
+  omniboxLastWasDelete = false;
+  omniboxTypedQuery = omni.value;
+  if (omniboxPopupOpen) {
+    send("OmniboxInput", { query: omni.value });
+  }
+});
+omni.addEventListener("beforeinput", (e) => {
+  omniboxLastWasDelete = Boolean(e.inputType && e.inputType.startsWith("delete"));
+});
 omni.addEventListener("focus", () => {
   omniboxFocused = true;
+  omniboxPopupOpen = true;
+  omniboxLastWasDelete = false;
+  omniboxTypedQuery = omni.value;
   send("ChromeFocusChanged", { focused: true });
   omni.setAttribute("aria-expanded", "true");
   omni.select();
   const r = omni.closest(".omnibox-wrap").getBoundingClientRect();
-  send("OpenPopup", { kind: "omnibox", anchor_x: r.left, anchor_y: r.bottom + 4, width: Math.max(420, r.width), height: 280 });
-  send("OmniboxInput", { query: omni.value });
+  send("OpenPopup", {
+    kind: "omnibox",
+    anchor_x: r.left,
+    anchor_y: r.bottom + 4,
+    width: Math.max(420, r.width),
+    height: 280,
+    query: omni.value,
+  });
 });
 omni.addEventListener("blur", () => {
   clearTimeout(omniboxInputTimer);
   omniboxFocused = false;
+  omniboxPopupOpen = false;
+  omniboxIsComposing = false;
   send("ChromeFocusChanged", { focused: false });
   omni.setAttribute("aria-expanded", "false");
   setTimeout(() => {
@@ -674,21 +719,47 @@ omni.addEventListener("blur", () => {
   }, 180);
 });
 omni.addEventListener("input", () => {
+  omniboxTypedQuery = omni.value;
+  if (omniboxIsComposing) return;
   clearTimeout(omniboxInputTimer);
   omniboxInputTimer = setTimeout(() => {
-    send("OmniboxInput", { query: omni.value });
-  }, 45);
+    if (!omniboxPopupOpen && omniboxFocused) {
+      omniboxPopupOpen = true;
+      const r = omni.closest(".omnibox-wrap").getBoundingClientRect();
+      send("OpenPopup", {
+        kind: "omnibox",
+        anchor_x: r.left,
+        anchor_y: r.bottom + 4,
+        width: Math.max(420, r.width),
+        height: 280,
+        query: omni.value,
+      });
+    } else {
+      send("OmniboxInput", { query: omni.value });
+    }
+  }, 16);
 });
 omni.addEventListener("keydown", (e) => {
+  if (e.key === "Backspace" || e.key === "Delete") {
+    omniboxLastWasDelete = true;
+  } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    omniboxLastWasDelete = false;
+  }
   if (e.key === "ArrowDown") {
     e.preventDefault();
     send("OmniboxMove", { delta: 1 });
   } else if (e.key === "ArrowUp") {
     e.preventDefault();
     send("OmniboxMove", { delta: -1 });
+  } else if (e.key === "Tab" && omniboxPopupOpen) {
+    e.preventDefault();
+    if (!acceptOmniboxInlineCompletion()) {
+      send("OmniboxMove", { delta: e.shiftKey ? -1 : 1 });
+    }
   } else if (e.key === "Enter") {
     e.preventDefault();
     clearTimeout(omniboxInputTimer);
+    omniboxPopupOpen = false;
     send("OmniboxSubmit", { input: omni.value });
     omni.blur();
   } else if (e.ctrlKey && e.shiftKey && (e.key === "V" || e.key === "v")) {
@@ -698,14 +769,16 @@ omni.addEventListener("keydown", (e) => {
       const clean = (txt || "").trim();
       if (clean) {
         omni.value = clean;
+        omniboxPopupOpen = false;
         send("Navigate", { input: clean });
         omni.blur();
       }
     }).catch(() => {});
   } else if (e.key === "Escape") {
     clearTimeout(omniboxInputTimer);
+    omniboxPopupOpen = false;
     const activeTab = state?.tabs?.find((x) => x.id === state.active_tab_id);
-    if (activeTab) omni.value = activeTab.display_url ?? activeTab.url ?? "";
+    if (activeTab) omni.value = activeTab.display_url === "ferox://newtab" ? "" : (activeTab.display_url ?? activeTab.url ?? "");
     send("ClosePopup");
     omni.blur();
   }
@@ -783,13 +856,34 @@ window.chrome.webview.addEventListener("message", (ev) => {
     omni.focus();
     omni.select();
   }
+  if (msg.type === "OmniboxInlineHint" && omniboxFocused) {
+    const p = msg.payload || {};
+    if (p.preview_url) {
+      omni.value = p.preview_url;
+      const len = omni.value.length;
+      omni.setSelectionRange(len, len);
+    } else if (
+      p.completion &&
+      !omniboxIsComposing &&
+      !omniboxLastWasDelete &&
+      p.query === omni.value &&
+      omni.selectionStart === omni.value.length &&
+      omni.selectionEnd === omni.value.length
+    ) {
+      const q = p.query;
+      const comp = p.completion;
+      if (comp.length > q.length && comp.toLowerCase().startsWith(q.toLowerCase())) {
+        omni.value = q + comp.slice(q.length);
+        omni.setSelectionRange(q.length, omni.value.length);
+      }
+    }
+  }
   if (msg.type === "EscapeChrome") {
     clearTimeout(omniboxInputTimer);
+    omniboxPopupOpen = false;
     const activeTab = state?.tabs?.find((x) => x.id === state.active_tab_id);
-    if (activeTab && !omniboxFocused) {
-      omni.value = activeTab.display_url ?? activeTab.url ?? "";
-    } else if (activeTab) {
-      omni.value = activeTab.display_url ?? activeTab.url ?? "";
+    if (activeTab) {
+      omni.value = activeTab.display_url === "ferox://newtab" ? "" : (activeTab.display_url ?? activeTab.url ?? "");
     }
     send("ClosePopup");
     omni.blur();

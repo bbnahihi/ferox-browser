@@ -10,7 +10,8 @@ use crate::ipc::{DownloadItem, HostEvent, UiCommand, UpdateStatusInfo};
 use crate::media_bridge::{build_enter_miniplayer_script, build_set_pinned_script};
 use crate::os_integration::spawn_new_window;
 use crate::security::{
-    assess_download_risk, check_homograph_host, decrypt_secret_dpapi,
+    assess_download_risk, build_fill_password_script, can_autofill_origin, check_homograph_host,
+    decrypt_secret_dpapi,
 };
 use crate::shortcuts::{match_shortcut, BrowserShortcut};
 use crate::storage::ExtensionMeta;
@@ -118,6 +119,53 @@ impl BrowserApp {
                     let w_css = (cw as f64) / self.window.dpi_scale();
                     let top_y = self.window.top_inset_css() + self.full_chrome_height_css() + 6.0;
                     self.open_ui_popup("passwords", (w_css - 370.0).max(12.0), top_y, 330.0, 260.0);
+                }
+            }
+            AppEvent::PasswordAutofillQuery { tab_id, origin } => {
+                let matches_tab = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .is_some_and(|t| !t.is_private && url_origin(&t.url) == origin);
+                if matches_tab {
+                    self.push_autofill_credentials_to_tab(tab_id);
+                }
+            }
+            AppEvent::PasswordAutofillRequest {
+                tab_id,
+                origin,
+                id,
+                auto,
+            } => {
+                if !self.settings.autofill_enabled {
+                    return;
+                }
+                let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+                    return;
+                };
+                let tab_origin = url_origin(&tab.url);
+                if tab.is_private || tab_origin.is_empty() || tab_origin != origin {
+                    return;
+                }
+                let Some(item) = self.storage.get_saved_password_by_id(id) else {
+                    return;
+                };
+                let allowed = if auto {
+                    let secure_origin = tab_origin.starts_with("https://")
+                        || tab_origin.starts_with("http://localhost")
+                        || tab_origin.starts_with("http://127.0.0.1");
+                    secure_origin && tab_origin == item.origin
+                } else {
+                    can_autofill_origin(&tab_origin, &item.origin)
+                };
+                if !allowed {
+                    return;
+                }
+                if let Ok(pw) = decrypt_secret_dpapi(&item.password_enc) {
+                    if let Some(wv) = &tab.webview {
+                        let script = build_fill_password_script(&item.username, &pw, auto);
+                        execute_script(wv, &script);
+                    }
                 }
             }
             AppEvent::TabNavStarting { tab_id, url } => self.on_tab_nav_starting(tab_id, &url),
@@ -680,7 +728,7 @@ impl BrowserApp {
         if self
             .pending_password_save
             .as_ref()
-            .is_some_and(|p| p.tab_id == tab_id && url_origin(&display) != p.origin)
+            .is_some_and(|p| p.tab_id == tab_id && !can_autofill_origin(&url_origin(&display), &p.origin))
         {
             self.pending_password_save = None;
         }
@@ -773,6 +821,9 @@ impl BrowserApp {
         if let Some(page) = internal_page_name(&display) {
             self.push_internal_page_data(tab_id, &page);
         } else {
+            if !is_priv {
+                self.push_autofill_credentials_to_tab(tab_id);
+            }
             if let Some(wv) = self
                 .tabs
                 .iter()

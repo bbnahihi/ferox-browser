@@ -633,7 +633,10 @@ function renderPasswordsPopup(state) {
         : creds.map((c) => `
           <div class="card" style="padding:8px 10px;display:flex;align-items:center;gap:8px;">
             <div style="flex:1;min-width:0;">
-              <div class="row-title">${esc(c.username || c.origin)}</div>
+              <div class="row-title" style="display:flex;align-items:center;gap:6px;">
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(c.username || c.origin)}</span>
+                ${c.exact === false ? `<span class="badge" style="font-size:10px;padding:1px 6px;">${esc(t("pwSubdomainMatch"))}</span>` : ""}
+              </div>
               <div class="row-meta">${esc(c.origin)}</div>
             </div>
             <button type="button" class="btn-sm" data-pw-fill="${c.id}">${esc(t("pwFillBtn"))}</button>

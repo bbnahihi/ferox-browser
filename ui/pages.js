@@ -139,15 +139,18 @@ function renderNewTab(data) {
         </div>
       </div>
 
-      <form id="ntForm" class="newtab-search">
-        <span aria-hidden="true" style="display:flex;color:var(--text-muted);">${ICONS.search}</span>
-        <input id="ntInput" type="text" autofocus
-               aria-label="${esc(t("omniboxLabel"))}"
-               placeholder="${esc(t("omniboxPlaceholder"))}" />
-        <button type="submit" class="btn btn-primary" style="height:30px;border-radius:999px;">
-          ${esc(t("go"))}
-        </button>
-      </form>
+      <div class="nt-search-wrap">
+        <form id="ntForm" class="newtab-search">
+          <span aria-hidden="true" style="display:flex;color:var(--text-muted);">${ICONS.search}</span>
+          <input id="ntInput" type="text" autofocus autocomplete="off" spellcheck="false"
+                 aria-label="${esc(t("omniboxLabel"))}"
+                 placeholder="${esc(t("omniboxPlaceholder"))}" />
+          <button type="submit" class="btn btn-primary" style="height:30px;border-radius:999px;">
+            ${esc(t("go"))}
+          </button>
+        </form>
+        <div id="ntSuggest" class="nt-suggest" role="listbox" hidden></div>
+      </div>
 
       <h2 class="section-heading" style="font-size:13px;color:var(--text-secondary);">
         <span>${esc(t("newtabShortcuts"))}</span>
@@ -178,13 +181,175 @@ function renderNewTab(data) {
     });
   });
 
+  const ntInput = document.getElementById("ntInput");
+  const ntSuggest = document.getElementById("ntSuggest");
+  const ntHistory = Array.isArray(data.history) ? data.history : [];
+  const ntBookmarks = Array.isArray(data.bookmarks) ? data.bookmarks : [];
+  const ntPoolMap = new Map();
+  const normNtUrl = (raw) => {
+    try {
+      const u = new URL(raw);
+      if (u.protocol === "http:" || u.protocol === "https:") {
+        return `${u.protocol}//${u.host.toLowerCase()}${u.pathname === "/" && !u.search && !u.hash ? "" : u.pathname}${u.search}${u.hash}`;
+      }
+    } catch {}
+    return String(raw || "").trim().toLowerCase().replace(/\/+$/, "");
+  };
+  ntBookmarks.forEach((b) => {
+    if (!b?.url) return;
+    ntPoolMap.set(normNtUrl(b.url), {
+      kind: "bookmark",
+      title: b.title || b.url,
+      url: b.url,
+      visits: 1,
+      ts: b.created_at || 0,
+      bm: true,
+    });
+  });
+  ntHistory.forEach((h) => {
+    if (!h?.url) return;
+    const key = normNtUrl(h.url);
+    const prev = ntPoolMap.get(key);
+    if (prev) {
+      prev.visits = Math.max(prev.visits, h.visit_count || 1);
+      prev.ts = Math.max(prev.ts, h.visited_at || 0);
+      if (!prev.title && h.title) prev.title = h.title;
+    } else {
+      ntPoolMap.set(key, {
+        kind: "history",
+        title: h.title || h.url,
+        url: h.url,
+        visits: h.visit_count || 1,
+        ts: h.visited_at || 0,
+        bm: false,
+      });
+    }
+  });
+  const ntPool = Array.from(ntPoolMap.values());
+  let ntItems = [];
+  let ntSelected = -1;
+
+  const hlNt = (text, q) => {
+    const src = String(text || "");
+    const toks = Array.from(new Set(String(q || "").trim().split(/\s+/).filter(Boolean)));
+    if (!toks.length || !src) return esc(src);
+    const pat = toks.sort((a, b) => b.length - a.length).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+    return src.replace(new RegExp(`(${pat})`, "ig"), (m) => `<mark class="omni-match">${esc(m)}</mark>`);
+  };
+
+  const rankNtSuggestions = (rawQ) => {
+    const q = String(rawQ || "").trim().toLowerCase();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    const scored = [];
+    for (const item of ntPool) {
+      const ul = item.url.toLowerCase();
+      const tl = item.title.toLowerCase();
+      if (tokens.length > 0 && !tokens.every((tok) => ul.includes(tok) || tl.includes(tok))) {
+        continue;
+      }
+      const noScheme = ul.replace(/^https?:\/\//i, "");
+      const noWww = noScheme.replace(/^www\./i, "");
+      const isRoot = (noWww.split("/")[1] || "") === "";
+      let matchScore = 10;
+      if (q) {
+        if (noWww.startsWith(q) || noScheme.startsWith(q)) matchScore = isRoot ? 160 : 125;
+        else if (noWww.split(".").some((s) => s.startsWith(q))) matchScore = isRoot ? 105 : 85;
+        else if (tl.split(/\s+/).some((w) => w.startsWith(q))) matchScore = 88;
+        else if (noWww.includes(q)) matchScore = isRoot ? 78 : 62;
+        else matchScore = 54;
+      }
+      const ageH = Math.max(0, nowSec - item.ts) / 3600;
+      const recency = ageH <= 1 ? 48 : ageH <= 24 ? 36 : ageH <= 168 ? 22 : ageH <= 720 ? 10 : 3;
+      const frecency = Math.log(Math.max(1, item.visits) + 1) * 26 + recency;
+      scored.push({
+        ...item,
+        score: matchScore + frecency + (item.bm ? 28 : 0) + (isRoot ? 14 : 0),
+      });
+    }
+    scored.sort((a, b) => b.score - a.score || b.visits - a.visits);
+    return scored.slice(0, 7);
+  };
+
+  const paintNtSuggest = (open) => {
+    if (!ntSuggest) return;
+    if (!open) {
+      ntSuggest.hidden = true;
+      ntSelected = -1;
+      return;
+    }
+    const q = ntInput?.value || "";
+    ntItems = rankNtSuggestions(q);
+    if (ntItems.length === 0) {
+      ntSuggest.hidden = true;
+      ntSelected = -1;
+      return;
+    }
+    if (ntSelected >= ntItems.length) ntSelected = -1;
+    ntSuggest.innerHTML = ntItems.map((it, idx) => {
+      const fav = window.FEROX_FAVICON(it.url);
+      const disp = it.url.replace(/^https?:\/\//i, "").replace(/^([^/]+)\/$/, "$1");
+      return `<button type="button" class="omni-row ${idx === ntSelected ? "selected" : ""}" role="option" aria-selected="${idx === ntSelected ? "true" : "false"}" data-nt-idx="${idx}">
+        <span class="omni-ico">${fav ? `<img src="${esc(fav)}" alt="" width="16" height="16" data-nt-fav="1" />` : (it.bm ? ICONS.starFilled : ICONS.clock)}</span>
+        <span class="omni-main">
+          <span class="omni-title">${hlNt(it.title, q)}</span>
+          <span class="omni-url">${hlNt(disp, q)}</span>
+        </span>
+        ${it.bm ? `<span class="omni-kind-star">${ICONS.starFilled}</span>` : (it.visits >= 2 ? `<span class="omni-visits">${esc(t("omniboxVisits", { n: it.visits }))}</span>` : "")}
+      </button>`;
+    }).join("");
+    ntSuggest.hidden = false;
+    ntSuggest.querySelectorAll("img[data-nt-fav]").forEach((img) => {
+      img.addEventListener("error", () => {
+        if (img.parentElement) img.parentElement.innerHTML = ICONS.globe;
+      });
+    });
+    ntSuggest.querySelectorAll("[data-nt-idx]").forEach((btn) => {
+      btn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        const item = ntItems[Number(btn.dataset.ntIdx)];
+        if (item) send("Navigate", { input: item.url });
+      });
+    });
+  };
+
+  if (ntInput) {
+    ntInput.addEventListener("focus", () => {
+      if (ntInput.value.trim() || ntPool.length > 0) paintNtSuggest(true);
+    });
+    ntInput.addEventListener("input", () => {
+      ntSelected = -1;
+      paintNtSuggest(true);
+    });
+    ntInput.addEventListener("blur", () => {
+      setTimeout(() => paintNtSuggest(false), 140);
+    });
+    ntInput.addEventListener("keydown", (e) => {
+      if (ntSuggest.hidden || ntItems.length === 0) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        ntSelected = (ntSelected + 1) % ntItems.length;
+        paintNtSuggest(true);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        ntSelected = ntSelected <= 0 ? ntItems.length - 1 : ntSelected - 1;
+        paintNtSuggest(true);
+      } else if (e.key === "Escape") {
+        paintNtSuggest(false);
+      } else if (e.key === "Enter" && ntSelected >= 0 && ntItems[ntSelected]) {
+        e.preventDefault();
+        send("Navigate", { input: ntItems[ntSelected].url });
+      }
+    });
+  }
+
   if (document.activeElement === document.body) {
-    document.getElementById("ntInput")?.focus();
+    ntInput?.focus();
   }
 
   document.getElementById("ntForm").addEventListener("submit", (e) => {
     e.preventDefault();
-    const val = document.getElementById("ntInput").value.trim();
+    const val = ntInput.value.trim();
     if (val) send("Navigate", { input: val });
   });
   root.querySelectorAll("[data-url]").forEach((b) => {

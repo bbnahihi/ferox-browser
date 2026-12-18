@@ -24,16 +24,23 @@ function captureFocusSelector(container) {
   return null;
 }
 
-function renderPopup(kind, state, adblock, suggestions, selectedIdx = null) {
+let omniboxPopupWidth = 520;
+let omniboxQuery = "";
+
+function renderPopup(kind, state, adblock, suggestions, selectedIdx = null, query = "", popupWidth = null) {
   const focusSel = currentKind === kind ? captureFocusSelector(root) : null;
   currentKind = kind;
   lastState = state;
   lastAdblock = adblock;
+  if (typeof popupWidth === "number" && popupWidth >= 320) {
+    omniboxPopupWidth = popupWidth;
+  }
   window.__feroxFaviconCache = state?.favicon_cache || {};
   window.FEROX_APPLY_APPEARANCE(state.settings);
 
   if (kind === "omnibox") {
-    renderOmnibox(suggestions, selectedIdx);
+    omniboxQuery = query || "";
+    renderOmnibox(suggestions, selectedIdx, omniboxQuery);
   } else if (kind === "palette") {
     renderCommandPalette(state);
   } else if (kind === "workspaces") {
@@ -67,46 +74,118 @@ function renderPopup(kind, state, adblock, suggestions, selectedIdx = null) {
   }
 }
 
-function renderOmnibox(suggestions, selectedIdx) {
+function cleanDisplayUrl(raw) {
+  if (!raw) return "";
+  const stripped = raw.replace(/^https?:\/\//i, "");
+  return stripped.replace(/^([^/]+)\/$/, "$1");
+}
+
+function highlightMatch(text, query) {
+  const src = String(text || "");
+  const q = String(query || "").trim();
+  if (!q || !src) return esc(src);
+  const tokens = Array.from(new Set(q.split(/\s+/).filter(Boolean)));
+  if (tokens.length === 0) return esc(src);
+  const pattern = tokens
+    .sort((a, b) => b.length - a.length)
+    .map((tok) => tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+  const re = new RegExp(`(${pattern})`, "ig");
+  let out = "";
+  let last = 0;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    if (m.index > last) out += esc(src.slice(last, m.index));
+    out += `<mark class="omni-match">${esc(m[0])}</mark>`;
+    last = m.index + m[0].length;
+    if (m[0].length === 0) break;
+  }
+  if (last < src.length) out += esc(src.slice(last));
+  return out || esc(src);
+}
+
+function renderOmniboxIcon(s) {
+  const fallback = s.kind === "tab"
+    ? ICONS.arrowRight
+    : s.kind === "bookmark"
+    ? ICONS.starFilled
+    : s.kind === "history"
+    ? ICONS.clock
+    : s.kind === "internal"
+    ? ICONS.bolt
+    : ICONS.search;
+  if (s.kind === "history" || s.kind === "bookmark" || s.kind === "tab") {
+    const fav = window.FEROX_FAVICON(s.url);
+    if (fav) {
+      return `<span class="omni-ico"><img src="${esc(fav)}" alt="" width="16" height="16" data-omni-fav="1" /></span>`;
+    }
+  }
+  return `<span class="omni-ico">${fallback}</span>`;
+}
+
+function renderOmnibox(suggestions, selectedIdx, query = omniboxQuery) {
   if (!suggestions || suggestions.length === 0) {
     root.innerHTML = `<div class="row-meta" style="padding:12px;">${esc(t("omniboxEmpty"))}</div>`;
-    send("ResizePopup", { width: 520, height: 64 });
+    send("ResizePopup", { width: omniboxPopupWidth, height: 64 });
     return;
   }
-  root.innerHTML = `<div role="listbox">${suggestions.map((s, idx) => {
-    const icon = s.kind === "tab"
-      ? ICONS.arrowRight
-      : s.kind === "bookmark"
-      ? ICONS.starFilled
-      : s.kind === "history"
-      ? ICONS.clock
-      : s.kind === "internal"
-      ? ICONS.bolt
-      : ICONS.search;
+  root.innerHTML = `<div class="omni-list" role="listbox">${suggestions.map((s, idx) => {
     const isSel = idx === selectedIdx;
+    const isSearch = s.kind === "search";
+    const dispUrl = isSearch ? "" : cleanDisplayUrl(s.url);
+    const visitsBadge = s.kind === "history" && s.visit_count && s.visit_count >= 2
+      ? `<span class="omni-visits">${esc(t("omniboxVisits", { n: s.visit_count }))}</span>`
+      : "";
     const badge = s.kind === "tab"
       ? `<span class="badge" style="flex-shrink:0;">${esc(s.workspace_name || t("paletteSwitchTab"))}</span>`
+      : s.kind === "bookmark"
+      ? `<span class="omni-kind-star" title="${esc(t("bookmarks"))}">${ICONS.starFilled}</span>`
+      : visitsBadge;
+    const delBtn = s.kind === "history" && s.history_id
+      ? `<button type="button" class="omni-del-btn" data-del-hist="${s.history_id}" title="${esc(t("omniboxRemoveHistory"))}" aria-label="${esc(t("omniboxRemoveHistory"))}">${ICONS.close}</button>`
       : "";
-    return `<button type="button" class="menu-item ${isSel ? "selected" : ""}" role="option" aria-selected="${isSel ? "true" : "false"}" data-url="${esc(s.url)}" data-tab-id="${s.tab_id || ""}">
-      <span class="menu-item-label" style="flex:1;">
-        ${icon}
-        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.title)}</span>
-      </span>
+    return `<div class="omni-row ${isSel ? "selected" : ""}" role="option" aria-selected="${isSel ? "true" : "false"}" data-omni-idx="${idx}" data-url="${esc(s.url)}" data-tab-id="${s.tab_id || ""}">
+      ${renderOmniboxIcon(s)}
+      <div class="omni-main">
+        <div class="omni-title">${highlightMatch(s.title || s.url, query)}</div>
+        ${dispUrl ? `<div class="omni-url">${highlightMatch(dispUrl, query)}</div>` : ""}
+      </div>
       ${badge}
-      <span class="menu-shortcut" style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.url)}</span>
-    </button>`;
+      ${delBtn}
+    </div>`;
   }).join("")}</div>`;
-  root.querySelectorAll("button[data-url]").forEach((b) => {
-    b.addEventListener("mousedown", (e) => {
+
+  root.querySelectorAll("img[data-omni-fav]").forEach((img) => {
+    img.addEventListener("error", () => {
+      const wrap = img.parentElement;
+      if (wrap) wrap.innerHTML = ICONS.globe;
+    });
+  });
+
+  root.querySelectorAll("[data-del-hist]").forEach((btn) => {
+    btn.addEventListener("mousedown", (e) => {
       e.preventDefault();
-      if (b.dataset.tabId) {
-        send("SwitchTab", { tab_id: Number(b.dataset.tabId) });
+      e.stopPropagation();
+      const id = Number(btn.dataset.delHist);
+      if (id > 0) send("DeleteHistoryItem", { id });
+    });
+  });
+
+  root.querySelectorAll(".omni-row[data-url]").forEach((row) => {
+    row.addEventListener("mousedown", (e) => {
+      if (e.target.closest("[data-del-hist]")) return;
+      e.preventDefault();
+      if (row.dataset.tabId) {
+        send("SwitchTab", { tab_id: Number(row.dataset.tabId) });
       } else {
-        send("Navigate", { input: b.dataset.url });
+        send("Navigate", { input: row.dataset.url });
       }
     });
   });
-  send("ResizePopup", { width: 560, height: Math.min(360, suggestions.length * 40 + 24) });
+
+  root.querySelector(".omni-row.selected")?.scrollIntoView({ block: "nearest" });
+  const rowH = 46;
+  send("ResizePopup", { width: omniboxPopupWidth, height: Math.min(420, suggestions.length * rowH + 18) });
 }
 
 function renderSiteInfoPopup(state, ab) {
@@ -467,12 +546,22 @@ window.chrome.webview.addEventListener("message", (ev) => {
   if (!msg || !msg.type) return;
   if (msg.type === "PopupMode") {
     const p = msg.payload;
-    renderPopup(p.kind, p.state, p.adblock, p.suggestions, null);
-    root.classList.remove("popup-enter");
-    void root.offsetWidth;
-    root.classList.add("popup-enter");
+    const kindChanged = currentKind !== p.kind;
+    renderPopup(p.kind, p.state, p.adblock, p.suggestions, null, p.query || "", p.popup_width ?? null);
+    if (kindChanged || p.kind !== "omnibox") {
+      root.classList.remove("popup-enter");
+      void root.offsetWidth;
+      root.classList.add("popup-enter");
+    }
   } else if (msg.type === "OmniboxSuggestions" && currentKind === "omnibox") {
-    renderOmnibox(msg.payload.items, msg.payload.selected);
+    const p = msg.payload;
+    if (typeof p.popup_width === "number" && p.popup_width >= 320) {
+      omniboxPopupWidth = p.popup_width;
+    }
+    if (typeof p.query === "string") {
+      omniboxQuery = p.query;
+    }
+    renderOmnibox(p.items, p.selected, omniboxQuery);
   } else if (
     msg.type === "StateUpdate" &&
     currentKind &&

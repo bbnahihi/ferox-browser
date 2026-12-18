@@ -39,30 +39,68 @@ fn build_fts_query(query: &str) -> Option<String> {
 }
 
 impl Storage {
-    fn query_fts_or_like<T, F>(
+    fn query_fts_or_like<T, F, I, H>(
         &self,
         query: &str,
         limit: usize,
-        fts_sql: &str,
-        like_sql: &str,
+        sql: (&str, &str),
         mapper: F,
+        id_of: I,
+        matches_tokens: H,
     ) -> Result<Vec<T>>
     where
         F: Fn(&Row<'_>) -> Result<T>,
+        I: Fn(&T) -> i64,
+        H: Fn(&T, &[String]) -> bool,
     {
+        let (fts_sql, like_sql) = sql;
+        let mut items = Vec::new();
+        let mut seen_ids = std::collections::HashSet::new();
+
         if let Some(fts_query) = build_fts_query(query) {
             if let Ok(mut stmt) = self.conn.prepare_cached(fts_sql) {
                 if let Ok(rows) = stmt.query_map(params![fts_query, limit as i64], &mapper) {
-                    if let Ok(items) = rows.collect::<Result<Vec<T>>>() {
-                        return Ok(items);
+                    if let Ok(fts_items) = rows.collect::<Result<Vec<T>>>() {
+                        for item in fts_items {
+                            if seen_ids.insert(id_of(&item)) {
+                                items.push(item);
+                            }
+                        }
                     }
                 }
             }
         }
-        let pattern = format!("%{}%", query.trim());
-        let mut stmt = self.conn.prepare_cached(like_sql)?;
-        let rows = stmt.query_map(params![pattern, limit as i64], &mapper)?;
-        rows.collect()
+
+        let trimmed = query.trim();
+        if items.len() < limit && !trimmed.is_empty() {
+            let tokens: Vec<String> = trimmed
+                .split_whitespace()
+                .map(|t| t.to_ascii_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect();
+            let like_seed = tokens.first().map(|s| s.as_str()).unwrap_or(trimmed);
+            let pattern = format!("%{}%", like_seed);
+            let fetch_limit = ((limit - items.len()) * 3).max(limit) as i64;
+            let mut stmt = self.conn.prepare_cached(like_sql)?;
+            let rows = stmt.query_map(params![pattern, fetch_limit], &mapper)?;
+            for item in rows.flatten() {
+                if items.len() >= limit {
+                    break;
+                }
+                if !tokens.is_empty() && !matches_tokens(&item, &tokens) {
+                    continue;
+                }
+                if seen_ids.insert(id_of(&item)) {
+                    items.push(item);
+                }
+            }
+        } else if items.is_empty() && trimmed.is_empty() {
+            let pattern = "%".to_string();
+            let mut stmt = self.conn.prepare_cached(like_sql)?;
+            let rows = stmt.query_map(params![pattern, limit as i64], &mapper)?;
+            return rows.collect();
+        }
+        Ok(items)
     }
 
     pub fn record_history(&self, url: &str, title: &str) -> Result<()> {
@@ -113,18 +151,55 @@ impl Storage {
         self.query_fts_or_like(
             query,
             limit,
-            "SELECT h.id, h.title, h.url, h.visit_count, h.visited_at
-             FROM history_fts
-             JOIN history h ON h.id = history_fts.rowid
-             WHERE history_fts MATCH ?1
-             ORDER BY bm25(history_fts, 2.0, 1.0), h.visit_count DESC, h.visited_at DESC
-             LIMIT ?2",
-            "SELECT id, title, url, visit_count, visited_at FROM history
-             WHERE url LIKE ?1 OR title LIKE ?1
-             ORDER BY visit_count DESC, visited_at DESC LIMIT ?2",
+            (
+                "SELECT h.id, h.title, h.url, h.visit_count, h.visited_at
+                 FROM history_fts
+                 JOIN history h ON h.id = history_fts.rowid
+                 WHERE history_fts MATCH ?1
+                 ORDER BY bm25(history_fts, 2.0, 1.0), h.visit_count DESC, h.visited_at DESC
+                 LIMIT ?2",
+                "SELECT id, title, url, visit_count, visited_at FROM history
+                 WHERE url LIKE ?1 OR title LIKE ?1
+                 ORDER BY visit_count DESC, visited_at DESC LIMIT ?2",
+            ),
             map_history_row,
+            |item| item.id,
+            |item, tokens| {
+                let u = item.url.to_ascii_lowercase();
+                let t = item.title.to_ascii_lowercase();
+                tokens.iter().all(|tok| u.contains(tok) || t.contains(tok))
+            },
         )
         .unwrap_or_default()
+    }
+
+    pub fn list_omnibox_history_candidates(&self, query: &str, limit: usize) -> Vec<HistoryItem> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        if !query.trim().is_empty() {
+            return self.search_history(query, limit);
+        }
+        let half = limit.div_ceil(2).max(1) as i64;
+        let mut stmt = match self.conn.prepare_cached(
+            "SELECT id, title, url, visit_count, visited_at FROM (
+                SELECT id, title, url, visit_count, visited_at FROM (
+                    SELECT id, title, url, visit_count, visited_at FROM history ORDER BY visited_at DESC LIMIT ?1
+                )
+                UNION
+                SELECT id, title, url, visit_count, visited_at FROM (
+                    SELECT id, title, url, visit_count, visited_at FROM history ORDER BY visit_count DESC, visited_at DESC LIMIT ?1
+                )
+            ) ORDER BY visited_at DESC LIMIT ?2",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = match stmt.query_map(params![half, limit as i64], map_history_row) {
+            Ok(r) => r,
+            Err(_) => return Vec::new(),
+        };
+        rows.filter_map(|r| r.ok()).collect()
     }
 
     pub fn delete_history_item(&self, id: i64) -> Result<()> {
@@ -156,16 +231,27 @@ impl Storage {
         self.query_fts_or_like(
             query,
             limit,
-            "SELECT b.id, b.title, b.url, b.folder, b.created_at
-             FROM bookmarks_fts
-             JOIN bookmarks b ON b.id = bookmarks_fts.rowid
-             WHERE bookmarks_fts MATCH ?1
-             ORDER BY bm25(bookmarks_fts, 2.0, 1.0, 0.5), b.id DESC
-             LIMIT ?2",
-            "SELECT id, title, url, folder, created_at FROM bookmarks
-             WHERE title LIKE ?1 OR url LIKE ?1 OR folder LIKE ?1
-             ORDER BY id DESC LIMIT ?2",
+            (
+                "SELECT b.id, b.title, b.url, b.folder, b.created_at
+                 FROM bookmarks_fts
+                 JOIN bookmarks b ON b.id = bookmarks_fts.rowid
+                 WHERE bookmarks_fts MATCH ?1
+                 ORDER BY bm25(bookmarks_fts, 2.0, 1.0, 0.5), b.id DESC
+                 LIMIT ?2",
+                "SELECT id, title, url, folder, created_at FROM bookmarks
+                 WHERE title LIKE ?1 OR url LIKE ?1 OR folder LIKE ?1
+                 ORDER BY id DESC LIMIT ?2",
+            ),
             map_bookmark_row,
+            |item| item.id,
+            |item, tokens| {
+                let u = item.url.to_ascii_lowercase();
+                let t = item.title.to_ascii_lowercase();
+                let f = item.folder.to_ascii_lowercase();
+                tokens
+                    .iter()
+                    .all(|tok| u.contains(tok) || t.contains(tok) || f.contains(tok))
+            },
         )
     }
 

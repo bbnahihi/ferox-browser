@@ -554,6 +554,95 @@ pub fn normalize_password_origin(raw: &str) -> Option<String> {
     }
 }
 
+const MULTI_TENANT_HOST_SUFFIXES: &[&str] = &[
+    "github.io",
+    "gitlab.io",
+    "netlify.app",
+    "vercel.app",
+    "pages.dev",
+    "herokuapp.com",
+    "appspot.com",
+    "firebaseapp.com",
+    "web.app",
+    "blogspot.com",
+    "wordpress.com",
+    "azurewebsites.net",
+    "cloudfront.net",
+    "amazonaws.com",
+    "workers.dev",
+];
+
+const TWO_PART_CCTLD_SUFFIXES: &[&str] = &[
+    "co.uk", "org.uk", "ac.uk", "gov.uk",
+    "com.vn", "net.vn", "org.vn", "edu.vn", "gov.vn",
+    "com.au", "net.au", "org.au",
+    "co.jp", "ne.jp", "or.jp", "ac.jp",
+    "com.cn", "net.cn", "org.cn",
+    "com.tw", "com.br", "com.sg", "co.kr", "com.in", "com.hk", "com.mx", "co.nz",
+];
+
+pub fn registrable_site_key(origin_or_url: &str) -> Option<String> {
+    let parsed = Url::parse(origin_or_url.trim()).ok()?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let host = parsed
+        .host_str()?
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.parse::<Ipv4Addr>().is_ok()
+        || host.parse::<Ipv6Addr>().is_ok()
+    {
+        return None;
+    }
+    let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
+    if labels.len() < 2 {
+        return None;
+    }
+    let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
+    if MULTI_TENANT_HOST_SUFFIXES.contains(&last_two.as_str()) {
+        return None;
+    }
+    if TWO_PART_CCTLD_SUFFIXES.contains(&last_two.as_str()) {
+        if labels.len() >= 3 {
+            return Some(format!(
+                "{}.{}.{}",
+                labels[labels.len() - 3],
+                labels[labels.len() - 2],
+                labels[labels.len() - 1]
+            ));
+        }
+        return None;
+    }
+    Some(last_two)
+}
+
+pub fn can_autofill_origin(page_origin: &str, cred_origin: &str) -> bool {
+    if page_origin.is_empty() || cred_origin.is_empty() {
+        return false;
+    }
+    if page_origin.eq_ignore_ascii_case(cred_origin) {
+        return true;
+    }
+    if !page_origin.starts_with("https://") || !cred_origin.starts_with("https://") {
+        return false;
+    }
+    match (
+        registrable_site_key(page_origin),
+        registrable_site_key(cred_origin),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
 pub fn encrypt_secret_dpapi(plaintext: &str) -> Result<String, String> {
     let bytes = plaintext.as_bytes();
     let in_blob = CRYPT_INTEGER_BLOB {
@@ -986,24 +1075,69 @@ pub fn format_passwords_csv(items: &[PortablePasswordRecord]) -> String {
     out
 }
 
-pub fn build_fill_password_script(username: &str, password: &str) -> String {
+pub fn build_fill_password_script(username: &str, password: &str, is_auto: bool) -> String {
     let u_json = serde_json::to_string(username).unwrap_or_else(|_| "\"\"".to_string());
     let p_json = serde_json::to_string(password).unwrap_or_else(|_| "\"\"".to_string());
+    let auto_js = if is_auto { "true" } else { "false" };
     format!(
         r#"(() => {{
   const U = {u_json};
   const P = {p_json};
+  const IS_AUTO = {auto_js};
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  function flashField(el) {{
+    try {{
+      const prevShadow = el.style.boxShadow;
+      const prevTrans = el.style.transition;
+      el.style.transition = 'box-shadow 180ms ease';
+      el.style.boxShadow = '0 0 0 2px rgba(59,130,246,0.45)';
+      setTimeout(() => {{
+        try {{
+          el.style.boxShadow = prevShadow;
+          el.style.transition = prevTrans;
+        }} catch (_) {{}}
+      }}, 650);
+    }} catch (_) {{}}
+  }}
   function setVal(el, v) {{
     if (!el) return;
+    const prev = el.value;
     if (setter) setter.call(el, v); else el.value = v;
-    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+    if (el._valueTracker && typeof el._valueTracker.setValue === 'function') {{
+      el._valueTracker.setValue(prev);
+    }}
+    try {{
+      el.dispatchEvent(new InputEvent('input', {{ bubbles: true, composed: true, inputType: 'insertText', data: v }}));
+    }} catch (_) {{
+      el.dispatchEvent(new Event('input', {{ bubbles: true, composed: true }}));
+    }}
+    el.dispatchEvent(new Event('change', {{ bubbles: true, composed: true }}));
+    flashField(el);
   }}
   function isVis(el) {{
-    if (!el || el.disabled || el.type === 'hidden') return false;
+    if (!el || el.disabled || el.readOnly || el.type === 'hidden') return false;
     const st = getComputedStyle(el);
-    return st.display !== 'none' && st.visibility !== 'hidden';
+    if (st.display === 'none' || st.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    if (r && (r.width <= 0 || r.height <= 0)) return false;
+    return true;
+  }}
+  function scoreUsernameInput(el) {{
+    if (!isVis(el)) return -1;
+    const t = (el.type || 'text').toLowerCase();
+    if (t !== 'email' && t !== 'text' && t !== 'tel') return -1;
+    if ((el.getAttribute('role') || '').toLowerCase() === 'searchbox') return -1;
+    if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') return -1;
+    const meta = [el.name, el.id, el.placeholder, el.getAttribute('aria-label'), el.autocomplete]
+      .filter(Boolean).join(' ').toLowerCase();
+    if (/search|query|filter|captcha|otp|totp|2fa|coupon|promo|tìm kiếm/.test(meta)) return -1;
+    let score = 0;
+    const ac = (el.autocomplete || '').toLowerCase();
+    if (ac.includes('username') || ac.includes('email')) score += 100;
+    if (t === 'email') score += 70;
+    if (/user|email|e-mail|login|account|identifier|phone|mobile|signin|tài khoản/.test(meta)) score += 50;
+    if (t === 'text' || t === 'tel') score += 10;
+    return score;
   }}
   function querySelectorAllDeep(root, sel) {{
     const out = [];
@@ -1021,33 +1155,71 @@ pub fn build_fill_password_script(username: &str, password: &str) -> String {
     walk(root || document);
     return out;
   }}
-  const pws = querySelectorAllDeep(document, 'input[type="password"]').filter(isVis);
-  const targetPw = pws[0] || querySelectorAllDeep(document, 'input[type="password"]')[0];
+  const activeHint = (window.__feroxPwActiveInput && window.__feroxPwActiveInput.isConnected && isVis(window.__feroxPwActiveInput))
+    ? window.__feroxPwActiveInput
+    : (document.activeElement && document.activeElement.tagName === 'INPUT' && isVis(document.activeElement) ? document.activeElement : null);
+  let targetPw = null;
+  if (activeHint && (activeHint.type || '').toLowerCase() === 'password') {{
+    targetPw = activeHint;
+  }} else if (activeHint) {{
+    const activeScope = activeHint.form || activeHint.getRootNode?.() || document;
+    const scopedPws = querySelectorAllDeep(activeScope, 'input[type="password"]').filter(isVis);
+    if (scopedPws.length > 0) targetPw = scopedPws[0];
+  }}
+  const visPws = querySelectorAllDeep(document, 'input[type="password"]').filter(isVis);
   if (!targetPw) {{
-    if (!U) return false;
-    const userInputs = querySelectorAllDeep(document, 'input[type="email"], input[type="text"], input:not([type]), input[type="tel"]').filter(isVis);
-    if (!userInputs[0]) return false;
-    setVal(userInputs[0], U);
+    targetPw = visPws[0] || querySelectorAllDeep(document, 'input[type="password"]')[0] || null;
+  }}
+  if (!targetPw || !isVis(targetPw)) {{
+    if (IS_AUTO || !U) return false;
+    let bestEl = (activeHint && scoreUsernameInput(activeHint) >= 0) ? activeHint : null;
+    if (!bestEl) {{
+      const candidates = querySelectorAllDeep(document, 'input[type="email"], input[type="text"], input:not([type]), input[type="tel"]')
+        .map((el) => ({{ el, s: scoreUsernameInput(el) }}))
+        .filter((x) => x.s >= 50)
+        .sort((a, b) => b.s - a.s);
+      bestEl = candidates[0]?.el || querySelectorAllDeep(document, 'input[type="email"], input[type="text"], input:not([type]), input[type="tel"]').find((el) => scoreUsernameInput(el) >= 0) || null;
+    }}
+    if (!bestEl) return false;
+    setVal(bestEl, U);
+    if (window.__feroxPwMarkFilled) window.__feroxPwMarkFilled(null, bestEl, U, '');
     return true;
   }}
+  const scope = targetPw.form || targetPw.getRootNode?.() || document;
+  const scopeVisPws = querySelectorAllDeep(scope, 'input[type="password"]').filter(isVis);
+  if (IS_AUTO) {{
+    const pwAc = (targetPw.autocomplete || '').toLowerCase();
+    if (pwAc.includes('new-password') || scopeVisPws.length >= 2 || (targetPw.value && targetPw.value.length > 0)) {{
+      return false;
+    }}
+  }}
+  let filledUserEl = null;
   if (U) {{
-    const scope = targetPw.form || targetPw.getRootNode?.() || document;
     const all = querySelectorAllDeep(scope, 'input');
     const idx = all.indexOf(targetPw);
+    let bestScore = -1;
     for (let i = (idx >= 0 ? idx - 1 : all.length - 1); i >= 0; i--) {{
-      const el = all[i];
-      const t = (el.type || 'text').toLowerCase();
-      if (isVis(el) && (t === 'email' || t === 'text' || t === 'tel')) {{
-        setVal(el, U);
-        break;
+      const cand = all[i];
+      const sc = scoreUsernameInput(cand);
+      if (sc > bestScore) {{
+        bestScore = sc;
+        filledUserEl = cand;
       }}
+    }}
+    if (!filledUserEl && activeHint && activeHint !== targetPw && scoreUsernameInput(activeHint) >= 0) {{
+      filledUserEl = activeHint;
+    }}
+    if (filledUserEl && (!IS_AUTO || !(filledUserEl.value || '').trim())) {{
+      setVal(filledUserEl, U);
     }}
   }}
   setVal(targetPw, P);
+  if (window.__feroxPwMarkFilled) window.__feroxPwMarkFilled(targetPw, filledUserEl, U, P);
   return true;
 }})();"#,
         u_json = u_json,
-        p_json = p_json
+        p_json = p_json,
+        auto_js = auto_js
     )
 }
 
@@ -1304,5 +1476,61 @@ mod tests {
         assert_eq!(semi[0].origin, "https://semi.example.com");
         assert_eq!(semi[0].username, "alice");
         assert_eq!(semi[0].password, "pass");
+    }
+
+    #[test]
+    fn registrable_site_key_and_autofill_origin_rules() {
+        assert_eq!(
+            registrable_site_key("https://login.example.com").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            registrable_site_key("https://mail.corp.com.vn").as_deref(),
+            Some("corp.com.vn")
+        );
+        assert_eq!(
+            registrable_site_key("https://auth.service.co.uk").as_deref(),
+            Some("service.co.uk")
+        );
+        assert!(registrable_site_key("https://user.github.io").is_none());
+        assert!(registrable_site_key("https://127.0.0.1:8080").is_none());
+        assert!(registrable_site_key("http://localhost:3000").is_none());
+
+        assert!(can_autofill_origin(
+            "https://app.example.com",
+            "https://login.example.com"
+        ));
+        assert!(can_autofill_origin(
+            "https://portal.edu.vn",
+            "https://sso.portal.edu.vn"
+        ));
+        assert!(can_autofill_origin(
+            "https://user.github.io",
+            "https://user.github.io"
+        ));
+        assert!(!can_autofill_origin(
+            "https://other.github.io",
+            "https://user.github.io"
+        ));
+        assert!(!can_autofill_origin(
+            "http://app.example.com",
+            "https://login.example.com"
+        ));
+        assert!(!can_autofill_origin(
+            "https://app.example.com",
+            "http://login.example.com"
+        ));
+    }
+
+    #[test]
+    fn fill_password_script_embeds_auto_flag_and_react_tracker() {
+        let manual = build_fill_password_script("alice@ex.com", "p\"ass", false);
+        assert!(manual.contains("const IS_AUTO = false;"));
+        assert!(manual.contains("_valueTracker"));
+        assert!(manual.contains("alice@ex.com"));
+
+        let auto = build_fill_password_script("alice@ex.com", "p\"ass", true);
+        assert!(auto.contains("const IS_AUTO = true;"));
+        assert!(auto.contains("new-password"));
     }
 }

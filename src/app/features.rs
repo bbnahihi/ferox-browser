@@ -314,6 +314,7 @@ impl BrowserApp {
                 let _ = self.storage.save_settings(&self.settings);
                 self.window.set_window_theme(self.settings.theme == "light");
                 self.sync_auxiliary_theme();
+                self.sync_password_autofill_all_tabs();
                 self.update_layout();
                 self.mark_shell_dirty();
                 for page in INTERNAL_PAGES.iter().filter(|p| p.in_omnibox).map(|p| p.slug) {
@@ -645,12 +646,13 @@ impl BrowserApp {
         let active_site_passwords: Vec<SiteCredentialSummary> =
             if !active_is_priv && !origin.is_empty() {
                 self.storage
-                    .list_saved_passwords_for_origin(&origin)
+                    .list_saved_passwords_matching_origin(&origin)
                     .into_iter()
-                    .map(|p| SiteCredentialSummary {
+                    .map(|(p, exact)| SiteCredentialSummary {
                         id: p.id,
                         origin: p.origin,
                         username: p.username,
+                        exact,
                     })
                     .collect()
             } else {
@@ -800,7 +802,13 @@ impl BrowserApp {
             adblock: (page == "adblock" || page == "newtab")
                 .then(|| self.adblock.read().unwrap().snapshot(tab_id, &active_host)),
             extensions: (page == "extensions").then(|| self.extensions_cache.clone()),
-            history: (page == "history").then(|| self.storage.list_history(250)),
+            history: (page == "history" || page == "newtab").then(|| {
+                if page == "newtab" {
+                    self.storage.list_omnibox_history_candidates("", 120)
+                } else {
+                    self.storage.list_history(250)
+                }
+            }),
             bookmarks: (page == "bookmarks" || page == "newtab" || page == "settings")
                 .then(|| self.bookmarks_cache.clone()),
             downloads: (page == "downloads").then(|| self.downloads.clone()),
@@ -1084,7 +1092,10 @@ impl BrowserApp {
                     self.spawn_adblock_rebuild();
                 }
                 self.mark_shell_dirty();
-                if !silent || self.bookmarks_cache.len() != prev_bm_count || summary.merged_passwords > 0 {
+        if !silent || self.bookmarks_cache.len() != prev_bm_count || summary.merged_passwords > 0 {
+                    if summary.merged_passwords > 0 {
+                        self.sync_password_autofill_all_tabs();
+                    }
                     for page in ["settings", "bookmarks", "passwords", "adblock"] {
                         self.refresh_open_internal_pages(page);
                     }
@@ -1113,6 +1124,66 @@ impl BrowserApp {
                     self.send_toast(&err, "error");
                 }
             }
+        }
+    }
+
+    pub(super) fn push_autofill_credentials_to_tab(&self, tab_id: u64) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+            return;
+        };
+        if tab.is_private || tab.url.starts_with("ferox://") {
+            return;
+        }
+        let Some(wv) = &tab.webview else {
+            return;
+        };
+        let origin = url_origin(&tab.url);
+        if origin.is_empty() {
+            return;
+        }
+        let enabled = self.settings.autofill_enabled;
+        let items: Vec<serde_json::Value> = if enabled {
+            self.storage
+                .list_saved_passwords_matching_origin(&origin)
+                .into_iter()
+                .map(|(p, exact)| {
+                    serde_json::json!({
+                        "id": p.id,
+                        "origin": p.origin,
+                        "host": extract_host(&p.origin),
+                        "username": p.username,
+                        "exact": exact,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let payload = serde_json::json!({
+            "enabled": enabled,
+            "origin": origin,
+            "lang": self.settings.language,
+            "theme": self.settings.theme,
+            "items": items,
+        });
+        if let Ok(json) = serde_json::to_string(&payload) {
+            let script = format!(
+                "window.__feroxPwSetCredentials && window.__feroxPwSetCredentials({});",
+                json
+            );
+            execute_script(wv, &script);
+        }
+    }
+
+    pub(super) fn sync_password_autofill_all_tabs(&self) {
+        let ids: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|t| !t.is_private && !t.url.starts_with("ferox://") && t.webview.is_some())
+            .map(|t| t.id)
+            .collect();
+        for id in ids {
+            self.push_autofill_credentials_to_tab(id);
         }
     }
 }

@@ -139,6 +139,23 @@ struct PasswordSaveBridgeMsg {
 }
 
 #[derive(serde::Deserialize)]
+struct PasswordQueryBridgeMsg {
+    #[serde(rename = "__feroxPwQuery")]
+    ferox_pw_query: bool,
+    ferox_token: String,
+}
+
+#[derive(serde::Deserialize)]
+struct PasswordFillBridgeMsg {
+    #[serde(rename = "__feroxPwFill")]
+    ferox_pw_fill: bool,
+    ferox_token: String,
+    id: i64,
+    #[serde(default)]
+    auto: bool,
+}
+
+#[derive(serde::Deserialize)]
 struct OpenMiniplayerBridgeMsg {
     #[serde(rename = "__feroxOpenMiniplayer")]
     ferox_open_mp: bool,
@@ -274,6 +291,32 @@ fn attach_tab_message_handler(
                                 origin,
                                 username: msg.username.trim().to_string(),
                                 password: msg.password,
+                            });
+                        }
+                    }
+                } else if let Ok(msg) = serde_json::from_str::<PasswordQueryBridgeMsg>(&json) {
+                    if msg.ferox_pw_query
+                        && constant_time_token_eq(&bridge_token, &msg.ferox_token)
+                    {
+                        let origin = url_origin(&msg_src);
+                        let top_origin = url_origin(&top_src);
+                        if !origin.is_empty() && origin == top_origin && origin.len() <= 512 {
+                            tx.emit(AppEvent::PasswordAutofillQuery { tab_id, origin });
+                        }
+                    }
+                } else if let Ok(msg) = serde_json::from_str::<PasswordFillBridgeMsg>(&json) {
+                    if msg.ferox_pw_fill
+                        && msg.id > 0
+                        && constant_time_token_eq(&bridge_token, &msg.ferox_token)
+                    {
+                        let origin = url_origin(&msg_src);
+                        let top_origin = url_origin(&top_src);
+                        if !origin.is_empty() && origin == top_origin && origin.len() <= 512 {
+                            tx.emit(AppEvent::PasswordAutofillRequest {
+                                tab_id,
+                                origin,
+                                id: msg.id,
+                                auto: msg.auto,
                             });
                         }
                     }

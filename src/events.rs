@@ -217,6 +217,16 @@ pub enum AppEvent {
         username: String,
         password: String,
     },
+    PasswordAutofillQuery {
+        tab_id: u64,
+        origin: String,
+    },
+    PasswordAutofillRequest {
+        tab_id: u64,
+        origin: String,
+        id: i64,
+        auto: bool,
+    },
     OpenTabMiniplayer {
         tab_id: u64,
     },

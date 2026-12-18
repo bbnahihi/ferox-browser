@@ -563,6 +563,43 @@ impl Storage {
         rows.filter_map(|r| r.ok()).collect()
     }
 
+    pub fn list_saved_passwords_matching_origin(&self, origin: &str) -> Vec<(StoredPassword, bool)> {
+        let mut results: Vec<(StoredPassword, bool)> = self
+            .list_saved_passwords_for_origin(origin)
+            .into_iter()
+            .map(|p| (p, true))
+            .collect();
+
+        if origin.starts_with("https://") {
+            if let Some(site_key) = crate::security::registrable_site_key(origin) {
+                let pattern = format!("https://%{}", site_key);
+                if let Ok(mut stmt) = self.conn.prepare_cached(
+                    "SELECT id, origin, username, password_enc, updated_at
+                     FROM saved_passwords
+                     WHERE origin LIKE ?1 AND origin != ?2
+                     ORDER BY updated_at DESC, id DESC",
+                ) {
+                    if let Ok(rows) = stmt.query_map(params![pattern, origin], |row| {
+                        Ok(StoredPassword {
+                            id: row.get(0)?,
+                            origin: row.get(1)?,
+                            username: row.get(2)?,
+                            password_enc: row.get(3)?,
+                            updated_at: row.get(4)?,
+                        })
+                    }) {
+                        for item in rows.flatten() {
+                            if crate::security::can_autofill_origin(origin, &item.origin) {
+                                results.push((item, false));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        results
+    }
+
     pub fn get_saved_password_by_id(&self, id: i64) -> Option<StoredPassword> {
         self.conn
             .prepare_cached(

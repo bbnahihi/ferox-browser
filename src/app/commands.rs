@@ -580,9 +580,17 @@ impl BrowserApp {
                 anchor_y,
                 width,
                 height,
+                query,
             } => {
                 let adj_y = anchor_y + self.window.top_inset_css();
-                self.open_ui_popup(&kind, anchor_x, adj_y, width, height);
+                self.open_ui_popup_with_query(
+                    &kind,
+                    anchor_x,
+                    adj_y,
+                    width,
+                    height,
+                    query.as_deref(),
+                );
             }
             UiCommand::ClosePopup => self.close_popup(),
             UiCommand::ResizePopup { width, height } => {
@@ -594,17 +602,25 @@ impl BrowserApp {
                 }
             }
             UiCommand::OmniboxInput { query } => {
-                let suggestions = self.build_omnibox_suggestions(&query);
+                self.omnibox_last_query = query.clone();
+                let (suggestions, completion) = self.build_omnibox_suggestions_with_completion(&query);
                 self.omnibox_suggestions = suggestions.clone();
                 self.omnibox_selected = None;
                 if let Some(wv) = &self.popup_wv {
                     if let Ok(json) = serde_json::to_string(&HostEvent::OmniboxSuggestions {
                         items: suggestions,
                         selected: None,
+                        query: query.clone(),
+                        popup_width: Some(self.omnibox_popup_width),
                     }) {
                         post_json(wv, &json);
                     }
                 }
+                self.send_chrome_event(&HostEvent::OmniboxInlineHint {
+                    query,
+                    completion,
+                    preview_url: None,
+                });
             }
             UiCommand::OmniboxMove { delta } => {
                 if !self.omnibox_suggestions.is_empty() {
@@ -620,14 +636,25 @@ impl BrowserApp {
                         }
                     };
                     self.omnibox_selected = Some(next);
+                    let preview_url = self
+                        .omnibox_suggestions
+                        .get(next)
+                        .map(|item| item.url.clone());
                     if let Some(wv) = &self.popup_wv {
                         if let Ok(json) = serde_json::to_string(&HostEvent::OmniboxSuggestions {
                             items: self.omnibox_suggestions.clone(),
                             selected: self.omnibox_selected,
+                            query: self.omnibox_last_query.clone(),
+                            popup_width: Some(self.omnibox_popup_width),
                         }) {
                             post_json(wv, &json);
                         }
                     }
+                    self.send_chrome_event(&HostEvent::OmniboxInlineHint {
+                        query: self.omnibox_last_query.clone(),
+                        completion: None,
+                        preview_url,
+                    });
                 }
             }
             UiCommand::OmniboxSubmit { input } => {
@@ -825,10 +852,31 @@ impl BrowserApp {
             UiCommand::DeleteHistoryItem { id } => {
                 let _ = self.storage.delete_history_item(id);
                 self.refresh_open_internal_pages("history");
+                self.refresh_open_internal_pages("newtab");
+                if self.popup_kind == Some(PopupKind::Omnibox) {
+                    let q = self.omnibox_last_query.clone();
+                    let (suggestions, _completion) =
+                        self.build_omnibox_suggestions_with_completion(&q);
+                    self.omnibox_selected = self
+                        .omnibox_selected
+                        .filter(|&idx| idx < suggestions.len());
+                    self.omnibox_suggestions = suggestions.clone();
+                    if let Some(wv) = &self.popup_wv {
+                        if let Ok(json) = serde_json::to_string(&HostEvent::OmniboxSuggestions {
+                            items: suggestions,
+                            selected: self.omnibox_selected,
+                            query: q,
+                            popup_width: Some(self.omnibox_popup_width),
+                        }) {
+                            post_json(wv, &json);
+                        }
+                    }
+                }
             }
             UiCommand::ClearHistory => {
                 let _ = self.storage.clear_history();
                 self.refresh_open_internal_pages("history");
+                self.refresh_open_internal_pages("newtab");
                 self.send_toast(
                     self.tr("Đã xóa toàn bộ lịch sử duyệt web", "Cleared all browsing history"),
                     "info",
@@ -891,6 +939,7 @@ impl BrowserApp {
             || prev_pw_save != self.settings.password_autosave_enabled
         {
             self.sync_tab_security_settings();
+            self.sync_password_autofill_all_tabs();
         }
         if prev_hover_pip != self.settings.hover_miniplayer_btn {
             let js = if self.settings.hover_miniplayer_btn {
@@ -952,6 +1001,9 @@ impl BrowserApp {
             || prev_theme != self.settings.theme
             || prev_accent != self.settings.accent_color
         {
+            if prev_lang != self.settings.language || prev_theme != self.settings.theme {
+                self.sync_password_autofill_all_tabs();
+            }
             for page in INTERNAL_PAGES.iter().filter(|p| p.in_omnibox).map(|p| p.slug) {
                 self.refresh_open_internal_pages(page);
             }
@@ -1293,6 +1345,7 @@ impl BrowserApp {
                 }) {
                     Ok(()) => {
                         self.mark_shell_dirty();
+                        self.sync_password_autofill_all_tabs();
                         self.refresh_open_internal_pages("passwords");
                         self.send_toast(self.tr("Đã lưu mật khẩu", "Password saved"), "success");
                     }
@@ -1331,6 +1384,7 @@ impl BrowserApp {
                 }) {
                     Ok(()) => {
                         self.mark_shell_dirty();
+                        self.sync_password_autofill_all_tabs();
                         self.refresh_open_internal_pages("passwords");
                         self.send_toast(self.tr("Đã cập nhật mật khẩu", "Password updated"), "success");
                     }
@@ -1345,6 +1399,7 @@ impl BrowserApp {
             UiCommand::DeletePassword { id } => {
                 let _ = self.storage.delete_saved_password(id);
                 self.mark_shell_dirty();
+                self.sync_password_autofill_all_tabs();
                 self.refresh_open_internal_pages("passwords");
                 self.send_toast(self.tr("Đã xóa mật khẩu đã lưu", "Deleted saved password"), "info");
             }
@@ -1417,9 +1472,12 @@ impl BrowserApp {
                 };
                 let mut filled = false;
                 if let Some(tab) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
-                    if !tab.is_private && url_origin(&tab.url) == item.origin {
+                    let tab_origin = url_origin(&tab.url);
+                    if !tab.is_private
+                        && crate::security::can_autofill_origin(&tab_origin, &item.origin)
+                    {
                         if let Some(wv) = &tab.webview {
-                            let script = build_fill_password_script(&item.username, &pw);
+                            let script = build_fill_password_script(&item.username, &pw, false);
                             execute_script(wv, &script);
                             filled = true;
                         }
@@ -1452,6 +1510,7 @@ impl BrowserApp {
                                 .map_err(|e| e.to_string())
                         }) {
                             Ok(()) => {
+                                self.sync_password_autofill_all_tabs();
                                 self.refresh_open_internal_pages("passwords");
                                 self.send_toast(
                                     if p.is_update {
@@ -1570,6 +1629,7 @@ impl BrowserApp {
                     }
                 }
                 self.mark_shell_dirty();
+                self.sync_password_autofill_all_tabs();
                 self.refresh_open_internal_pages("passwords");
                 let msg = if self.is_en() {
                     format!("Restored {} password(s) from encrypted vault", imported)
@@ -1623,6 +1683,7 @@ impl BrowserApp {
                     }
                 }
                 self.mark_shell_dirty();
+                self.sync_password_autofill_all_tabs();
                 self.refresh_open_internal_pages("passwords");
                 let msg = if self.is_en() {
                     format!("Imported {} password(s) from browser export", imported)

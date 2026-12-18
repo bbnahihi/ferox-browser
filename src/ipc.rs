@@ -339,6 +339,12 @@ pub struct OmniboxSuggestion {
     pub tab_id: Option<u64>,
     #[serde(default)]
     pub workspace_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visit_count: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autocomplete: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -373,6 +379,8 @@ pub struct SiteCredentialSummary {
     pub id: i64,
     pub origin: String,
     pub username: String,
+    #[serde(default = "default_true")]
+    pub exact: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -525,6 +533,8 @@ pub enum UiCommand {
         anchor_y: f64,
         width: f64,
         height: f64,
+        #[serde(default)]
+        query: Option<String>,
     },
     ClosePopup,
     ResizePopup { width: f64, height: f64 },
@@ -756,13 +766,28 @@ pub enum HostEvent {
     StateUpdate(BrowserStateSnapshot),
     PopupMode {
         kind: String,
-        state: BrowserStateSnapshot,
-        adblock: AdblockStatePayload,
+        state: Box<BrowserStateSnapshot>,
+        adblock: Box<AdblockStatePayload>,
         suggestions: Vec<OmniboxSuggestion>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        popup_width: Option<f64>,
+        #[serde(default)]
+        query: String,
     },
     OmniboxSuggestions {
         items: Vec<OmniboxSuggestion>,
         selected: Option<usize>,
+        #[serde(default)]
+        query: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        popup_width: Option<f64>,
+    },
+    OmniboxInlineHint {
+        query: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completion: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview_url: Option<String>,
     },
     FindResult {
         query: String,

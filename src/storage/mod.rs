@@ -553,4 +553,60 @@ mod tests {
         assert!(db.list_saved_passwords_for_origin("https://example.com").is_empty());
         assert_eq!(db.list_saved_passwords().len(), 1);
     }
+
+    #[test]
+    fn test_midword_substring_search_and_omnibox_candidates() {
+        let db = Storage::open_in_memory().unwrap();
+        db.record_history("https://www.youtube.com/watch?v=123", "Lo-fi Radio")
+            .unwrap();
+        db.record_history("https://github.com/rust-lang/rust", "Rust GitHub")
+            .unwrap();
+        db.add_bookmark("GitHub Home", "https://github.com/").unwrap();
+
+        let tube = db.search_history("tube", 10);
+        assert_eq!(tube.len(), 1);
+        assert_eq!(tube[0].url, "https://www.youtube.com/watch?v=123");
+
+        let hub_hist = db.search_history("hub", 10);
+        assert_eq!(hub_hist.len(), 1);
+        assert_eq!(hub_hist[0].url, "https://github.com/rust-lang/rust");
+
+        let hub_bm = db.search_bookmarks("hub", 10).unwrap();
+        assert_eq!(hub_bm.len(), 1);
+        assert_eq!(hub_bm[0].url, "https://github.com/");
+
+        let empty_candidates = db.list_omnibox_history_candidates("", 10);
+        assert_eq!(empty_candidates.len(), 2);
+
+        let tube_candidates = db.list_omnibox_history_candidates("tube", 10);
+        assert_eq!(tube_candidates.len(), 1);
+    }
+
+    #[test]
+    fn test_saved_passwords_matching_origin_subdomain_and_isolation() {
+        let db = Storage::open_in_memory().unwrap();
+        db.upsert_saved_password("https://accounts.example.com", "alice", "dpapi:1")
+            .unwrap();
+        db.upsert_saved_password("https://login.example.com", "bob", "dpapi:2")
+            .unwrap();
+        db.upsert_saved_password("https://a.github.io", "user_a", "dpapi:3")
+            .unwrap();
+        db.upsert_saved_password("http://accounts.example.com", "insecure", "dpapi:4")
+            .unwrap();
+
+        let matched = db.list_saved_passwords_matching_origin("https://login.example.com");
+        assert_eq!(matched.len(), 2);
+        assert_eq!(matched[0].0.username, "bob");
+        assert!(matched[0].1); // exact origin first
+        assert_eq!(matched[1].0.username, "alice");
+        assert!(!matched[1].1); // same-site subdomain second
+
+        // Multi-tenant github.io must NOT share across subdomains
+        let gh = db.list_saved_passwords_matching_origin("https://b.github.io");
+        assert!(gh.is_empty());
+
+        // HTTP page must NOT receive HTTPS credentials
+        let http_only = db.list_saved_passwords_matching_origin("http://login.example.com");
+        assert!(http_only.is_empty());
+    }
 }

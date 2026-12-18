@@ -91,6 +91,18 @@ impl BrowserApp {
         width: f64,
         height: f64,
     ) {
+        self.open_ui_popup_with_query(kind_raw, anchor_x, anchor_y, width, height, None);
+    }
+
+    pub(super) fn open_ui_popup_with_query(
+        &mut self,
+        kind_raw: &str,
+        anchor_x: f64,
+        anchor_y: f64,
+        width: f64,
+        height: f64,
+        initial_query: Option<&str>,
+    ) {
         let parsed = PopupKind::parse(kind_raw);
         if self.popup_kind.as_ref() == Some(&parsed) && parsed != PopupKind::Omnibox {
             self.close_popup();
@@ -128,7 +140,10 @@ impl BrowserApp {
         }
 
         let suggestions = if is_omnibox {
-            let list = self.build_omnibox_suggestions("");
+            self.omnibox_popup_width = width.clamp(380.0, 960.0);
+            let q = initial_query.unwrap_or("");
+            self.omnibox_last_query = q.to_string();
+            let (list, _completion) = self.build_omnibox_suggestions_with_completion(q);
             self.omnibox_suggestions = list.clone();
             self.omnibox_selected = None;
             list
@@ -188,11 +203,9 @@ impl BrowserApp {
         self.sync_esc_intercept();
         self.omnibox_suggestions.clear();
         self.omnibox_selected = None;
+        self.omnibox_last_query.clear();
         if let Some(ctrl) = &self.popup_ctrl {
             set_controller_visible(ctrl, false);
-        }
-        if let Some(wv) = &self.popup_wv {
-            try_suspend_webview(wv);
         }
         if let Some(ctrl) = &self.ext_popup_ctrl {
             set_controller_visible(ctrl, false);
@@ -241,23 +254,64 @@ impl BrowserApp {
             .map(|t| t.host.as_str())
             .unwrap_or("");
         let adblock = self.adblock.read().unwrap().snapshot(state.active_tab_id, active_host);
+        let is_omnibox = *kind == PopupKind::Omnibox;
         if let Ok(json) = serde_json::to_string(&HostEvent::PopupMode {
             kind: kind.as_wire_str(),
-            state,
-            adblock,
+            state: Box::new(state),
+            adblock: Box::new(adblock),
             suggestions,
+            popup_width: is_omnibox.then_some(self.omnibox_popup_width),
+            query: if is_omnibox {
+                self.omnibox_last_query.clone()
+            } else {
+                String::new()
+            },
         }) {
             post_json(wv, &json);
         }
     }
 
-    pub(super) fn build_omnibox_suggestions(&self, query: &str) -> Vec<OmniboxSuggestion> {
+    pub(super) fn build_omnibox_suggestions_with_completion(
+        &self,
+        query: &str,
+    ) -> (Vec<OmniboxSuggestion>, Option<String>) {
         let q = query.trim();
         let ql = q.to_ascii_lowercase();
+        let now_ts = chrono::Utc::now().timestamp();
+
+        let kw_match = resolve_keyword_search(q, &self.settings.language);
+        let has_kw = kw_match.is_some();
+        let mut ranked_candidates = collect_ranked_site_candidates(
+            q,
+            if q.is_empty() {
+                &self.bookmarks_cache
+            } else {
+                &[]
+            },
+            &if q.is_empty() {
+                Vec::new()
+            } else {
+                self.storage.search_bookmarks(q, 20).unwrap_or_default()
+            },
+            &self.storage.list_omnibox_history_candidates(q, 40),
+            now_ts,
+        );
+
+        let allow_inline = !q.is_empty() && !q.contains(' ') && !has_kw;
+        let top_completion_idx = if allow_inline {
+            ranked_candidates
+                .iter()
+                .position(|c| c.autocomplete.as_ref().is_some_and(|a| a.len() > q.len()))
+        } else {
+            None
+        };
+        let inline_completion = top_completion_idx
+            .and_then(|idx| ranked_candidates[idx].autocomplete.clone());
+
         let mut out = Vec::new();
         let mut seen = HashSet::new();
 
-        if let Some((kw_label, kw_query, _)) = resolve_keyword_search(q, &self.settings.language) {
+        if let Some((kw_label, kw_query, _)) = kw_match {
             let title = if self.is_en() {
                 format!("Search \"{}\" on {}", kw_query, kw_label)
             } else {
@@ -269,10 +323,31 @@ impl BrowserApp {
                 url: q.to_string(),
                 tab_id: None,
                 workspace_name: None,
+                history_id: None,
+                visit_count: None,
+                autocomplete: None,
             });
         }
 
+        if let Some(idx) = top_completion_idx {
+            let top = ranked_candidates.remove(idx);
+            let norm = normalize_dedup_url(&top.url);
+            if seen.insert(norm) {
+                out.push(OmniboxSuggestion {
+                    kind: if top.is_bookmark { "bookmark" } else { "history" }.into(),
+                    title: top.title,
+                    url: top.url,
+                    tab_id: None,
+                    workspace_name: None,
+                    history_id: top.history_id,
+                    visit_count: (top.visit_count > 0).then_some(top.visit_count),
+                    autocomplete: top.autocomplete,
+                });
+            }
+        }
+
         if !q.is_empty() {
+            let mut tab_count = 0usize;
             for t in &self.tabs {
                 if t.id == self.active_tab_id {
                     continue;
@@ -280,6 +355,11 @@ impl BrowserApp {
                 if t.title.to_ascii_lowercase().contains(&ql)
                     || t.url.to_ascii_lowercase().contains(&ql)
                 {
+                    let norm = normalize_dedup_url(&t.url);
+                    if seen.contains(&norm) {
+                        continue;
+                    }
+                    seen.insert(norm);
                     let ws_name = self
                         .workspaces
                         .iter()
@@ -291,8 +371,12 @@ impl BrowserApp {
                         url: t.url.clone(),
                         tab_id: Some(t.id),
                         workspace_name: ws_name,
+                        history_id: None,
+                        visit_count: None,
+                        autocomplete: None,
                     });
-                    if out.len() >= 3 {
+                    tab_count += 1;
+                    if tab_count >= 2 || out.len() >= 8 {
                         break;
                     }
                 }
@@ -305,7 +389,7 @@ impl BrowserApp {
                 let url = format!("ferox://{}", p.slug);
                 let title = if en { p.title_en } else { p.title_vi };
                 if (url.contains(&ql) || title.to_ascii_lowercase().contains(&ql))
-                    && seen.insert(url.clone())
+                    && seen.insert(normalize_dedup_url(&url))
                 {
                     out.push(OmniboxSuggestion {
                         kind: "internal".into(),
@@ -313,64 +397,37 @@ impl BrowserApp {
                         url,
                         tab_id: None,
                         workspace_name: None,
+                        history_id: None,
+                        visit_count: None,
+                        autocomplete: None,
                     });
+                    if out.len() >= 8 {
+                        break;
+                    }
                 }
             }
         }
 
-        if q.is_empty() {
-            for b in &self.bookmarks_cache {
-                if seen.insert(b.url.clone()) {
-                    out.push(OmniboxSuggestion {
-                        kind: "bookmark".into(),
-                        title: b.title.clone(),
-                        url: b.url.clone(),
-                        tab_id: None,
-                        workspace_name: None,
-                    });
-                }
-                if out.len() >= 6 {
-                    break;
-                }
-            }
-        } else {
-            for b in self.storage.search_bookmarks(q, 6).unwrap_or_default() {
-                if seen.insert(b.url.clone()) {
-                    out.push(OmniboxSuggestion {
-                        kind: "bookmark".into(),
-                        title: b.title,
-                        url: b.url,
-                        tab_id: None,
-                        workspace_name: None,
-                    });
-                }
-                if out.len() >= 6 {
-                    break;
-                }
-            }
-        }
-
-        let hist = if q.is_empty() {
-            self.storage.list_history(6)
-        } else {
-            self.storage.search_history(q, 6)
-        };
-        for h in hist {
-            if seen.insert(h.url.clone()) {
-                out.push(OmniboxSuggestion {
-                    kind: "history".into(),
-                    title: h.title,
-                    url: h.url,
-                    tab_id: None,
-                    workspace_name: None,
-                });
-            }
-            if out.len() >= 9 {
+        for item in ranked_candidates {
+            if out.len() >= 8 {
                 break;
             }
+            let norm = normalize_dedup_url(&item.url);
+            if seen.insert(norm) {
+                out.push(OmniboxSuggestion {
+                    kind: if item.is_bookmark { "bookmark" } else { "history" }.into(),
+                    title: item.title,
+                    url: item.url,
+                    tab_id: None,
+                    workspace_name: None,
+                    history_id: item.history_id,
+                    visit_count: (item.visit_count > 0).then_some(item.visit_count),
+                    autocomplete: None,
+                });
+            }
         }
 
-        if !q.is_empty() && !looks_like_url(q) && resolve_keyword_search(q, &self.settings.language).is_none() {
+        if !q.is_empty() && !looks_like_url(q) && !has_kw {
             let label = search_engine_label(&self.settings.search_engine);
             let title = if self.is_en() {
                 format!("Search \"{}\" on {}", q, label)
@@ -383,10 +440,13 @@ impl BrowserApp {
                 url: q.to_string(),
                 tab_id: None,
                 workspace_name: None,
+                history_id: None,
+                visit_count: None,
+                autocomplete: None,
             });
         }
 
-        out
+        (out, inline_completion)
     }
 
     pub(super) fn resolve_omnibox_input(&self, raw: &str) -> String {
@@ -410,5 +470,303 @@ impl BrowserApp {
             return format!("https://{}", trimmed);
         }
         build_search_url(&self.settings.search_engine, trimmed)
+    }
+}
+
+struct RankedSiteCandidate {
+    title: String,
+    url: String,
+    is_bookmark: bool,
+    history_id: Option<i64>,
+    visit_count: i64,
+    score: f64,
+    autocomplete: Option<String>,
+}
+
+struct MergedSiteEntry {
+    title: String,
+    url: String,
+    is_bookmark: bool,
+    history_id: Option<i64>,
+    visit_count: i64,
+    visited_at: i64,
+}
+
+fn normalize_dedup_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(parsed) = url::Url::parse(trimmed) {
+        let scheme = parsed.scheme();
+        if scheme == "http" || scheme == "https" {
+            let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+            let mut out = format!("{}://{}", scheme, host);
+            if let Some(port) = parsed.port() {
+                out.push_str(&format!(":{}", port));
+            }
+            let path = parsed.path();
+            if path != "/" || parsed.query().is_some() || parsed.fragment().is_some() {
+                out.push_str(path);
+            }
+            if let Some(q) = parsed.query() {
+                out.push('?');
+                out.push_str(q);
+            }
+            if let Some(f) = parsed.fragment() {
+                out.push('#');
+                out.push_str(f);
+            }
+            return out;
+        }
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.len() > 1 {
+        lower.trim_end_matches('/').to_string()
+    } else {
+        lower
+    }
+}
+
+fn strip_url_prefixes(url: &str) -> (&str, &str) {
+    let no_scheme = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    let no_www = no_scheme.strip_prefix("www.").unwrap_or(no_scheme);
+    (no_scheme, no_www)
+}
+
+fn compute_frecency(visit_count: i64, visited_at: i64, now_ts: i64) -> f64 {
+    let visits_score = ((visit_count.max(1) as f64) + 1.0).ln() * 26.0;
+    let age_hours = ((now_ts - visited_at).max(0) as f64) / 3600.0;
+    let recency_score = if visited_at <= 0 {
+        4.0
+    } else if age_hours <= 1.0 {
+        48.0
+    } else if age_hours <= 24.0 {
+        36.0
+    } else if age_hours <= 168.0 {
+        22.0
+    } else if age_hours <= 720.0 {
+        10.0
+    } else {
+        3.0
+    };
+    visits_score + recency_score
+}
+
+fn clean_inline_completion(candidate: &str, raw_query: &str, is_root: bool) -> Option<String> {
+    let cleaned = if is_root && !raw_query.ends_with('/') {
+        candidate.trim_end_matches('/')
+    } else {
+        candidate
+    };
+    if cleaned.len() > raw_query.len() {
+        Some(cleaned.to_string())
+    } else {
+        None
+    }
+}
+
+fn score_omnibox_candidate(
+    query: &str,
+    url: &str,
+    title: &str,
+    visit_count: i64,
+    visited_at: i64,
+    is_bookmark: bool,
+    now_ts: i64,
+) -> Option<(f64, Option<String>)> {
+    let q = query.trim();
+    let frecency = compute_frecency(visit_count, visited_at, now_ts);
+    let bm_bonus = if is_bookmark { 28.0 } else { 0.0 };
+    if q.is_empty() {
+        return Some((frecency + bm_bonus, None));
+    }
+
+    let ql = q.to_ascii_lowercase();
+    let url_l = url.to_ascii_lowercase();
+    let title_l = title.to_ascii_lowercase();
+    let (no_scheme_l, no_www_l) = strip_url_prefixes(&url_l);
+    let (no_scheme_orig, no_www_orig) = strip_url_prefixes(url);
+    let after_host = no_www_l.split_once('/').map(|(_, p)| p).unwrap_or("");
+    let is_root = after_host.is_empty();
+    let root_bonus = if is_root { 14.0 } else { 0.0 };
+
+    let tokens: Vec<&str> = ql.split_whitespace().collect();
+    if tokens.len() > 1 {
+        if !tokens
+            .iter()
+            .all(|tok| url_l.contains(tok) || title_l.contains(tok))
+        {
+            return None;
+        }
+        return Some((58.0 + frecency + bm_bonus + root_bonus, None));
+    }
+
+    if !url_l.contains(&ql) && !title_l.contains(&ql) {
+        return None;
+    }
+
+    let (match_score, completion) = if url_l.starts_with(&ql) {
+        (135.0, clean_inline_completion(url, q, is_root))
+    } else if no_scheme_l.starts_with(&ql) {
+        (
+            if is_root { 155.0 } else { 125.0 },
+            clean_inline_completion(no_scheme_orig, q, is_root),
+        )
+    } else if no_www_l.starts_with(&ql) {
+        (
+            if is_root { 160.0 } else { 128.0 },
+            clean_inline_completion(no_www_orig, q, is_root),
+        )
+    } else if no_www_l.split('.').any(|seg| seg.starts_with(&ql)) {
+        (if is_root { 105.0 } else { 85.0 }, None)
+    } else if title_l.split_whitespace().any(|w| w.starts_with(&ql)) {
+        (88.0, None)
+    } else if no_www_l.contains(&ql) {
+        (if is_root { 78.0 } else { 62.0 }, None)
+    } else {
+        (54.0, None)
+    };
+
+    Some((match_score + frecency + bm_bonus + root_bonus, completion))
+}
+
+fn collect_ranked_site_candidates(
+    query: &str,
+    cached_bookmarks: &[crate::ipc::BookmarkItem],
+    searched_bookmarks: &[crate::ipc::BookmarkItem],
+    history_items: &[crate::ipc::HistoryItem],
+    now_ts: i64,
+) -> Vec<RankedSiteCandidate> {
+    let mut merged: std::collections::HashMap<String, MergedSiteEntry> =
+        std::collections::HashMap::new();
+
+    for bm in cached_bookmarks.iter().chain(searched_bookmarks.iter()) {
+        let key = normalize_dedup_url(&bm.url);
+        merged
+            .entry(key)
+            .and_modify(|e| {
+                e.is_bookmark = true;
+                if !bm.title.trim().is_empty() {
+                    e.title = bm.title.clone();
+                }
+            })
+            .or_insert_with(|| MergedSiteEntry {
+                title: bm.title.clone(),
+                url: bm.url.clone(),
+                is_bookmark: true,
+                history_id: None,
+                visit_count: 1,
+                visited_at: bm.created_at,
+            });
+    }
+
+    for h in history_items {
+        let key = normalize_dedup_url(&h.url);
+        merged
+            .entry(key)
+            .and_modify(|e| {
+                e.history_id = Some(h.id);
+                e.visit_count = e.visit_count.max(h.visit_count);
+                e.visited_at = e.visited_at.max(h.visited_at);
+                if e.title.trim().is_empty() && !h.title.trim().is_empty() {
+                    e.title = h.title.clone();
+                }
+            })
+            .or_insert_with(|| MergedSiteEntry {
+                title: h.title.clone(),
+                url: h.url.clone(),
+                is_bookmark: false,
+                history_id: Some(h.id),
+                visit_count: h.visit_count,
+                visited_at: h.visited_at,
+            });
+    }
+
+    let mut ranked: Vec<RankedSiteCandidate> = merged
+        .into_values()
+        .filter_map(|entry| {
+            let (score, autocomplete) = score_omnibox_candidate(
+                query,
+                &entry.url,
+                &entry.title,
+                entry.visit_count,
+                entry.visited_at,
+                entry.is_bookmark,
+                now_ts,
+            )?;
+            Some(RankedSiteCandidate {
+                title: entry.title,
+                url: entry.url,
+                is_bookmark: entry.is_bookmark,
+                history_id: entry.history_id,
+                visit_count: entry.visit_count,
+                score,
+                autocomplete,
+            })
+        })
+        .collect();
+
+    ranked.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.visit_count.cmp(&a.visit_count))
+            .then_with(|| a.url.len().cmp(&b.url.len()))
+    });
+    ranked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ipc::{BookmarkItem, HistoryItem};
+
+    #[test]
+    fn omnibox_frecency_and_inline_completion_ranking() {
+        let now = 1_750_000_000i64;
+        let history = vec![
+            HistoryItem {
+                id: 1,
+                title: "GitHub Issue #123".into(),
+                url: "https://github.com/rust-lang/rust/issues/123".into(),
+                visit_count: 1,
+                visited_at: now - 86_400 * 10,
+            },
+            HistoryItem {
+                id: 2,
+                title: "GitHub".into(),
+                url: "https://github.com/".into(),
+                visit_count: 25,
+                visited_at: now - 300,
+            },
+            HistoryItem {
+                id: 3,
+                title: "YouTube".into(),
+                url: "https://www.youtube.com/".into(),
+                visit_count: 40,
+                visited_at: now - 120,
+            },
+        ];
+        let bookmarks = vec![BookmarkItem {
+            id: 10,
+            title: "GitHub Bookmarked".into(),
+            url: "https://github.com".into(),
+            folder: "Dev".into(),
+            created_at: now - 10_000,
+        }];
+
+        let ranked_git = collect_ranked_site_candidates("git", &[], &bookmarks, &history, now);
+        assert_eq!(ranked_git.len(), 2);
+        // Trailing-slash dedup merges bookmark + history on github.com and ranks root above deep path
+        assert!(ranked_git[0].is_bookmark);
+        assert_eq!(ranked_git[0].visit_count, 25);
+        assert_eq!(ranked_git[0].autocomplete.as_deref(), Some("github.com"));
+
+        // Mid-word substring matches youtube.com without invalid prefix completion
+        let ranked_tube = collect_ranked_site_candidates("tube", &[], &[], &history, now);
+        assert_eq!(ranked_tube.len(), 1);
+        assert_eq!(ranked_tube[0].url, "https://www.youtube.com/");
+        assert!(ranked_tube[0].autocomplete.is_none());
     }
 }
