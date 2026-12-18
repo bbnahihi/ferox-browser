@@ -12,6 +12,7 @@ let bmEditingId = null;
 let bmRenamingFolder = false;
 const bmSelectedIds = new Set();
 let didInitialAnimate = false;
+let suppressNtFocusOpen = false;
 const t = (key, vars) => window.FEROX_T(currentLang, key, vars);
 
 const dlStateLabel = (st) => window.FEROX_DL_LABEL(currentLang, st);
@@ -106,7 +107,9 @@ window.chrome.webview.addEventListener("message", (ev) => {
   else if (PAGE === "blocked") renderBlockedPage(data);
 
   if (focusSel) {
+    suppressNtFocusOpen = true;
     root.querySelector(focusSel)?.focus();
+    suppressNtFocusOpen = false;
   }
 });
 
@@ -142,7 +145,7 @@ function renderNewTab(data) {
       <div class="nt-search-wrap">
         <form id="ntForm" class="newtab-search">
           <span aria-hidden="true" style="display:flex;color:var(--text-muted);">${ICONS.search}</span>
-          <input id="ntInput" type="text" autofocus autocomplete="off" spellcheck="false"
+          <input id="ntInput" type="text" autocomplete="off" spellcheck="false"
                  aria-label="${esc(t("omniboxLabel"))}"
                  placeholder="${esc(t("omniboxPlaceholder"))}" />
           <button type="submit" class="btn btn-primary" style="height:30px;border-radius:999px;">
@@ -315,7 +318,12 @@ function renderNewTab(data) {
 
   if (ntInput) {
     ntInput.addEventListener("focus", () => {
-      if (ntInput.value.trim() || ntPool.length > 0) paintNtSuggest(true);
+      if (!suppressNtFocusOpen && (ntInput.value.trim() || ntPool.length > 0)) {
+        paintNtSuggest(true);
+      }
+    });
+    ntInput.addEventListener("click", () => {
+      if (ntPool.length > 0) paintNtSuggest(true);
     });
     ntInput.addEventListener("input", () => {
       ntSelected = -1;
@@ -325,6 +333,12 @@ function renderNewTab(data) {
       setTimeout(() => paintNtSuggest(false), 140);
     });
     ntInput.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" && ntSuggest.hidden && ntPool.length > 0) {
+        e.preventDefault();
+        ntSelected = 0;
+        paintNtSuggest(true);
+        return;
+      }
       if (ntSuggest.hidden || ntItems.length === 0) return;
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -344,7 +358,9 @@ function renderNewTab(data) {
   }
 
   if (document.activeElement === document.body) {
+    suppressNtFocusOpen = true;
     ntInput?.focus();
+    suppressNtFocusOpen = false;
   }
 
   document.getElementById("ntForm").addEventListener("submit", (e) => {
