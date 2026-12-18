@@ -76,6 +76,7 @@ pub enum AppEvent {
         can_fwd: bool,
         is_success: bool,
         error_status: i32,
+        http_status: i32,
     },
     TabProcessFailed {
         tab_id: u64,

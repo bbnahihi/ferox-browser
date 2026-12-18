@@ -9,9 +9,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
     ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, ICoreWebView2DownloadOperation,
     ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
-    ICoreWebView2Settings2, ICoreWebView2Settings7, ICoreWebView2_16,
-    ICoreWebView2_19, ICoreWebView2_3, ICoreWebView2_8,
-    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    ICoreWebView2Settings7, ICoreWebView2_16, ICoreWebView2_19, ICoreWebView2_3,
+    ICoreWebView2_8, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
     COREWEBVIEW2_PDF_TOOLBAR_ITEMS_MORE_SETTINGS, COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM,
 };
@@ -279,18 +278,6 @@ pub fn configure_chrome_webview_settings(webview: &ICoreWebView2) {
     }
 }
 
-pub fn strip_edge_from_user_agent(ua: &str) -> String {
-    ua.split_whitespace()
-        .filter(|tok| {
-            !tok.starts_with("Edg/")
-                && !tok.starts_with("EdgA/")
-                && !tok.starts_with("EdgiOS/")
-                && !tok.starts_with("Edge/")
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 pub fn apply_de_edge_settings(webview: &ICoreWebView2, disable_default_script_dialogs: bool) {
     unsafe {
         if let Ok(s) = webview.Settings() {
@@ -298,22 +285,18 @@ pub fn apply_de_edge_settings(webview: &ICoreWebView2, disable_default_script_di
             if disable_default_script_dialogs {
                 let _ = s.SetAreDefaultScriptDialogsEnabled(false);
             }
-            if let Ok(s2) = s.cast::<ICoreWebView2Settings2>() {
-                let mut pw = PWSTR::null();
-                if s2.UserAgent(&mut pw).is_ok() {
-                    let ua = take_pwstr(pw);
-                    let cleaned = strip_edge_from_user_agent(&ua);
-                    if !cleaned.is_empty() && cleaned != ua {
-                        let w = HSTRING::from(cleaned);
-                        let _ = s2.SetUserAgent(PCWSTR(w.as_ptr()));
-                    }
-                }
-            }
             if let Ok(s7) = s.cast::<ICoreWebView2Settings7>() {
                 let _ = s7.SetHiddenPdfToolbarItems(COREWEBVIEW2_PDF_TOOLBAR_ITEMS_MORE_SETTINGS);
             }
         }
     }
+}
+
+pub fn should_show_network_error_page(error_status: i32, http_status: i32) -> bool {
+    if http_status > 0 {
+        return false;
+    }
+    matches!(error_status, 6 | 7 | 9 | 10 | 11 | 12 | 13 | 15)
 }
 
 pub fn show_system_print_ui(webview: &ICoreWebView2) {
@@ -611,13 +594,29 @@ mod tests {
     }
 
     #[test]
-    fn test_strip_edge_from_user_agent() {
-        let edge_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
-        assert_eq!(
-            super::strip_edge_from_user_agent(edge_ua),
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        );
-        let clean_ua = "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36";
-        assert_eq!(super::strip_edge_from_user_agent(clean_ua), clean_ua);
+    fn test_should_show_network_error_page() {
+        // Cloudflare / Turnstile challenges and HTTP 4xx/5xx pages deliver HTTP status codes -> keep page!
+        assert!(!super::should_show_network_error_page(8, 403));
+        assert!(!super::should_show_network_error_page(8, 503));
+        assert!(!super::should_show_network_error_page(8, 0));
+        assert!(!super::should_show_network_error_page(0, 404));
+        assert!(!super::should_show_network_error_page(0, 500));
+        assert!(!super::should_show_network_error_page(12, 403));
+
+        // Canceled, auth prompt, and cert errors (handled elsewhere) -> false
+        assert!(!super::should_show_network_error_page(14, 0));
+        assert!(!super::should_show_network_error_page(17, 0));
+        assert!(!super::should_show_network_error_page(18, 0));
+        assert!(!super::should_show_network_error_page(2, 0));
+        assert!(!super::should_show_network_error_page(0, 0));
+
+        // Genuine transport / DNS / connection failures with no HTTP response -> true
+        for status in [6, 7, 9, 10, 11, 12, 13, 15] {
+            assert!(
+                super::should_show_network_error_page(status, 0),
+                "expected transport error status {} to show network error page",
+                status
+            );
+        }
     }
 }

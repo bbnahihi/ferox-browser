@@ -6,8 +6,8 @@ use std::time::Instant;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2ContextMenuItemCollection, ICoreWebView2Controller,
     ICoreWebView2DownloadOperation, ICoreWebView2Environment, ICoreWebView2Environment9,
-    ICoreWebView2NavigationStartingEventArgs3, ICoreWebView2NewWindowRequestedEventArgs,
-    ICoreWebView2ProcessFailedEventArgs2, ICoreWebView2WebMessageReceivedEventArgs,
+    ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2NavigationStartingEventArgs3,
+    ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2ProcessFailedEventArgs2, ICoreWebView2WebMessageReceivedEventArgs,
     ICoreWebView2_11, ICoreWebView2_14, ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_4,
     ICoreWebView2_8,
     COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
@@ -825,9 +825,13 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
     let nc_handler = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
         let mut is_ok = windows_core::BOOL(1);
         let mut web_err = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+        let mut http_status = 0i32;
         if let Some(a) = args {
             let _ = a.IsSuccess(&mut is_ok);
             let _ = a.WebErrorStatus(&mut web_err);
+            if let Ok(a2) = a.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+                let _ = a2.HttpStatusCode(&mut http_status);
+            }
         }
         let (url, title, can_back, can_fwd) = if let Some(wv) = sender {
             let (can_back, can_fwd) = query_back_forward(&wv);
@@ -843,6 +847,7 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
             can_fwd,
             is_success: is_ok.as_bool(),
             error_status: web_err.0,
+            http_status,
         });
         Ok(())
     }));

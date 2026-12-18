@@ -6,7 +6,6 @@ use base64::Engine;
 use chrono::Utc;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
-    COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
 };
 
 use crate::events::{AppEvent, GlanceAction, MiniplayerAction, PanelAction};
@@ -29,7 +28,7 @@ use crate::webview::{
     configure_virtual_host, download_pause, execute_media_script, execute_script,
     move_focus_programmatic, navigate, refresh_extensions, remove_document_created_script,
     set_controller_bounds, set_controller_parent, set_controller_visible, set_memory_target_low,
-    show_system_print_ui, url_origin, web_error_status_code,
+    should_show_network_error_page, show_system_print_ui, url_origin, web_error_status_code,
 };
 use crate::window::{
     set_process_eco_qos, TIMER_AUTO_UPDATE, TIMER_MEDIA_POLL, TIMER_SESSION_SAVE,
@@ -184,6 +183,7 @@ impl BrowserApp {
                 can_fwd,
                 is_success,
                 error_status,
+                http_status,
             } => self.on_tab_nav_completed(
                 tab_id,
                 &url,
@@ -192,6 +192,7 @@ impl BrowserApp {
                 can_fwd,
                 is_success,
                 error_status,
+                http_status,
             ),
             AppEvent::TabProcessFailed {
                 tab_id,
@@ -982,6 +983,7 @@ impl BrowserApp {
         can_fwd: bool,
         is_success: bool,
         error_status: i32,
+        http_status: i32,
     ) {
         let display = to_display_url(url);
         let mut is_priv = false;
@@ -1009,7 +1011,7 @@ impl BrowserApp {
             cert_err_present = tab.cert_error.is_some();
         }
 
-        let failed_https_orig = if is_success {
+        let failed_https_orig = if is_success || http_status > 0 {
             self.security_state
                 .write()
                 .unwrap()
@@ -1042,7 +1044,7 @@ impl BrowserApp {
 
         if !is_success
             && !cert_err_present
-            && error_status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED.0
+            && should_show_network_error_page(error_status, http_status)
         {
             let recent_download_abort = error_status
                 == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED.0
