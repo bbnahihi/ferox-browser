@@ -3,8 +3,8 @@
 [Setup]
 AppId={{B9F2B74E-6E41-4A1E-9C35-8D2B74E1F001}
 AppName=Ferox Browser
-AppVersion=1.0.2
-AppVerName=Ferox Browser 1.0.2
+AppVersion=1.1.0
+AppVerName=Ferox Browser 1.1.0
 AppPublisher=Ferox Browser
 AppPublisherURL=https://github.com/bbnahihi/ferox-browser
 AppSupportURL=https://github.com/bbnahihi/ferox-browser/issues
@@ -17,7 +17,7 @@ PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\target\dist
-OutputBaseFilename=FeroxBrowser-Setup-1.0.2-windows-x64
+OutputBaseFilename=FeroxBrowser-Setup-1.1.0-windows-x64
 SetupIconFile=..\assets\ferox.ico
 UninstallDisplayIcon={app}\ferox.ico
 UninstallDisplayName=Ferox Browser

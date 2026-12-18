@@ -1,8 +1,11 @@
 use std::collections::HashSet;
 
-use crate::ipc::{HostEvent, OmniboxSuggestion};
+use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_STATE_DENY;
+
+use crate::ipc::{HostEvent, OmniboxSuggestion, PopupPromptPayload};
 use crate::urls::{
-    build_search_url, looks_like_url, resolve_keyword_search, search_engine_label, INTERNAL_PAGES,
+    build_search_url, looks_like_url, map_browser_internal_scheme, resolve_keyword_search,
+    search_engine_label, INTERNAL_PAGES,
 };
 use crate::util::VIRTUAL_HOST;
 use crate::webview::{
@@ -19,6 +22,8 @@ pub(super) enum PopupKind {
     Media,
     Palette,
     Workspaces,
+    PermissionPrompt,
+    ScriptDialog,
     TabContext(String),
     Extension(String),
     Custom(String),
@@ -31,6 +36,8 @@ impl PopupKind {
             "media" => Self::Media,
             "palette" => Self::Palette,
             "workspaces" => Self::Workspaces,
+            "perm_prompt" => Self::PermissionPrompt,
+            "script_dialog" => Self::ScriptDialog,
             _ if raw.starts_with("tabctx:") => Self::TabContext(raw.to_string()),
             _ if raw.starts_with("ext:") => Self::Extension(raw[4..].to_string()),
             _ => Self::Custom(raw.to_string()),
@@ -43,6 +50,8 @@ impl PopupKind {
             Self::Media => "media".to_string(),
             Self::Palette => "palette".to_string(),
             Self::Workspaces => "workspaces".to_string(),
+            Self::PermissionPrompt => "perm_prompt".to_string(),
+            Self::ScriptDialog => "script_dialog".to_string(),
             Self::TabContext(s) | Self::Custom(s) => s.clone(),
             Self::Extension(id) => format!("ext:{}", id),
         }
@@ -59,7 +68,12 @@ impl PopupKind {
     pub fn receives_state_updates(&self) -> bool {
         !matches!(
             self,
-            Self::Extension(_) | Self::Palette | Self::Workspaces | Self::Omnibox
+            Self::Extension(_)
+                | Self::Palette
+                | Self::Workspaces
+                | Self::Omnibox
+                | Self::PermissionPrompt
+                | Self::ScriptDialog
         )
     }
 }
@@ -107,6 +121,24 @@ impl BrowserApp {
         if self.popup_kind.as_ref() == Some(&parsed) && parsed != PopupKind::Omnibox {
             self.close_popup();
             return;
+        }
+        self.open_popup_parsed(parsed, anchor_x, anchor_y, width, height, initial_query);
+    }
+
+    fn open_popup_parsed(
+        &mut self,
+        parsed: PopupKind,
+        anchor_x: f64,
+        anchor_y: f64,
+        width: f64,
+        height: f64,
+        initial_query: Option<&str>,
+    ) {
+        if !matches!(
+            parsed,
+            PopupKind::PermissionPrompt | PopupKind::ScriptDialog
+        ) {
+            self.dismiss_active_dialog_on_popup_close();
         }
         if !self.ensure_popup_webview() {
             return;
@@ -198,7 +230,129 @@ impl BrowserApp {
         self.sync_esc_intercept();
     }
 
-    pub(super) fn clear_popup_state(&mut self) {
+    pub(super) fn dismiss_active_dialog_on_popup_close(&mut self) {
+        match self.popup_kind {
+            Some(PopupKind::PermissionPrompt) => {
+                if let Some(p) = self.pending_permission_prompts.pop_front() {
+                    unsafe {
+                        let _ = p.args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                        let _ = p.deferral.Complete();
+                    }
+                }
+            }
+            Some(PopupKind::ScriptDialog) => {
+                if let Some(d) = self.pending_script_dialogs.pop_front() {
+                    unsafe {
+                        if d.kind == "alert" {
+                            let _ = d.args.Accept();
+                        }
+                        let _ = d.deferral.Complete();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn dismiss_pending_dialogs_for_tab(&mut self, tab_id: u64) {
+        let mut active_removed = false;
+        if self.popup_kind == Some(PopupKind::PermissionPrompt)
+            && self
+                .pending_permission_prompts
+                .front()
+                .is_some_and(|p| p.tab_id == tab_id)
+        {
+            active_removed = true;
+        }
+        if self.popup_kind == Some(PopupKind::ScriptDialog)
+            && self
+                .pending_script_dialogs
+                .front()
+                .is_some_and(|d| d.tab_id == tab_id)
+        {
+            active_removed = true;
+        }
+
+        let mut remaining_perms = std::collections::VecDeque::new();
+        while let Some(p) = self.pending_permission_prompts.pop_front() {
+            if p.tab_id == tab_id {
+                unsafe {
+                    let _ = p.args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                    let _ = p.deferral.Complete();
+                }
+            } else {
+                remaining_perms.push_back(p);
+            }
+        }
+        self.pending_permission_prompts = remaining_perms;
+
+        let mut remaining_dialogs = std::collections::VecDeque::new();
+        while let Some(d) = self.pending_script_dialogs.pop_front() {
+            if d.tab_id == tab_id {
+                unsafe {
+                    if d.kind == "alert" {
+                        let _ = d.args.Accept();
+                    }
+                    let _ = d.deferral.Complete();
+                }
+            } else {
+                remaining_dialogs.push_back(d);
+            }
+        }
+        self.pending_script_dialogs = remaining_dialogs;
+
+        if active_removed {
+            self.close_popup_with_opts(false, true);
+        }
+    }
+
+    pub(super) fn dismiss_all_pending_dialogs(&mut self) {
+        while let Some(p) = self.pending_permission_prompts.pop_front() {
+            unsafe {
+                let _ = p.args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                let _ = p.deferral.Complete();
+            }
+        }
+        while let Some(d) = self.pending_script_dialogs.pop_front() {
+            unsafe {
+                if d.kind == "alert" {
+                    let _ = d.args.Accept();
+                }
+                let _ = d.deferral.Complete();
+            }
+        }
+        if matches!(
+            self.popup_kind,
+            Some(PopupKind::PermissionPrompt) | Some(PopupKind::ScriptDialog)
+        ) {
+            self.close_popup_with_opts(false, false);
+        }
+    }
+
+    pub(super) fn show_next_pending_dialog(&mut self) {
+        if self.is_locked {
+            self.dismiss_all_pending_dialogs();
+            return;
+        }
+        let scale = self.window.dpi_scale();
+        let (cw, _) = self.window.client_size();
+        let cw_css = (cw as f64) / scale;
+        let top_y = self.window.top_inset_css() + self.full_chrome_height_css() + 8.0;
+
+        if !self.pending_script_dialogs.is_empty() {
+            let w = 420.0;
+            let anchor_x = ((cw_css - w) / 2.0).max(16.0);
+            self.open_popup_parsed(PopupKind::ScriptDialog, anchor_x, top_y, w, 220.0, None);
+        } else if !self.pending_permission_prompts.is_empty() {
+            let anchor_x = (self.docked_sidebar_width_css() + 16.0).max(16.0);
+            self.open_popup_parsed(PopupKind::PermissionPrompt, anchor_x, top_y, 360.0, 196.0, None);
+        }
+    }
+
+    pub(super) fn clear_popup_state_opts(&mut self, dismiss_active: bool, show_next: bool) {
+        if dismiss_active {
+            self.dismiss_active_dialog_on_popup_close();
+        }
         self.popup_kind = None;
         self.sync_esc_intercept();
         self.omnibox_suggestions.clear();
@@ -214,13 +368,26 @@ impl BrowserApp {
             try_suspend_webview(wv);
         }
         self.sync_media_poll_timer();
+        if show_next {
+            self.show_next_pending_dialog();
+        }
+    }
+
+    pub(super) fn clear_popup_state(&mut self) {
+        self.clear_popup_state_opts(true, true);
+    }
+
+    pub(super) fn close_popup_with_opts(&mut self, dismiss_active: bool, show_next: bool) {
+        if self.popup_kind.is_some() {
+            self.window.hide_popup();
+            self.clear_popup_state_opts(dismiss_active, show_next);
+        } else if show_next {
+            self.show_next_pending_dialog();
+        }
     }
 
     pub(super) fn close_popup(&mut self) {
-        if self.popup_kind.is_some() {
-            self.window.hide_popup();
-            self.clear_popup_state();
-        }
+        self.close_popup_with_opts(true, true);
     }
 
     pub(super) fn push_popup_state_update(&self) {
@@ -255,6 +422,31 @@ impl BrowserApp {
             .unwrap_or("");
         let adblock = self.adblock.read().unwrap().snapshot(state.active_tab_id, active_host);
         let is_omnibox = *kind == PopupKind::Omnibox;
+        let prompt = match kind {
+            PopupKind::PermissionPrompt => {
+                self.pending_permission_prompts.front().map(|p| PopupPromptPayload {
+                    id: p.id,
+                    kind: p.kind.clone(),
+                    origin: p.origin.clone(),
+                    host: p.host.clone(),
+                    message: String::new(),
+                    default_text: String::new(),
+                    is_private: p.is_private,
+                })
+            }
+            PopupKind::ScriptDialog => {
+                self.pending_script_dialogs.front().map(|d| PopupPromptPayload {
+                    id: d.id,
+                    kind: d.kind.clone(),
+                    origin: d.origin.clone(),
+                    host: d.host.clone(),
+                    message: d.message.clone(),
+                    default_text: d.default_text.clone(),
+                    is_private: false,
+                })
+            }
+            _ => None,
+        };
         if let Ok(json) = serde_json::to_string(&HostEvent::PopupMode {
             kind: kind.as_wire_str(),
             state: Box::new(state),
@@ -266,6 +458,7 @@ impl BrowserApp {
             } else {
                 String::new()
             },
+            prompt,
         }) {
             post_json(wv, &json);
         }
@@ -453,6 +646,9 @@ impl BrowserApp {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return self.settings.home_url.clone();
+        }
+        if let Some(mapped) = map_browser_internal_scheme(trimmed) {
+            return mapped;
         }
         if trimmed.starts_with("ferox://")
             || trimmed.starts_with("http://")

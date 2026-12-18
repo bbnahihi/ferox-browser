@@ -10,7 +10,7 @@ mod tabs;
 mod workspaces;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
@@ -18,8 +18,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2DownloadOperation,
-    ICoreWebView2Environment, ICoreWebView2Profile7,
+    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
+    ICoreWebView2Environment, ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2Profile7,
+    ICoreWebView2ScriptDialogOpeningEventArgs,
 };
 
 use crate::adblock_engine::AdblockEngine;
@@ -53,6 +54,29 @@ pub(super) struct PendingPasswordSave {
     pub username: String,
     pub password: String,
     pub is_update: bool,
+}
+
+pub(super) struct PendingPermissionPrompt {
+    pub id: u64,
+    pub tab_id: u64,
+    pub origin: String,
+    pub host: String,
+    pub kind: String,
+    pub is_private: bool,
+    pub args: ICoreWebView2PermissionRequestedEventArgs,
+    pub deferral: ICoreWebView2Deferral,
+}
+
+pub(super) struct PendingScriptDialog {
+    pub id: u64,
+    pub tab_id: u64,
+    pub origin: String,
+    pub host: String,
+    pub kind: String,
+    pub message: String,
+    pub default_text: String,
+    pub args: ICoreWebView2ScriptDialogOpeningEventArgs,
+    pub deferral: ICoreWebView2Deferral,
 }
 
 pub struct BrowserApp {
@@ -156,6 +180,10 @@ pub struct BrowserApp {
     pub(super) privacy_seed: u64,
     pub(super) pin_hash: Option<String>,
     pub(super) pending_password_save: Option<PendingPasswordSave>,
+    pub(super) pending_permission_prompts: VecDeque<PendingPermissionPrompt>,
+    pub(super) pending_script_dialogs: VecDeque<PendingScriptDialog>,
+    pub(super) next_prompt_id: u64,
+    pub(super) last_download_started_at: Option<Instant>,
     pub(super) pending_external_urls: Vec<String>,
     pub(super) clipboard_clear_secret: Option<(u64, String)>,
     pub(super) clipboard_clear_seq: u64,
@@ -336,6 +364,10 @@ impl BrowserApp {
             privacy_seed,
             pin_hash,
             pending_password_save: None,
+            pending_permission_prompts: VecDeque::new(),
+            pending_script_dialogs: VecDeque::new(),
+            next_prompt_id: 1,
+            last_download_started_at: None,
             pending_external_urls: Vec::new(),
             clipboard_clear_secret: None,
             clipboard_clear_seq: 0,

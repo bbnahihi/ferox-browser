@@ -3,52 +3,68 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2DownloadOperation,
-    ICoreWebView2Environment, ICoreWebView2NavigationStartingEventArgs3,
-    ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2_14, ICoreWebView2_15,
-    ICoreWebView2_2, ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+    ICoreWebView2, ICoreWebView2ContextMenuItemCollection, ICoreWebView2Controller,
+    ICoreWebView2DownloadOperation, ICoreWebView2Environment, ICoreWebView2Environment9,
+    ICoreWebView2NavigationStartingEventArgs3, ICoreWebView2ProcessFailedEventArgs2,
+    ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2_11, ICoreWebView2_14,
+    ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_4, ICoreWebView2_8,
+    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
     COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_NAVIGATION_KIND_BACK_OR_FORWARD,
     COREWEBVIEW2_NAVIGATION_KIND_RELOAD, COREWEBVIEW2_PERMISSION_KIND,
-    COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
-    COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
-    COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+    COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE,
+    COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS,
+    COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+    COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES,
+    COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+    COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
+    COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
     COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PERMISSION_STATE_DENY,
-    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW,
-    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+    COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY, COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT,
+    COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD, COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM,
+    COREWEBVIEW2_SCRIPT_DIALOG_KIND_PROMPT, COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW,
+    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL, COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
 };
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
-    ContainsFullScreenElementChangedEventHandler,
-    CreateCoreWebView2ControllerCompletedHandler, DOMContentLoadedEventHandler,
-    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
-    FocusChangedEventHandler, HistoryChangedEventHandler,
+    ContainsFullScreenElementChangedEventHandler, ContextMenuRequestedEventHandler,
+    CreateCoreWebView2ControllerCompletedHandler, CustomItemSelectedEventHandler,
+    DOMContentLoadedEventHandler, DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
+    FaviconChangedEventHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
-    ServerCertificateErrorDetectedEventHandler, SourceChangedEventHandler,
-    StateChangedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    ScriptDialogOpeningEventHandler, ServerCertificateErrorDetectedEventHandler,
+    SourceChangedEventHandler, StateChangedEventHandler, WebMessageReceivedEventHandler,
+    WebResourceRequestedEventHandler,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-use windows_core::{w, Interface, PWSTR};
+use windows_core::{w, HSTRING, Interface, PCWSTR, PWSTR};
 
 use super::extensions_privacy::{apply_autofill_settings, url_origin};
 use super::{
-    configure_chrome_webview_settings, create_controller_raw, execute_script, get_source_url,
-    get_title, set_controller_bounds, set_controller_visible, RuntimeSecurityState,
+    apply_de_edge_settings, configure_chrome_webview_settings, create_controller_raw,
+    execute_script, get_source_url, get_title, set_controller_bounds, set_controller_visible,
+    RuntimeSecurityState,
 };
 use crate::adblock_engine::AdblockEngine;
 use crate::events::{AppEvent, EventSender};
 use crate::security::should_upgrade_to_https;
 use crate::shortcuts::is_browser_shortcut;
+use crate::urls::{map_browser_internal_scheme, search_engine_label};
 use crate::util::{
     extract_host, is_allowed_tab_virtual_host_url, is_internal_scheme_url, is_virtual_host_url,
 };
@@ -496,6 +512,10 @@ pub fn wire_auxiliary_events(
 ) {
     attach_accelerator_handler(controller, tx.clone(), None);
     attach_adblock_handlers(0, webview, env, ab, tx.clone());
+    apply_de_edge_settings(webview, false);
+    unsafe {
+        attach_context_menu_handler(webview, env, 0, None, tx.clone());
+    }
 
     unsafe {
         let mut tok = 0i64;
@@ -560,6 +580,15 @@ pub fn wire_tab_events(
         attach_navigation_handlers(webview, &ctx);
         attach_new_window_handler(webview, env, &ctx);
         attach_cert_error_handler(webview, &ctx);
+        attach_process_failed_handler(webview, &ctx);
+        attach_script_dialog_handler(webview, &ctx);
+        attach_context_menu_handler(
+            webview,
+            env,
+            ctx.tab_id,
+            Some(Arc::clone(&ctx.security_state)),
+            ctx.tx.clone(),
+        );
         attach_media_favicon_handlers(webview, &ctx);
         attach_download_handler(webview, &ctx);
     }
@@ -580,6 +609,7 @@ unsafe fn attach_focus_and_permissions(
     let _ = controller.add_GotFocus(&focus_handler, &mut tok);
 
     let perms_req = ctx.site_permissions.clone();
+    let tx_perm = ctx.tx.clone();
     let perm_handler = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
         let Some(a) = args else { return Ok(()) };
         let mut uri_pw = PWSTR::null();
@@ -591,7 +621,7 @@ unsafe fn attach_focus_and_permissions(
                 if let Some(kind_key) = map_permission_kind(kind) {
                     let decision = {
                         let guard = perms_req.read().unwrap_or_else(|e| e.into_inner());
-                        guard.get(&(origin, kind_key.to_string())).cloned()
+                        guard.get(&(origin.clone(), kind_key.to_string())).cloned()
                     };
                     if let Some(state_str) = decision {
                         let state = match state_str.as_str() {
@@ -600,6 +630,16 @@ unsafe fn attach_focus_and_permissions(
                             _ => COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
                         };
                         let _ = a.SetState(state);
+                    } else if !origin.is_empty() {
+                        if let Ok(deferral) = a.GetDeferral() {
+                            tx_perm.emit(AppEvent::PermissionPromptRequested {
+                                tab_id,
+                                origin,
+                                kind: kind_key.to_string(),
+                                args: a,
+                                deferral,
+                            });
+                        }
                     }
                 }
             }
@@ -608,6 +648,7 @@ unsafe fn attach_focus_and_permissions(
     }));
     let _ = webview.add_PermissionRequested(&perm_handler, &mut tok);
 
+    apply_de_edge_settings(webview, true);
     if let Ok(s) = webview.Settings() {
         let _ = s.SetAreDefaultContextMenusEnabled(true);
         let _ = s.SetAreDevToolsEnabled(true);
@@ -632,6 +673,15 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
         } else {
             String::new()
         };
+
+        if let Some(mapped) = map_browser_internal_scheme(&uri) {
+            let _ = a.SetCancel(true);
+            tx_ns.emit(AppEvent::InternalSchemeRedirect {
+                tab_id,
+                target_url: mapped,
+            });
+            return Ok(());
+        }
 
         if is_virtual_host_url(&uri) {
             if !is_allowed_tab_virtual_host_url(&uri) {
@@ -742,8 +792,10 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
     let tx_nc = ctx.tx.clone();
     let nc_handler = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
         let mut is_ok = windows_core::BOOL(1);
+        let mut web_err = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
         if let Some(a) = args {
             let _ = a.IsSuccess(&mut is_ok);
+            let _ = a.WebErrorStatus(&mut web_err);
         }
         let (url, title, can_back, can_fwd) = if let Some(wv) = sender {
             let (can_back, can_fwd) = query_back_forward(&wv);
@@ -758,6 +810,7 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
             can_back,
             can_fwd,
             is_success: is_ok.as_bool(),
+            error_status: web_err.0,
         });
         Ok(())
     }));
@@ -967,6 +1020,352 @@ unsafe fn attach_cert_error_handler(webview: &ICoreWebView2, ctx: &TabEventConte
     let _ = wv14.add_ServerCertificateErrorDetected(&cert_handler, &mut cert_tok);
 }
 
+unsafe fn attach_process_failed_handler(webview: &ICoreWebView2, ctx: &TabEventContext) {
+    let tab_id = ctx.tab_id;
+    let tx_pf = ctx.tx.clone();
+    let pf_handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
+        let Some(a) = args else { return Ok(()) };
+        let mut kind = Default::default();
+        if a.ProcessFailedKind(&mut kind).is_err() {
+            return Ok(());
+        }
+        let mut reason = Default::default();
+        if let Ok(a2) = a.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+            let _ = a2.Reason(&mut reason);
+        }
+        let (kind_str, code) = if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+            let c = if reason == COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY {
+                "TAB_OUT_OF_MEMORY"
+            } else {
+                "TAB_CRASHED"
+            };
+            ("render_exited", c)
+        } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE {
+            ("render_unresponsive", "TAB_UNRESPONSIVE")
+        } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+            ("browser_exited", "BROWSER_PROCESS_EXITED")
+        } else {
+            return Ok(());
+        };
+        let url = sender.as_ref().map(get_source_url).unwrap_or_default();
+        tx_pf.emit(AppEvent::TabProcessFailed {
+            tab_id,
+            kind: kind_str.to_string(),
+            code: code.to_string(),
+            url,
+        });
+        Ok(())
+    }));
+    let mut tok = 0i64;
+    let _ = webview.add_ProcessFailed(&pf_handler, &mut tok);
+}
+
+unsafe fn attach_script_dialog_handler(webview: &ICoreWebView2, ctx: &TabEventContext) {
+    let tab_id = ctx.tab_id;
+    let tx_sd = ctx.tx.clone();
+    let sd_handler = ScriptDialogOpeningEventHandler::create(Box::new(move |_, args| {
+        let Some(a) = args else { return Ok(()) };
+        let mut uri_pw = PWSTR::null();
+        let uri = if a.Uri(&mut uri_pw).is_ok() {
+            take_pwstr(uri_pw)
+        } else {
+            String::new()
+        };
+        let mut kind = Default::default();
+        let _ = a.Kind(&mut kind);
+        let kind_str = if kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT {
+            "alert"
+        } else if kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM {
+            "confirm"
+        } else if kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_PROMPT {
+            "prompt"
+        } else if kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD {
+            "beforeunload"
+        } else {
+            "alert"
+        };
+        let mut msg_pw = PWSTR::null();
+        let message: String = if a.Message(&mut msg_pw).is_ok() {
+            take_pwstr(msg_pw).chars().take(2000).collect()
+        } else {
+            String::new()
+        };
+        let mut def_pw = PWSTR::null();
+        let default_text: String = if a.DefaultText(&mut def_pw).is_ok() {
+            take_pwstr(def_pw).chars().take(1000).collect()
+        } else {
+            String::new()
+        };
+        if let Ok(deferral) = a.GetDeferral() {
+            tx_sd.emit(AppEvent::ScriptDialogRequested {
+                tab_id,
+                uri,
+                kind: kind_str.to_string(),
+                message,
+                default_text,
+                args: a,
+                deferral,
+            });
+        }
+        Ok(())
+    }));
+    let mut tok = 0i64;
+    let _ = webview.add_ScriptDialogOpening(&sd_handler, &mut tok);
+}
+
+fn is_edge_context_menu_item(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "webcapture"
+            | "screenshot"
+            | "webselect"
+            | "smartselect"
+            | "readaloud"
+            | "immersivereader"
+            | "share"
+            | "searchinsidebar"
+            | "searchwebfor"
+            | "askcopilot"
+            | "copilot"
+            | "discover"
+            | "collections"
+            | "addtocollections"
+            | "drop"
+            | "sendtodevices"
+            | "qrcode"
+            | "createqrcode"
+            | "translate"
+            | "minimenu"
+            | "visualsearch"
+            | "editimage"
+            | "magnifyimage"
+            | "copyimagetext"
+            | "saveaspdf"
+            | "moreactions"
+            | "feedback"
+            | "help"
+            | "about"
+            | "cast"
+            | "openinedge"
+            | "openlinkinedge"
+            | "openlinkinapplicationguard"
+            | "define"
+            | "rewritewithcopilot"
+            | "explainwithcopilot"
+            | "summarize"
+            | "print"
+    )
+}
+
+unsafe fn clean_menu_collection(items: &ICoreWebView2ContextMenuItemCollection) -> bool {
+    let mut removed_print = false;
+    let mut count = 0u32;
+    if items.Count(&mut count).is_err() {
+        return false;
+    }
+    for idx in (0..count).rev() {
+        let Ok(item) = items.GetValueAtIndex(idx) else {
+            continue;
+        };
+        let mut name_pw = PWSTR::null();
+        let name = if item.Name(&mut name_pw).is_ok() {
+            take_pwstr(name_pw)
+        } else {
+            String::new()
+        };
+        if is_edge_context_menu_item(&name) {
+            if name.trim().eq_ignore_ascii_case("print") {
+                removed_print = true;
+            }
+            let _ = items.RemoveValueAtIndex(idx);
+            continue;
+        }
+        let mut kind = Default::default();
+        if item.Kind(&mut kind).is_ok() && kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU {
+            if let Ok(children) = item.Children() {
+                if clean_menu_collection(&children) {
+                    removed_print = true;
+                }
+                let mut child_count = 0u32;
+                if children.Count(&mut child_count).is_ok() && child_count == 0 {
+                    let _ = items.RemoveValueAtIndex(idx);
+                }
+            }
+        }
+    }
+
+    let mut clean_count = 0u32;
+    if items.Count(&mut clean_count).is_err() || clean_count == 0 {
+        return removed_print;
+    }
+    let mut prev_was_sep = true;
+    let mut i = 0u32;
+    while i < clean_count {
+        let Ok(item) = items.GetValueAtIndex(i) else {
+            i += 1;
+            continue;
+        };
+        let mut kind = Default::default();
+        let is_sep =
+            item.Kind(&mut kind).is_ok() && kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR;
+        if is_sep && prev_was_sep {
+            let _ = items.RemoveValueAtIndex(i);
+            clean_count -= 1;
+            continue;
+        }
+        prev_was_sep = is_sep;
+        i += 1;
+    }
+    while clean_count > 0 {
+        let Ok(last) = items.GetValueAtIndex(clean_count - 1) else {
+            break;
+        };
+        let mut kind = Default::default();
+        if last.Kind(&mut kind).is_ok() && kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR {
+            let _ = items.RemoveValueAtIndex(clean_count - 1);
+            clean_count -= 1;
+        } else {
+            break;
+        }
+    }
+    removed_print
+}
+
+unsafe fn attach_context_menu_handler(
+    webview: &ICoreWebView2,
+    env: &ICoreWebView2Environment,
+    tab_id: u64,
+    security_state: Option<Arc<RwLock<RuntimeSecurityState>>>,
+    tx: EventSender,
+) {
+    let Ok(wv11) = webview.cast::<ICoreWebView2_11>() else {
+        return;
+    };
+    let env9 = env.cast::<ICoreWebView2Environment9>().ok();
+    let cm_handler = ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
+        let Some(a) = args else { return Ok(()) };
+        let Ok(items) = a.MenuItems() else {
+            return Ok(());
+        };
+        let removed_print = clean_menu_collection(&items);
+
+        if tab_id != 0 {
+            if let (Some(env9_ref), Ok(target)) = (env9.as_ref(), a.ContextMenuTarget()) {
+                let (is_en, engine_id) = match &security_state {
+                    Some(sec) => {
+                        let guard = sec.read().unwrap_or_else(|e| e.into_inner());
+                        (guard.language_en, guard.search_engine.clone())
+                    }
+                    None => (false, "google".to_string()),
+                };
+                let mut insert_idx = 0u32;
+
+                let mut has_sel = windows_core::BOOL(0);
+                if target.HasSelection(&mut has_sel).is_ok() && has_sel.as_bool() {
+                    let mut sel_pw = PWSTR::null();
+                    if target.SelectionText(&mut sel_pw).is_ok() {
+                        let sel = take_pwstr(sel_pw).trim().to_string();
+                        if !sel.is_empty() {
+                            let snippet: String = sel.chars().take(28).collect();
+                            let ellipsis = if sel.chars().count() > 28 { "…" } else { "" };
+                            let engine_lbl = search_engine_label(&engine_id);
+                            let label = if is_en {
+                                format!("Search {} for \"{}{}\"", engine_lbl, snippet, ellipsis)
+                            } else {
+                                format!("Tìm kiếm \"{}{}\" với {}", snippet, ellipsis, engine_lbl)
+                            };
+                            let label_w = HSTRING::from(label);
+                            if let Ok(item) = env9_ref.CreateContextMenuItem(
+                                PCWSTR(label_w.as_ptr()),
+                                None,
+                                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                            ) {
+                                let tx_s = tx.clone();
+                                let query: String = sel.chars().take(500).collect();
+                                let sel_handler =
+                                    CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                                        tx_s.emit(AppEvent::ContextMenuSearch {
+                                            query: query.clone(),
+                                            from_tab_id: tab_id,
+                                        });
+                                        Ok(())
+                                    }));
+                                let mut t = 0i64;
+                                if item.add_CustomItemSelected(&sel_handler, &mut t).is_ok()
+                                    && items.InsertValueAtIndex(insert_idx, &item).is_ok()
+                                {
+                                    insert_idx += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let mut has_link = windows_core::BOOL(0);
+                if target.HasLinkUri(&mut has_link).is_ok() && has_link.as_bool() {
+                    let mut link_pw = PWSTR::null();
+                    if target.LinkUri(&mut link_pw).is_ok() {
+                        let link_uri = take_pwstr(link_pw);
+                        if link_uri.starts_with("http://") || link_uri.starts_with("https://") {
+                            let label = if is_en {
+                                "Open link in Glance"
+                            } else {
+                                "Mở liên kết trong Glance"
+                            };
+                            let label_w = HSTRING::from(label);
+                            if let Ok(item) = env9_ref.CreateContextMenuItem(
+                                PCWSTR(label_w.as_ptr()),
+                                None,
+                                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                            ) {
+                                let tx_g = tx.clone();
+                                let url_g = link_uri;
+                                let g_handler =
+                                    CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                                        tx_g.emit(AppEvent::OpenGlance { url: url_g.clone() });
+                                        Ok(())
+                                    }));
+                                let mut t = 0i64;
+                                if item.add_CustomItemSelected(&g_handler, &mut t).is_ok() {
+                                    let _ = items.InsertValueAtIndex(insert_idx, &item);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if removed_print {
+                    let label = if is_en { "Print..." } else { "In..." };
+                    let label_w = HSTRING::from(label);
+                    if let Ok(item) = env9_ref.CreateContextMenuItem(
+                        PCWSTR(label_w.as_ptr()),
+                        None,
+                        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                    ) {
+                        let tx_p = tx.clone();
+                        let p_handler =
+                            CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                                tx_p.emit(AppEvent::TriggerSystemPrint { tab_id });
+                                Ok(())
+                            }));
+                        let mut t = 0i64;
+                        let mut cnt = 0u32;
+                        if item.add_CustomItemSelected(&p_handler, &mut t).is_ok()
+                            && items.Count(&mut cnt).is_ok()
+                        {
+                            let _ = items.InsertValueAtIndex(cnt, &item);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }));
+    let mut tok = 0i64;
+    let _ = wv11.add_ContextMenuRequested(&cm_handler, &mut tok);
+}
+
 unsafe fn attach_media_favicon_handlers(webview: &ICoreWebView2, ctx: &TabEventContext) {
     let tab_id = ctx.tab_id;
     let mut tok = 0i64;
@@ -1140,6 +1539,20 @@ fn map_permission_kind(kind: COREWEBVIEW2_PERMISSION_KIND) -> Option<&'static st
         Some("notifications")
     } else if kind == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ {
         Some("clipboard_read")
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY {
+        Some("autoplay")
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS {
+        Some("local_fonts")
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES {
+        Some("midi")
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS {
+        Some("sensors")
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE {
+        Some("file_read_write")
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS {
+        Some("multiple_automatic_downloads")
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT {
+        Some("window_management")
     } else {
         None
     }

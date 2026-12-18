@@ -4,6 +4,10 @@ use std::time::Instant;
 
 use base64::Engine;
 use chrono::Utc;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
+};
 
 use crate::events::{AppEvent, GlanceAction, MiniplayerAction, PanelAction};
 use crate::ipc::{DownloadItem, HostEvent, UiCommand, UpdateStatusInfo};
@@ -15,14 +19,17 @@ use crate::security::{
 };
 use crate::shortcuts::{match_shortcut, BrowserShortcut};
 use crate::storage::ExtensionMeta;
-use crate::urls::{build_blocked_url, internal_page_name, to_display_url, to_real_url};
+use crate::urls::{
+    build_blocked_url, build_error_url, build_search_url, extract_error_target_url,
+    internal_page_name, to_display_url, to_real_url,
+};
 use crate::util::extract_host;
 use crate::webview::{
     add_browser_extension, allow_tab_internal_nav, clear_browsing_data, close_controller,
     configure_virtual_host, download_pause, execute_media_script, execute_script,
     move_focus_programmatic, navigate, refresh_extensions, remove_document_created_script,
     set_controller_bounds, set_controller_parent, set_controller_visible, set_memory_target_low,
-    url_origin,
+    show_system_print_ui, url_origin, web_error_status_code,
 };
 use crate::window::{
     set_process_eco_qos, TIMER_AUTO_UPDATE, TIMER_MEDIA_POLL, TIMER_SESSION_SAVE,
@@ -176,10 +183,182 @@ impl BrowserApp {
                 can_back,
                 can_fwd,
                 is_success,
-            } => self.on_tab_nav_completed(tab_id, &url, &title, can_back, can_fwd, is_success),
+                error_status,
+            } => self.on_tab_nav_completed(
+                tab_id,
+                &url,
+                &title,
+                can_back,
+                can_fwd,
+                is_success,
+                error_status,
+            ),
+            AppEvent::TabProcessFailed {
+                tab_id,
+                kind,
+                code,
+                url,
+            } => {
+                self.dismiss_pending_dialogs_for_tab(tab_id);
+                if kind == "browser_exited" {
+                    self.send_toast(
+                        self.tr(
+                            "Tiến trình nhân trình duyệt gặp sự cố bất ngờ. Hãy mở lại tab hoặc khởi động lại Ferox.",
+                            "Browser engine process exited unexpectedly. Reopen the tab or restart Ferox.",
+                        ),
+                        "error",
+                    );
+                } else {
+                    let target_url = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == tab_id)
+                        .map(|t| {
+                            if let Some(orig) = &t.error_original_url {
+                                orig.clone()
+                            } else {
+                                let d = to_display_url(&url);
+                                if !d.is_empty() && !d.starts_with("ferox://") && d != "about:blank" {
+                                    d
+                                } else if !t.url.starts_with("ferox://") && t.url != "about:blank" {
+                                    t.url.clone()
+                                } else {
+                                    String::new()
+                                }
+                            }
+                        })
+                        .unwrap_or_default();
+                    let err_url = build_error_url("crash", &code, &target_url, "");
+                    let orig_opt = (!target_url.is_empty()).then_some(target_url);
+                    self.redirect_tab_to_error(tab_id, err_url, orig_opt);
+                }
+            }
+            AppEvent::InternalSchemeRedirect { tab_id, target_url } => {
+                let real = to_real_url(&target_url);
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if target_url.starts_with("ferox://error") {
+                        t.error_original_url = extract_error_target_url(&target_url);
+                    } else {
+                        t.error_original_url = None;
+                    }
+                    t.url = target_url;
+                    t.is_loading = false;
+                    if let Some(wv) = &t.webview {
+                        allow_tab_internal_nav(&self.security_state, tab_id, &real);
+                        navigate(wv, &real);
+                    }
+                }
+                self.session_dirty = true;
+                self.mark_shell_dirty();
+            }
+            AppEvent::ContextMenuSearch { query, from_tab_id } => {
+                let search_url = build_search_url(&self.settings.search_engine, &query);
+                let priv_mode = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == from_tab_id)
+                    .is_some_and(|t| t.is_private);
+                self.create_tab(&search_url, priv_mode, true, false);
+            }
+            AppEvent::TriggerSystemPrint { tab_id } => {
+                if let Some(wv) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .and_then(|t| t.webview.as_ref())
+                {
+                    show_system_print_ui(wv);
+                }
+            }
+            AppEvent::PermissionPromptRequested {
+                tab_id,
+                origin,
+                kind,
+                args,
+                deferral,
+            } => {
+                if self.is_locked {
+                    unsafe {
+                        let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                        let _ = deferral.Complete();
+                    }
+                    return;
+                }
+                let is_private = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .is_some_and(|t| t.is_private);
+                let id = self.next_prompt_id;
+                self.next_prompt_id += 1;
+                let host = extract_host(&origin);
+                self.pending_permission_prompts.push_back(super::PendingPermissionPrompt {
+                    id,
+                    tab_id,
+                    origin,
+                    host,
+                    kind,
+                    is_private,
+                    args,
+                    deferral,
+                });
+                if !matches!(
+                    self.popup_kind,
+                    Some(PopupKind::ScriptDialog) | Some(PopupKind::PermissionPrompt)
+                ) {
+                    self.show_next_pending_dialog();
+                }
+            }
+            AppEvent::ScriptDialogRequested {
+                tab_id,
+                uri,
+                kind,
+                message,
+                default_text,
+                args,
+                deferral,
+            } => {
+                if self.is_locked {
+                    unsafe {
+                        if kind == "alert" {
+                            let _ = args.Accept();
+                        }
+                        let _ = deferral.Complete();
+                    }
+                    return;
+                }
+                let id = self.next_prompt_id;
+                self.next_prompt_id += 1;
+                let origin = url_origin(&uri);
+                let host = extract_host(&uri);
+                self.pending_script_dialogs.push_back(super::PendingScriptDialog {
+                    id,
+                    tab_id,
+                    origin,
+                    host,
+                    kind,
+                    message,
+                    default_text,
+                    args,
+                    deferral,
+                });
+                if self.popup_kind != Some(PopupKind::ScriptDialog) {
+                    if self.popup_kind == Some(PopupKind::PermissionPrompt) {
+                        self.popup_kind = None;
+                    }
+                    self.show_next_pending_dialog();
+                }
+            }
             AppEvent::TabSourceChanged { tab_id, url } => {
                 let display = to_display_url(&url);
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if display.starts_with("ferox://error") {
+                        if tab.error_original_url.is_none() {
+                            tab.error_original_url = extract_error_target_url(&display);
+                        }
+                    } else {
+                        tab.error_original_url = None;
+                    }
                     tab.url = display;
                 }
                 self.session_dirty = true;
@@ -579,7 +758,28 @@ impl BrowserApp {
             if let Some(err) = cert_err {
                 t.cert_error = Some(err);
             }
+            t.error_original_url = None;
             t.url = blocked;
+            t.is_loading = false;
+            if let Some(wv) = &t.webview {
+                allow_tab_internal_nav(&self.security_state, tab_id, &real);
+                navigate(wv, &real);
+            }
+        }
+        self.mark_shell_dirty();
+    }
+
+    fn redirect_tab_to_error(
+        &mut self,
+        tab_id: u64,
+        error_url: String,
+        original_url: Option<String>,
+    ) {
+        let real = to_real_url(&error_url);
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            t.error_original_url = original_url;
+            t.pending_nav_url = None;
+            t.url = error_url;
             t.is_loading = false;
             if let Some(wv) = &t.webview {
                 allow_tab_internal_nav(&self.security_state, tab_id, &real);
@@ -639,6 +839,7 @@ impl BrowserApp {
     }
 
     fn on_window_closing(&mut self) {
+        self.dismiss_all_pending_dialogs();
         self.clear_saved_password_clipboard();
         if self.miniplayer_tab_id.is_some() {
             self.exit_miniplayer(true, false);
@@ -722,6 +923,9 @@ impl BrowserApp {
 
     fn on_tab_nav_starting(&mut self, tab_id: u64, url: &str) {
         let display = to_display_url(url);
+        if !display.starts_with("ferox://error") {
+            self.dismiss_pending_dialogs_for_tab(tab_id);
+        }
         if !display.starts_with("ferox://") {
             self.adblock.write().unwrap().reset_tab_count(tab_id);
         }
@@ -735,6 +939,16 @@ impl BrowserApp {
         let spoof = check_homograph_host(&display).map(|s| (s.unicode_host, s.punycode_host));
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.is_loading = true;
+            if display.starts_with("ferox://error") {
+                if tab.error_original_url.is_none() {
+                    tab.error_original_url = extract_error_target_url(&display);
+                }
+            } else {
+                tab.error_original_url = None;
+                tab.pending_nav_url =
+                    (!display.starts_with("ferox://") && display != "about:blank")
+                        .then_some(display.clone());
+            }
             tab.url = display.clone();
             tab.media_snapshot = None;
             tab.reader_mode_active = false;
@@ -752,6 +966,7 @@ impl BrowserApp {
         self.mark_shell_dirty();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn on_tab_nav_completed(
         &mut self,
         tab_id: u64,
@@ -760,15 +975,23 @@ impl BrowserApp {
         can_back: bool,
         can_fwd: bool,
         is_success: bool,
+        error_status: i32,
     ) {
         let display = to_display_url(url);
         let mut is_priv = false;
         let mut cert_err_present = false;
         let mut hist_title = String::new();
+        let mut pending_nav = None;
         let spoof = check_homograph_host(&display).map(|s| (s.unicode_host, s.punycode_host));
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.is_loading = false;
             tab.url = display.clone();
+            pending_nav = tab.pending_nav_url.take();
+            if is_success && !display.starts_with("ferox://error") {
+                tab.error_original_url = None;
+            } else if display.starts_with("ferox://error") && tab.error_original_url.is_none() {
+                tab.error_original_url = extract_error_target_url(&display);
+            }
             if !title.trim().is_empty() {
                 tab.title = title.to_string();
             }
@@ -809,6 +1032,36 @@ impl BrowserApp {
             );
             self.redirect_tab_to_blocked(tab_id, blocked, None);
             return;
+        }
+
+        if !is_success
+            && !cert_err_present
+            && error_status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED.0
+        {
+            let recent_download_abort = error_status
+                == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED.0
+                && self
+                    .last_download_started_at
+                    .is_some_and(|t| t.elapsed().as_millis() < 2000);
+            if !recent_download_abort {
+                let failed_url = if !display.is_empty()
+                    && !display.starts_with("ferox://")
+                    && display != "about:blank"
+                {
+                    display.clone()
+                } else {
+                    pending_nav.unwrap_or_default()
+                };
+                if !failed_url.is_empty()
+                    && !failed_url.starts_with("ferox://")
+                    && failed_url != "about:blank"
+                {
+                    let code = web_error_status_code(error_status);
+                    let err_url = build_error_url("network", code, &failed_url, "");
+                    self.redirect_tab_to_error(tab_id, err_url, Some(failed_url));
+                    return;
+                }
+            }
         }
 
         if !is_priv && !display.starts_with("ferox://") {
@@ -914,6 +1167,7 @@ impl BrowserApp {
         total_bytes: i64,
         operation: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation,
     ) {
+        self.last_download_started_at = Some(Instant::now());
         let filename = PathBuf::from(&save_path)
             .file_name()
             .map(|n| n.to_string_lossy().to_string())

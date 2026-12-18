@@ -660,4 +660,140 @@ function renderPasswordsPopup(state) {
   send("ResizePopup", { width: 330, height: Math.min(460, Math.max(130, targetH)) });
 }
 
+function renderPermissionPromptPopup(_state, prompt) {
+  if (!prompt) return;
+  const kindMeta = {
+    camera: { labelKey: "permKindCamera", icon: ICONS.camera },
+    microphone: { labelKey: "permKindMic", icon: ICONS.mic },
+    geolocation: { labelKey: "permKindLocation", icon: ICONS.mapPin },
+    notifications: { labelKey: "permKindNotifications", icon: ICONS.bell },
+    clipboard_read: { labelKey: "permKindClipboard", icon: ICONS.clipboard },
+    autoplay: { labelKey: "permKindAutoplay", icon: ICONS.play },
+    local_fonts: { labelKey: "permKindFonts", icon: ICONS.info },
+    midi: { labelKey: "permKindMidi", icon: ICONS.media },
+    sensors: { labelKey: "permKindSensors", icon: ICONS.compass },
+    file_read_write: { labelKey: "permKindFiles", icon: ICONS.folder },
+    multiple_automatic_downloads: { labelKey: "permKindDownloads", icon: ICONS.download },
+    window_management: { labelKey: "permKindWindows", icon: ICONS.layers },
+  };
+  const meta = kindMeta[prompt.kind] || { labelKey: "permKindUnknown", icon: ICONS.shield };
+  const hostLabel = prompt.host || prompt.origin || "this site";
+
+  root.innerHTML = `
+    <div class="prompt-popup" role="dialog" aria-modal="true" aria-labelledby="permPromptTitle">
+      <div class="prompt-header">
+        <span class="prompt-icon">${meta.icon}</span>
+        <div style="min-width:0;flex:1;">
+          <div class="prompt-kicker">${ICONS.flame}<span>${esc(t("permPromptHeader"))}</span></div>
+          <div id="permPromptTitle" class="prompt-host">${esc(hostLabel)}</div>
+        </div>
+      </div>
+      <div class="prompt-body">${esc(t("permPromptAsk", { host: hostLabel, perm: t(meta.labelKey) }))}</div>
+      ${prompt.is_private
+        ? `<div class="row-meta" style="white-space:normal;">${esc(t("permPromptPrivateHint"))}</div>`
+        : `<label class="prompt-remember"><input id="permRememberCb" type="checkbox" checked /><span>${esc(t("permPromptRemember"))}</span></label>`}
+      <div class="prompt-actions">
+        <button id="btnPermDeny" type="button" class="btn btn-danger">${esc(t("permPromptDeny"))}</button>
+        <button id="btnPermAllow" type="button" class="btn btn-primary">${esc(t("permPromptAllow"))}</button>
+      </div>
+    </div>
+  `;
+
+  const rememberEl = document.getElementById("permRememberCb");
+  const allowBtn = document.getElementById("btnPermAllow");
+  const denyBtn = document.getElementById("btnPermDeny");
+  allowBtn?.addEventListener("click", () => {
+    send("RespondPermissionPrompt", {
+      id: prompt.id,
+      allow: true,
+      remember: Boolean(rememberEl?.checked && !prompt.is_private),
+    });
+  });
+  denyBtn?.addEventListener("click", () => {
+    send("RespondPermissionPrompt", {
+      id: prompt.id,
+      allow: false,
+      remember: Boolean(rememberEl?.checked && !prompt.is_private),
+    });
+  });
+  allowBtn?.focus();
+
+  const h = Math.min(300, Math.max(176, (root.scrollHeight || 190) + 10));
+  send("ResizePopup", { width: 360, height: h });
+}
+
+function renderScriptDialogPopup(_state, prompt) {
+  if (!prompt) return;
+  const hostLabel = prompt.host || prompt.origin || "this page";
+  const headerKey = prompt.kind === "confirm"
+    ? "sdConfirmHeader"
+    : prompt.kind === "prompt"
+    ? "sdPromptHeader"
+    : prompt.kind === "beforeunload"
+    ? "sdBeforeUnloadHeader"
+    : "sdAlertHeader";
+  const msgText = prompt.kind === "beforeunload" && !prompt.message
+    ? t("sdBeforeUnloadFallback")
+    : prompt.message;
+  const isPrompt = prompt.kind === "prompt";
+  const isAlert = prompt.kind === "alert";
+  const okLabel = prompt.kind === "beforeunload" ? t("sdLeave") : t("sdOk");
+  const cancelLabel = prompt.kind === "beforeunload" ? t("sdStay") : t("sdCancel");
+
+  root.innerHTML = `
+    <div class="prompt-popup" role="dialog" aria-modal="true" aria-labelledby="sdDialogTitle">
+      <div class="prompt-header">
+        <span class="prompt-icon">${ICONS.flame}</span>
+        <div style="min-width:0;flex:1;">
+          <div class="prompt-kicker"><span>${esc(t("errBrandLabel"))}</span></div>
+          <div id="sdDialogTitle" class="prompt-host">${esc(t(headerKey, { host: hostLabel }))}</div>
+        </div>
+      </div>
+      <div class="sd-message">${esc(msgText || "")}</div>
+      ${isPrompt ? `<input id="sdPromptInput" class="text-input" type="text" value="${esc(prompt.default_text || "")}" style="width:100%;" />` : ""}
+      <div class="prompt-actions">
+        ${!isAlert ? `<button id="btnSdCancel" type="button" class="btn">${esc(cancelLabel)}</button>` : ""}
+        <button id="btnSdOk" type="button" class="btn btn-primary">${esc(okLabel)}</button>
+      </div>
+    </div>
+  `;
+
+  const inputEl = document.getElementById("sdPromptInput");
+  const okBtn = document.getElementById("btnSdOk");
+  const cancelBtn = document.getElementById("btnSdCancel");
+
+  const submitOk = () => {
+    send("RespondScriptDialog", {
+      id: prompt.id,
+      accepted: true,
+      result_text: inputEl ? inputEl.value : "",
+    });
+  };
+  const submitCancel = () => {
+    send("RespondScriptDialog", {
+      id: prompt.id,
+      accepted: false,
+      result_text: "",
+    });
+  };
+
+  okBtn?.addEventListener("click", submitOk);
+  cancelBtn?.addEventListener("click", submitCancel);
+  if (inputEl) {
+    inputEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitOk();
+      }
+    });
+    inputEl.focus();
+    inputEl.select();
+  } else {
+    okBtn?.focus();
+  }
+
+  const h = Math.min(420, Math.max(168, (root.scrollHeight || 200) + 10));
+  send("ResizePopup", { width: 420, height: h });
+}
+
 send("PopupReady");

@@ -27,7 +27,7 @@ function captureFocusSelector(container) {
 let omniboxPopupWidth = 520;
 let omniboxQuery = "";
 
-function renderPopup(kind, state, adblock, suggestions, selectedIdx = null, query = "", popupWidth = null) {
+function renderPopup(kind, state, adblock, suggestions, selectedIdx = null, query = "", popupWidth = null, prompt = null) {
   const focusSel = currentKind === kind ? captureFocusSelector(root) : null;
   currentKind = kind;
   lastState = state;
@@ -41,6 +41,10 @@ function renderPopup(kind, state, adblock, suggestions, selectedIdx = null, quer
   if (kind === "omnibox") {
     omniboxQuery = query || "";
     renderOmnibox(suggestions, selectedIdx, omniboxQuery);
+  } else if (kind === "perm_prompt") {
+    renderPermissionPromptPopup(state, prompt);
+  } else if (kind === "script_dialog") {
+    renderScriptDialogPopup(state, prompt);
   } else if (kind === "palette") {
     renderCommandPalette(state);
   } else if (kind === "workspaces") {
@@ -547,7 +551,7 @@ window.chrome.webview.addEventListener("message", (ev) => {
   if (msg.type === "PopupMode") {
     const p = msg.payload;
     const kindChanged = currentKind !== p.kind;
-    renderPopup(p.kind, p.state, p.adblock, p.suggestions, null, p.query || "", p.popup_width ?? null);
+    renderPopup(p.kind, p.state, p.adblock, p.suggestions, null, p.query || "", p.popup_width ?? null, p.prompt || null);
     if (kindChanged || p.kind !== "omnibox") {
       root.classList.remove("popup-enter");
       void root.offsetWidth;
@@ -568,6 +572,8 @@ window.chrome.webview.addEventListener("message", (ev) => {
     currentKind !== "omnibox" &&
     currentKind !== "palette" &&
     currentKind !== "workspaces" &&
+    currentKind !== "perm_prompt" &&
+    currentKind !== "script_dialog" &&
     lastAdblock
   ) {
     const holdMedia =

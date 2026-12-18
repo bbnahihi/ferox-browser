@@ -64,6 +64,12 @@ pub const INTERNAL_PAGES: &[InternalPageDef] = &[
         title_vi: "Đã chặn",
         in_omnibox: false,
     },
+    InternalPageDef {
+        slug: "error",
+        title_en: "Page Load Error",
+        title_vi: "Lỗi tải trang",
+        in_omnibox: false,
+    },
 ];
 
 struct SearchEngineDef {
@@ -153,6 +159,59 @@ pub fn build_blocked_url(kind: &str, target_url: &str, reason: &str, issuer: &st
         ser.append_pair("issuer", issuer);
     }
     format!("ferox://blocked?{}", ser.finish())
+}
+
+pub fn build_error_url(kind: &str, code: &str, target_url: &str, detail: &str) -> String {
+    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+    ser.append_pair("kind", kind);
+    ser.append_pair("code", code);
+    ser.append_pair("url", target_url);
+    if !detail.is_empty() {
+        ser.append_pair("detail", detail);
+    }
+    format!("ferox://error?{}", ser.finish())
+}
+
+pub fn extract_error_target_url(display_url: &str) -> Option<String> {
+    let query = display_url.strip_prefix("ferox://error?")?;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        if k == "url" {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn map_browser_internal_scheme(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("edge://")
+        .or_else(|| lower.strip_prefix("chrome://"))?;
+    let path = rest.split(['?', '#']).next().unwrap_or(rest).trim_matches('/');
+    let mapped = match path {
+        "" | "newtab" | "home" => "ferox://newtab".to_string(),
+        "settings/passwords" | "passwords" | "wallet" | "wallet/passwords" => {
+            "ferox://passwords".to_string()
+        }
+        p if p == "settings" || p.starts_with("settings/") => "ferox://settings".to_string(),
+        p if p == "downloads" || p.starts_with("downloads/") => "ferox://downloads".to_string(),
+        p if p == "history" || p.starts_with("history/") => "ferox://history".to_string(),
+        p if p == "bookmarks"
+            || p == "favorites"
+            || p.starts_with("bookmarks/")
+            || p.starts_with("favorites/") =>
+        {
+            "ferox://bookmarks".to_string()
+        }
+        p if p == "extensions" || p.starts_with("extensions/") => "ferox://extensions".to_string(),
+        "adblock" => "ferox://adblock".to_string(),
+        _ => build_error_url("internal", "ERR_UNSUPPORTED_SCHEME", trimmed, ""),
+    };
+    Some(mapped)
 }
 
 pub fn looks_like_url(input: &str) -> bool {
@@ -249,5 +308,52 @@ mod tests {
         assert!(resolve_keyword_search("@yt   ", "en").is_none());
         assert!(resolve_keyword_search("regular query", "en").is_none());
         assert!(resolve_keyword_search("@unknown test", "en").is_none());
+    }
+
+    #[test]
+    fn test_error_url_and_scheme_mapping() {
+        let err = build_error_url("network", "ERR_NAME_NOT_RESOLVED", "https://nope.invalid/a?b=1", "");
+        assert!(err.starts_with("ferox://error?"));
+        assert_eq!(
+            extract_error_target_url(&err).as_deref(),
+            Some("https://nope.invalid/a?b=1")
+        );
+        assert_eq!(extract_error_target_url("ferox://newtab"), None);
+
+        assert_eq!(
+            map_browser_internal_scheme("edge://settings"),
+            Some("ferox://settings".to_string())
+        );
+        assert_eq!(
+            map_browser_internal_scheme("EDGE://Settings/Passwords"),
+            Some("ferox://passwords".to_string())
+        );
+        assert_eq!(
+            map_browser_internal_scheme("chrome://downloads/"),
+            Some("ferox://downloads".to_string())
+        );
+        assert_eq!(
+            map_browser_internal_scheme("edge://favorites"),
+            Some("ferox://bookmarks".to_string())
+        );
+        assert_eq!(
+            map_browser_internal_scheme("chrome://extensions"),
+            Some("ferox://extensions".to_string())
+        );
+        assert_eq!(
+            map_browser_internal_scheme("edge://newtab"),
+            Some("ferox://newtab".to_string())
+        );
+        let unsupported = map_browser_internal_scheme("edge://flags").unwrap();
+        assert!(unsupported.starts_with("ferox://error?"));
+        assert!(unsupported.contains("ERR_UNSUPPORTED_SCHEME"));
+
+        // Must never intercept chrome-extension:// or normal web URLs
+        assert_eq!(
+            map_browser_internal_scheme("chrome-extension://abcdefghijklmnop/popup.html"),
+            None
+        );
+        assert_eq!(map_browser_internal_scheme("https://example.com"), None);
+        assert_eq!(map_browser_internal_scheme("ferox://settings"), None);
     }
 }

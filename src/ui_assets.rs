@@ -21,6 +21,7 @@ const UI_FILES: &[(&str, &str)] = &[
     ("passwords.html", include_str!("../ui/passwords.html")),
     ("settings.html", include_str!("../ui/settings.html")),
     ("blocked.html", include_str!("../ui/blocked.html")),
+    ("error.html", include_str!("../ui/error.html")),
 ];
 
 const STAMP_FILE: &str = ".ferox-ui-stamp";

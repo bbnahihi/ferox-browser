@@ -91,6 +91,7 @@ pub fn is_allowed_tab_virtual_host_url(url: &str) -> bool {
             | "/passwords.html"
             | "/settings.html"
             | "/blocked.html"
+            | "/error.html"
     )
 }
 

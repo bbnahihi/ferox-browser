@@ -404,6 +404,17 @@ impl Default for UpdateStatusInfo {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct PopupPromptPayload {
+    pub id: u64,
+    pub kind: String,
+    pub origin: String,
+    pub host: String,
+    pub message: String,
+    pub default_text: String,
+    pub is_private: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserStateSnapshot {
     pub tabs: Vec<TabSummary>,
@@ -758,6 +769,18 @@ pub enum UiCommand {
         pin: String,
     },
     RestartBrowser,
+    RespondPermissionPrompt {
+        id: u64,
+        allow: bool,
+        #[serde(default)]
+        remember: bool,
+    },
+    RespondScriptDialog {
+        id: u64,
+        accepted: bool,
+        #[serde(default)]
+        result_text: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -773,6 +796,8 @@ pub enum HostEvent {
         popup_width: Option<f64>,
         #[serde(default)]
         query: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<PopupPromptPayload>,
     },
     OmniboxSuggestions {
         items: Vec<OmniboxSuggestion>,

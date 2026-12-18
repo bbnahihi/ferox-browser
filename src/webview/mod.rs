@@ -9,9 +9,11 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
     ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, ICoreWebView2DownloadOperation,
     ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
+    ICoreWebView2Settings2, ICoreWebView2Settings7, ICoreWebView2_16,
     ICoreWebView2_19, ICoreWebView2_3, ICoreWebView2_8,
     COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+    COREWEBVIEW2_PDF_TOOLBAR_ITEMS_MORE_SETTINGS, COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM,
 };
 use webview2_com::{
     take_pwstr, wait_with_pump, CoreWebView2EnvironmentOptions,
@@ -47,6 +49,8 @@ pub struct RuntimeSecurityState {
     pub gpc_enabled: bool,
     pub autofill_enabled: bool,
     pub password_autosave_enabled: bool,
+    pub language_en: bool,
+    pub search_engine: String,
     pub https_exceptions: HashSet<String>,
     pub threat_bypass_hosts: HashSet<String>,
     pub cert_bypass_hosts: HashSet<String>,
@@ -64,6 +68,8 @@ impl RuntimeSecurityState {
             gpc_enabled: s.gpc_enabled,
             autofill_enabled: s.autofill_enabled,
             password_autosave_enabled: s.password_autosave_enabled,
+            language_en: s.language == "en",
+            search_engine: s.search_engine.clone(),
             https_exceptions: HashSet::new(),
             threat_bypass_hosts: HashSet::new(),
             cert_bypass_hosts: HashSet::new(),
@@ -80,6 +86,8 @@ impl RuntimeSecurityState {
         self.gpc_enabled = s.gpc_enabled;
         self.autofill_enabled = s.autofill_enabled;
         self.password_autosave_enabled = s.password_autosave_enabled;
+        self.language_en = s.language == "en";
+        self.search_engine = s.search_engine.clone();
     }
 }
 
@@ -268,6 +276,75 @@ pub fn configure_chrome_webview_settings(webview: &ICoreWebView2) {
             let _ = s.SetAreDefaultContextMenusEnabled(false);
             let _ = s.SetIsStatusBarEnabled(false);
         }
+    }
+}
+
+pub fn strip_edge_from_user_agent(ua: &str) -> String {
+    ua.split_whitespace()
+        .filter(|tok| {
+            !tok.starts_with("Edg/")
+                && !tok.starts_with("EdgA/")
+                && !tok.starts_with("EdgiOS/")
+                && !tok.starts_with("Edge/")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn apply_de_edge_settings(webview: &ICoreWebView2, disable_default_script_dialogs: bool) {
+    unsafe {
+        if let Ok(s) = webview.Settings() {
+            let _ = s.SetIsBuiltInErrorPageEnabled(false);
+            if disable_default_script_dialogs {
+                let _ = s.SetAreDefaultScriptDialogsEnabled(false);
+            }
+            if let Ok(s2) = s.cast::<ICoreWebView2Settings2>() {
+                let mut pw = PWSTR::null();
+                if s2.UserAgent(&mut pw).is_ok() {
+                    let ua = take_pwstr(pw);
+                    let cleaned = strip_edge_from_user_agent(&ua);
+                    if !cleaned.is_empty() && cleaned != ua {
+                        let w = HSTRING::from(cleaned);
+                        let _ = s2.SetUserAgent(PCWSTR(w.as_ptr()));
+                    }
+                }
+            }
+            if let Ok(s7) = s.cast::<ICoreWebView2Settings7>() {
+                let _ = s7.SetHiddenPdfToolbarItems(COREWEBVIEW2_PDF_TOOLBAR_ITEMS_MORE_SETTINGS);
+            }
+        }
+    }
+}
+
+pub fn show_system_print_ui(webview: &ICoreWebView2) {
+    unsafe {
+        if let Ok(wv16) = webview.cast::<ICoreWebView2_16>() {
+            if wv16
+                .ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM)
+                .is_ok()
+            {
+                return;
+            }
+        }
+    }
+    execute_script(webview, "window.print();");
+}
+
+pub fn web_error_status_code(raw: i32) -> &'static str {
+    match raw {
+        13 => "ERR_NAME_NOT_RESOLVED",
+        11 => "ERR_INTERNET_DISCONNECTED",
+        12 => "ERR_CONNECTION_REFUSED",
+        7 => "ERR_CONNECTION_TIMED_OUT",
+        6 => "ERR_ADDRESS_UNREACHABLE",
+        10 => "ERR_CONNECTION_RESET",
+        9 => "ERR_CONNECTION_ABORTED",
+        8 => "ERR_INVALID_HTTP_RESPONSE",
+        15 => "ERR_TOO_MANY_REDIRECTS",
+        17 => "ERR_INVALID_AUTH_CREDENTIALS",
+        18 => "ERR_PROXY_AUTH_REQUIRED",
+        1..=5 => "ERR_CERT_INVALID",
+        _ => "ERR_FAILED",
     }
 }
 
@@ -531,5 +608,16 @@ mod tests {
         assert!(is_browser_shortcut(0x42, true, true, false)); // Ctrl+Shift+B
         assert!(is_browser_shortcut(0x4C, true, true, false)); // Ctrl+Shift+L
         assert!(!is_browser_shortcut(0x4F, true, false, false)); // Ctrl+O not captured
+    }
+
+    #[test]
+    fn test_strip_edge_from_user_agent() {
+        let edge_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+        assert_eq!(
+            super::strip_edge_from_user_agent(edge_ua),
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        );
+        let clean_ua = "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36";
+        assert_eq!(super::strip_edge_from_user_agent(clean_ua), clean_ua);
     }
 }

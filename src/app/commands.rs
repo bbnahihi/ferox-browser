@@ -1,5 +1,10 @@
 use std::sync::atomic::Ordering;
 
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
+};
+use windows_core::{HSTRING, PCWSTR};
+
 use crate::events::BgEvent;
 use crate::extensions::{
     download_and_unpack_webstore_crx, parse_chrome_webstore_id, unpack_extension_package,
@@ -209,7 +214,9 @@ impl BrowserApp {
             | UiCommand::ExportPasswordsEncrypted { .. }
             | UiCommand::ImportPasswordsEncrypted { .. }
             | UiCommand::ImportPasswordsCsv
-            | UiCommand::ExportPasswordsCsv => self.cmd_privacy_and_security(source_tag, cmd),
+            | UiCommand::ExportPasswordsCsv
+            | UiCommand::RespondPermissionPrompt { .. }
+            | UiCommand::RespondScriptDialog { .. } => self.cmd_privacy_and_security(source_tag, cmd),
 
             UiCommand::ImportBrowserData { .. }
             | UiCommand::RescanBrowsers
@@ -1007,6 +1014,8 @@ impl BrowserApp {
             for page in INTERNAL_PAGES.iter().filter(|p| p.in_omnibox).map(|p| p.slug) {
                 self.refresh_open_internal_pages(page);
             }
+            self.refresh_open_internal_pages("blocked");
+            self.refresh_open_internal_pages("error");
         } else {
             self.refresh_open_internal_pages("settings");
         }
@@ -1287,8 +1296,84 @@ impl BrowserApp {
                 }
             }
             UiCommand::LockBrowser => {
+                self.dismiss_all_pending_dialogs();
                 self.close_popup();
                 self.request_lock_browser();
+            }
+            UiCommand::RespondPermissionPrompt {
+                id,
+                allow,
+                remember,
+            } => {
+                let mut found_idx = None;
+                for (i, p) in self.pending_permission_prompts.iter().enumerate() {
+                    if p.id == id {
+                        found_idx = Some(i);
+                        break;
+                    }
+                }
+                if let Some(idx) = found_idx {
+                    if let Some(prompt) = self.pending_permission_prompts.remove(idx) {
+                        if remember && !prompt.is_private && !prompt.origin.is_empty() {
+                            let state_str = if allow { "allow" } else { "deny" };
+                            let _ = self.storage.set_site_permission(
+                                &prompt.origin,
+                                &prompt.kind,
+                                state_str,
+                            );
+                            self.site_permissions
+                                .write()
+                                .unwrap()
+                                .insert((prompt.origin, prompt.kind), state_str.to_string());
+                        }
+                        unsafe {
+                            let _ = prompt.args.SetState(if allow {
+                                COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                            } else {
+                                COREWEBVIEW2_PERMISSION_STATE_DENY
+                            });
+                            let _ = prompt.deferral.Complete();
+                        }
+                    }
+                }
+                if self.popup_kind == Some(PopupKind::PermissionPrompt) {
+                    self.close_popup_with_opts(false, true);
+                } else {
+                    self.show_next_pending_dialog();
+                }
+                self.mark_shell_dirty();
+            }
+            UiCommand::RespondScriptDialog {
+                id,
+                accepted,
+                result_text,
+            } => {
+                let mut found_idx = None;
+                for (i, d) in self.pending_script_dialogs.iter().enumerate() {
+                    if d.id == id {
+                        found_idx = Some(i);
+                        break;
+                    }
+                }
+                if let Some(idx) = found_idx {
+                    if let Some(dlg) = self.pending_script_dialogs.remove(idx) {
+                        unsafe {
+                            if accepted {
+                                if dlg.kind == "prompt" {
+                                    let text_w = HSTRING::from(result_text);
+                                    let _ = dlg.args.SetResultText(PCWSTR(text_w.as_ptr()));
+                                }
+                                let _ = dlg.args.Accept();
+                            }
+                            let _ = dlg.deferral.Complete();
+                        }
+                    }
+                }
+                if self.popup_kind == Some(PopupKind::ScriptDialog) {
+                    self.close_popup_with_opts(false, true);
+                } else {
+                    self.show_next_pending_dialog();
+                }
             }
             UiCommand::UnlockBrowser { pin } => {
                 let ok = self

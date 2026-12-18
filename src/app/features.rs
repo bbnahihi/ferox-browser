@@ -16,7 +16,7 @@ use crate::webview::{
     add_document_created_script, allow_tab_internal_nav, apply_tab_security_settings,
     clear_browsing_data, close_controller, execute_script, go_back, go_forward, hard_reload,
     navigate, open_devtools, post_json, reload, remove_document_created_script, set_muted,
-    set_zoom_factor, stop, url_origin, TabScriptKind,
+    set_zoom_factor, show_system_print_ui, stop, url_origin, TabScriptKind,
 };
 use crate::window::{clear_clipboard_if_matches, copy_text_to_clipboard};
 use crate::youtube_adblock::YOUTUBE_ADBLOCK_SCRIPT;
@@ -384,25 +384,34 @@ impl BrowserApp {
     }
 
     pub(super) fn reload_active_tab(&self) {
-        if let Some(wv) = self.active_tab_webview() {
-            reload(wv);
-        }
+        self.reload_tab(self.active_tab_id);
     }
 
     pub(super) fn reload_tab(&self, tab_id: u64) {
-        if let Some(wv) = self
-            .tabs
-            .iter()
-            .find(|t| t.id == tab_id)
-            .and_then(|t| t.webview.as_ref())
-        {
-            reload(wv);
+        if let Some(t) = self.tabs.iter().find(|t| t.id == tab_id) {
+            if let Some(wv) = &t.webview {
+                if t.url.starts_with("ferox://error") {
+                    if let Some(orig) = t.error_original_url.as_deref().filter(|s| !s.is_empty()) {
+                        navigate(wv, orig);
+                        return;
+                    }
+                }
+                reload(wv);
+            }
         }
     }
 
     pub(super) fn hard_reload_active_tab(&self) {
-        if let Some(wv) = self.active_tab_webview() {
-            hard_reload(wv);
+        if let Some(t) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
+            if let Some(wv) = &t.webview {
+                if t.url.starts_with("ferox://error") {
+                    if let Some(orig) = t.error_original_url.as_deref().filter(|s| !s.is_empty()) {
+                        navigate(wv, orig);
+                        return;
+                    }
+                }
+                hard_reload(wv);
+            }
         }
     }
 
@@ -541,7 +550,7 @@ impl BrowserApp {
 
     pub(super) fn print_active_tab(&self) {
         if let Some(wv) = self.active_tab_webview() {
-            execute_script(wv, "window.print();");
+            show_system_print_ui(wv);
         }
     }
 
@@ -602,12 +611,19 @@ impl BrowserApp {
                     && perms_for_tabs
                         .get(&(org, "javascript".to_string()))
                         .is_some_and(|v| v == "deny");
+                let effective_display = if t.url.starts_with("ferox://error") {
+                    t.error_original_url
+                        .clone()
+                        .unwrap_or_else(|| t.url.clone())
+                } else {
+                    t.url.clone()
+                };
                 TabSummary {
                     id: t.id,
                     title: t.title.clone(),
                     url: t.url.clone(),
-                    display_url: t.url.clone(),
-                    host: extract_host(&t.url),
+                    display_url: effective_display.clone(),
+                    host: extract_host(&effective_display),
                     favicon_url: t.favicon_url.clone(),
                     is_loading: t.is_loading,
                     can_go_back: t.can_go_back,

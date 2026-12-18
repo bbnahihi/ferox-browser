@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2BrowserExtension, ICoreWebView2Controller,
-    ICoreWebView2DownloadOperation,
+    ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
+    ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2ScriptDialogOpeningEventArgs,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
@@ -74,6 +75,40 @@ pub enum AppEvent {
         can_back: bool,
         can_fwd: bool,
         is_success: bool,
+        error_status: i32,
+    },
+    TabProcessFailed {
+        tab_id: u64,
+        kind: String,
+        code: String,
+        url: String,
+    },
+    InternalSchemeRedirect {
+        tab_id: u64,
+        target_url: String,
+    },
+    ContextMenuSearch {
+        query: String,
+        from_tab_id: u64,
+    },
+    TriggerSystemPrint {
+        tab_id: u64,
+    },
+    PermissionPromptRequested {
+        tab_id: u64,
+        origin: String,
+        kind: String,
+        args: ICoreWebView2PermissionRequestedEventArgs,
+        deferral: ICoreWebView2Deferral,
+    },
+    ScriptDialogRequested {
+        tab_id: u64,
+        uri: String,
+        kind: String,
+        message: String,
+        default_text: String,
+        args: ICoreWebView2ScriptDialogOpeningEventArgs,
+        deferral: ICoreWebView2Deferral,
     },
     TabSourceChanged {
         tab_id: u64,

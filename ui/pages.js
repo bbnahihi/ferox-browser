@@ -90,6 +90,7 @@ window.chrome.webview.addEventListener("message", (ev) => {
     passwords: "pageTitlePasswords",
     settings: "pageTitleSettings",
     blocked: "pageTitleBlocked",
+    error: "pageTitleError",
   };
   if (pageTitleMap[PAGE]) {
     document.title = t(pageTitleMap[PAGE]);
@@ -105,6 +106,7 @@ window.chrome.webview.addEventListener("message", (ev) => {
   else if (PAGE === "passwords" && typeof renderPasswordsPage === "function") renderPasswordsPage(data);
   else if (PAGE === "settings") renderSettingsPage(data);
   else if (PAGE === "blocked") renderBlockedPage(data);
+  else if (PAGE === "error") renderErrorPage(data);
 
   if (focusSel) {
     suppressNtFocusOpen = true;
@@ -1108,6 +1110,7 @@ function renderBlockedPage() {
   root.innerHTML = `
     <main class="blocked-shell">
       <section class="blocked-card ${esc(kind)}" role="alert">
+        <div class="ferox-page-brand">${ICONS.flame}<span>${esc(t("errBrandLabel"))}</span></div>
         <div class="blocked-icon" aria-hidden="true">${ICONS.alert}</div>
         <h1 class="blocked-title">${esc(t(titleKey))}</h1>
         <p class="blocked-desc">${esc(t(descKey))}</p>
@@ -1136,6 +1139,137 @@ function renderBlockedPage() {
       url: targetUrl,
       host: extractHost(targetUrl),
     });
+  });
+}
+
+function renderErrorPage() {
+  const qs = new URLSearchParams(window.location.search);
+  const kind = qs.get("kind") || "network";
+  const code = qs.get("code") || "ERR_FAILED";
+  const targetUrl = qs.get("url") || "";
+  const detail = qs.get("detail") || "";
+
+  let titleKey = "errGenericTitle";
+  let descKey = "errGenericDesc";
+  let tips = ["errOfflineTip1", "errDnsTip1"];
+  let iconSvg = ICONS.wifiOff;
+  let variantClass = "network";
+
+  if (kind === "crash") {
+    variantClass = "crash";
+    iconSvg = ICONS.plugOff;
+    tips = ["errCrashTip1", "errCrashTip2"];
+    if (code === "TAB_OUT_OF_MEMORY") {
+      titleKey = "errOomTitle";
+      descKey = "errOomDesc";
+    } else if (code === "TAB_UNRESPONSIVE") {
+      titleKey = "errUnresponsiveTitle";
+      descKey = "errUnresponsiveDesc";
+    } else {
+      titleKey = "errCrashTitle";
+      descKey = "errCrashDesc";
+    }
+  } else if (kind === "internal") {
+    variantClass = "internal";
+    iconSvg = ICONS.bolt;
+    tips = [];
+    titleKey = "errUnsupportedTitle";
+    descKey = "errUnsupportedDesc";
+  } else {
+    switch (code) {
+      case "ERR_INTERNET_DISCONNECTED":
+        titleKey = "errOfflineTitle";
+        descKey = "errOfflineDesc";
+        tips = ["errOfflineTip1", "errOfflineTip2"];
+        break;
+      case "ERR_NAME_NOT_RESOLVED":
+        titleKey = "errDnsTitle";
+        descKey = "errDnsDesc";
+        tips = ["errDnsTip1", "errDnsTip2"];
+        break;
+      case "ERR_CONNECTION_REFUSED":
+        titleKey = "errRefusedTitle";
+        descKey = "errRefusedDesc";
+        tips = ["errOfflineTip2"];
+        break;
+      case "ERR_CONNECTION_TIMED_OUT":
+        titleKey = "errTimeoutTitle";
+        descKey = "errTimeoutDesc";
+        tips = ["errOfflineTip1", "errOfflineTip2"];
+        break;
+      case "ERR_ADDRESS_UNREACHABLE":
+        titleKey = "errUnreachableTitle";
+        descKey = "errUnreachableDesc";
+        tips = ["errOfflineTip1", "errOfflineTip2"];
+        break;
+      case "ERR_CONNECTION_RESET":
+      case "ERR_CONNECTION_ABORTED":
+        titleKey = "errResetTitle";
+        descKey = "errResetDesc";
+        tips = ["errOfflineTip2"];
+        break;
+      case "ERR_TOO_MANY_REDIRECTS":
+        titleKey = "errRedirectsTitle";
+        descKey = "errRedirectsDesc";
+        tips = [];
+        break;
+      default:
+        break;
+    }
+  }
+
+  root.innerHTML = `
+    <main class="error-shell">
+      <section class="error-card ${esc(variantClass)}" role="alert">
+        <div class="error-top-row">
+          <div class="ferox-page-brand">${ICONS.flame}<span>${esc(t("errBrandLabel"))}</span></div>
+          <span class="error-code-pill">${esc(code)}</span>
+        </div>
+        <div class="error-icon ${esc(variantClass)}" aria-hidden="true">${iconSvg}</div>
+        <h1 class="blocked-title">${esc(t(titleKey))}</h1>
+        <p class="blocked-desc">${esc(t(descKey))}</p>
+        ${tips.length > 0 ? `
+          <ul class="error-tips">
+            ${tips.map((k) => `<li>${esc(t(k))}</li>`).join("")}
+          </ul>
+        ` : ""}
+        ${(targetUrl || detail) ? `
+          <div class="error-details">
+            ${targetUrl ? `<div><span class="row-meta">${esc(t("errUrlLabel"))}</span><div class="perm-file-path">${esc(targetUrl)}</div></div>` : ""}
+            ${detail ? `<div><span class="row-meta">${esc(t("errCodeLabel"))}</span><div>${esc(detail)}</div></div>` : ""}
+          </div>
+        ` : ""}
+        <div class="blocked-actions">
+          ${kind === "internal"
+            ? `<button id="btnErrSettings" type="button" class="btn btn-primary">${esc(t("errOpenSettings"))}</button>`
+            : targetUrl
+            ? `<button id="btnErrRetry" type="button" class="btn btn-primary">${ICONS.reload}<span>${esc(t("errTryAgain"))}</span></button>`
+            : `<button id="btnErrHomePrimary" type="button" class="btn btn-primary">${esc(t("errGoHome"))}</button>`}
+          <button id="btnErrBack" type="button" class="btn">${esc(t("errGoBack"))}</button>
+          ${kind !== "internal" && targetUrl ? `<button id="btnErrHome" type="button" class="btn">${esc(t("errGoHome"))}</button>` : ""}
+        </div>
+      </section>
+    </main>
+  `;
+
+  document.getElementById("btnErrRetry")?.addEventListener("click", () => {
+    if (targetUrl) send("Navigate", { input: targetUrl });
+  });
+  document.getElementById("btnErrSettings")?.addEventListener("click", () => {
+    send("Navigate", { input: "ferox://settings" });
+  });
+  document.getElementById("btnErrHome")?.addEventListener("click", () => {
+    send("Navigate", { input: "ferox://newtab" });
+  });
+  document.getElementById("btnErrHomePrimary")?.addEventListener("click", () => {
+    send("Navigate", { input: "ferox://newtab" });
+  });
+  document.getElementById("btnErrBack")?.addEventListener("click", () => {
+    if (window.history.length > 1) {
+      window.history.back();
+    } else {
+      send("Navigate", { input: "ferox://newtab" });
+    }
   });
 }
 

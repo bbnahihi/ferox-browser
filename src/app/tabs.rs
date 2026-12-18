@@ -46,6 +46,8 @@ pub(super) struct TabState {
     pub cert_error: Option<String>,
     pub blocked_popups: Vec<String>,
     pub spoof_warning: Option<(String, String)>,
+    pub pending_nav_url: Option<String>,
+    pub error_original_url: Option<String>,
     pub media_snapshot: Option<RawMediaSnapshot>,
     pub reader_mode_active: bool,
     pub last_active: Instant,
@@ -129,6 +131,8 @@ impl TabState {
         self.privacy_script_id = None;
         self.cert_error = None;
         self.blocked_popups.clear();
+        self.pending_nav_url = None;
+        self.error_original_url = None;
         self.media_snapshot = None;
         self.reader_mode_active = false;
         self.controller_pending = false;
@@ -177,6 +181,8 @@ impl TabState {
             cert_error: None,
             blocked_popups: Vec::new(),
             spoof_warning,
+            pending_nav_url: None,
+            error_original_url: None,
             media_snapshot: None,
             reader_mode_active: false,
             last_active: Instant::now(),
@@ -802,6 +808,7 @@ impl BrowserApp {
     }
 
     pub(super) fn close_tab(&mut self, tab_id: u64) {
+        self.dismiss_pending_dialogs_for_tab(tab_id);
         if self.miniplayer_tab_id == Some(tab_id) {
             self.exit_miniplayer(true, false);
         }
