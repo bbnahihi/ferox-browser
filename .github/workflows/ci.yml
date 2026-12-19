@@ -10,7 +10,7 @@ jobs:
   verify:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -18,12 +18,12 @@ jobs:
           components: clippy
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Run Ferox static QA checks (JS scripts, bundles, CSS, i18n, IPC)
-        run: node .agents/skills/ferox-qa-agent/scripts/qa_check.mjs
+        run: node scripts/qa_check.mjs
 
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
