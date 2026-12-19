@@ -15,8 +15,8 @@ use crate::urls::{to_display_url, to_real_url};
 use crate::webview::{
     add_document_created_script, add_document_created_script_fire_and_forget,
     allow_tab_internal_nav, close_controller, configure_virtual_host, create_controller_async,
-    create_controller_sync, ensure_webview_resumed, move_focus_programmatic, navigate,
-    set_controller_bounds, set_controller_bounds_rect, set_controller_parent,
+    create_controller_sync, ensure_webview_resumed, execute_script, move_focus_programmatic,
+    navigate, set_controller_bounds, set_controller_bounds_rect, set_controller_parent,
     set_controller_visible, set_memory_target_low, set_muted, set_zoom_factor, wire_tab_events,
     TabEventContext, TabScriptKind,
 };
@@ -38,6 +38,7 @@ pub(super) struct TabState {
     pub is_sleeping: bool,
     pub is_private: bool,
     pub zoom_factor: f64,
+    pub last_zoom_host: String,
     pub workspace_id: String,
     pub group_name: String,
     pub group_color: String,
@@ -146,6 +147,7 @@ impl TabState {
         self.controller_gen = self.controller_gen.wrapping_add(1);
         self.is_sleeping = true;
         self.is_loading = false;
+        self.last_zoom_host.clear();
         self.reset_controller_cache();
     }
 
@@ -179,6 +181,7 @@ impl TabState {
             is_sleeping,
             is_private,
             zoom_factor: 1.0,
+            last_zoom_host: String::new(),
             workspace_id,
             group_name: String::new(),
             group_color: String::new(),
@@ -615,12 +618,25 @@ impl BrowserApp {
         };
 
         let prev_tab_id = self.active_tab_id;
+        let mut exited_html_fullscreen = false;
         if prev_tab_id != tab_id {
             if self.html_fullscreen {
+                if let Some(wv) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == prev_tab_id)
+                    .and_then(|t| t.webview.as_ref())
+                {
+                    execute_script(
+                        wv,
+                        "if (document.fullscreenElement) document.exitFullscreen().catch(()=>{});",
+                    );
+                }
                 self.html_fullscreen = false;
                 if self.window.is_fullscreen() {
                     self.window.set_fullscreen(false);
                 }
+                exited_html_fullscreen = true;
                 self.sync_esc_intercept();
             }
             let staying_visible_in_split = self
@@ -713,6 +729,9 @@ impl BrowserApp {
         }
 
         self.layout_content_panes(content_w, content_h);
+        if exited_html_fullscreen {
+            self.update_layout();
+        }
         if !(self.miniplayer_reparented && self.miniplayer_tab_id == Some(tab_id)) {
             if let Some(t) = self.tabs.iter().find(|t| t.id == tab_id) {
                 if let Some(ctrl) = &t.controller {
@@ -954,7 +973,7 @@ impl BrowserApp {
             .any(|t| t.is_pinned || t.workspace_id == self.active_workspace_id);
         if !active_ws_has_tabs {
             let home = self.settings.home_url.clone();
-            self.create_tab(&home, false, true, false);
+            self.create_tab(&home, self.start_private, true, false);
             return;
         }
 

@@ -328,12 +328,17 @@ impl BrowserApp {
         if !pending.path.exists() {
             self.pending_update_installer = None;
             self.mark_shell_dirty();
+            self.refresh_open_internal_pages("settings");
             return;
         }
-        match updater::launch_silent_installer(&pending.path, &pending.sha256, relaunch) {
+        match updater::verify_file_sha256(&pending.path, &pending.sha256) {
             Ok(()) => {
+                *self
+                    .pending_installer_on_exit
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some((pending, relaunch));
                 self.update_installer_launched = true;
-                if relaunch {
+                if relaunch && !self.closing_started {
                     self.window.close();
                 }
             }
@@ -343,6 +348,7 @@ impl BrowserApp {
                 self.update_status.state = "error".to_string();
                 self.update_status.message = err.clone();
                 self.mark_shell_dirty();
+                self.refresh_open_internal_pages("settings");
                 if relaunch {
                     self.send_toast(&err, "error");
                 }

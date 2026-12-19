@@ -1,12 +1,11 @@
 ; Ferox Browser Windows Installer (Inno Setup 6)
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.2.1"
 
 [Setup]
 AppId={{B9F2B74E-6E41-4A1E-9C35-8D2B74E1F001}
 AppName=Ferox Browser
 AppVersion={#MyAppVersion}
 AppVerName=Ferox Browser {#MyAppVersion}
-AppMutex=Local\FeroxBrowserSingleInstance_v1
 AppPublisher=Ferox Browser
 AppPublisherURL=https://github.com/bbnahihi/ferox-browser
 AppSupportURL=https://github.com/bbnahihi/ferox-browser/issues
@@ -27,6 +26,8 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
+CloseApplicationsFilter=*.exe
+RestartApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -78,6 +79,22 @@ Filename: "{app}\ferox-browser.exe"; Description: "{cm:LaunchProgram,Ferox Brows
 Filename: "{app}\ferox-browser.exe"; Flags: nowait; Check: ShouldRelaunchAfterSilentUpdate
 
 [Code]
+const
+  FEROX_APP_MUTEX = 'Local\FeroxBrowserSingleInstance_v1';
+
+function WaitForFeroxMutexRelease(MaxWaitMs: Integer): Boolean;
+var
+  Elapsed: Integer;
+begin
+  Elapsed := 0;
+  while CheckForMutexes(FEROX_APP_MUTEX) and (Elapsed < MaxWaitMs) do
+  begin
+    Sleep(250);
+    Elapsed := Elapsed + 250;
+  end;
+  Result := not CheckForMutexes(FEROX_APP_MUTEX);
+end;
+
 function IsWebView2Installed: Boolean;
 var
   Ver: String;
@@ -93,14 +110,48 @@ var
   ErrCode: Integer;
 begin
   Result := True;
-  if (not WizardSilent) and (not IsWebView2Installed) then
+  if WizardSilent then
   begin
-    if MsgBox(
-      'Microsoft Edge WebView2 Runtime was not detected on this PC. Ferox Browser requires WebView2 Runtime to run.' + #13#10#13#10 +
-      'Would you like to open the official Microsoft WebView2 Runtime download page now?',
-      mbConfirmation, MB_YESNO) = IDYES then
+    // Earlier releases may still hold the single-instance mutex briefly while
+    // shutting down during silent auto-update. Wait up to 10 seconds before letting
+    // CloseApplications=yes + CloseApplicationsFilter=*.exe handle any remaining process.
+    WaitForFeroxMutexRelease(10000);
+  end
+  else
+  begin
+    // Interactive installs rely on CloseApplications=yes + CloseApplicationsFilter=*.exe
+    // to prompt the user and close Ferox Browser cleanly when files are in use.
+    if not IsWebView2Installed then
     begin
-      ShellExec('open', 'https://developer.microsoft.com/en-us/microsoft-edge/webview2/', '', '', SW_SHOWNORMAL, ewNoWait, ErrCode);
+      if MsgBox(
+        'Microsoft Edge WebView2 Runtime was not detected on this PC. Ferox Browser requires WebView2 Runtime to run.' + #13#10#13#10 +
+        'Would you like to open the official Microsoft WebView2 Runtime download page now?',
+        mbConfirmation, MB_YESNO) = IDYES then
+      begin
+        ShellExec('open', 'https://developer.microsoft.com/en-us/microsoft-edge/webview2/', '', '', SW_SHOWNORMAL, ewNoWait, ErrCode);
+      end;
+    end;
+  end;
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := True;
+  if UninstallSilent then
+  begin
+    WaitForFeroxMutexRelease(10000);
+  end
+  else
+  begin
+    while CheckForMutexes(FEROX_APP_MUTEX) do
+    begin
+      if MsgBox(
+        'Ferox Browser is currently running. Please close Ferox Browser before uninstalling, then click Retry.',
+        mbError, MB_RETRYCANCEL) = IDCANCEL then
+      begin
+        Result := False;
+        Exit;
+      end;
     end;
   end;
 end;

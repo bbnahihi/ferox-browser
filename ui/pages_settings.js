@@ -238,6 +238,81 @@ let activeSettingsTab = "general";
 let settingsSearchQuery = "";
 let isSettingsDirty = false;
 let lastSettingsMetaSig = "";
+let lastSettingsMetaObj = null;
+let liveSettingsSnapshot = null;
+let liveSelectedTheme = "dark";
+let liveSelectedAccent = "cobalt";
+
+const IN_PLACE_SETTING_KEYS = new Set([
+  "theme",
+  "accent_color",
+  "download_dir",
+  "sync_folder_path",
+  "sidebar_collapsed",
+  "active_workspace_id",
+  "last_sync_at",
+  "window_x",
+  "window_y",
+  "window_w",
+  "window_h",
+  "window_maximized",
+]);
+
+function canPatchSettingsInPlace(prevMeta, nextMeta) {
+  if (!prevMeta || !nextMeta) return false;
+  if (
+    prevMeta.p !== nextMeta.p
+    || prevMeta.sp !== nextMeta.sp
+    || prevMeta.r !== nextMeta.r
+    || prevMeta.d !== nextMeta.d
+    || JSON.stringify(prevMeta.u) !== JSON.stringify(nextMeta.u)
+    || JSON.stringify(prevMeta.db) !== JSON.stringify(nextMeta.db)
+  ) {
+    return false;
+  }
+  const prevS = prevMeta.s || {};
+  const nextS = nextMeta.s || {};
+  const keys = new Set([...Object.keys(prevS), ...Object.keys(nextS)]);
+  for (const k of keys) {
+    if (IN_PLACE_SETTING_KEYS.has(k)) continue;
+    if (JSON.stringify(prevS[k]) !== JSON.stringify(nextS[k])) return false;
+  }
+  return true;
+}
+
+function patchSettingsInPlace(data, nextMetaObj, nextMetaSig) {
+  const nextS = { ...(nextMetaObj.s || {}) };
+  liveSettingsSnapshot = nextS;
+  liveSelectedTheme = nextS.theme === "light" ? "light" : "dark";
+  liveSelectedAccent = nextS.accent_color || "cobalt";
+
+  const themeSelect = document.getElementById("sTheme");
+  if (themeSelect) themeSelect.value = liveSelectedTheme;
+  root.querySelectorAll("[data-theme-pick]").forEach((btn) => {
+    const active = btn.dataset.themePick === liveSelectedTheme;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  root.querySelectorAll("[data-accent-pick]").forEach((btn) => {
+    const active = btn.dataset.accentPick === liveSelectedAccent;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  if (window.FEROX_APPLY_APPEARANCE) {
+    window.FEROX_APPLY_APPEARANCE(nextS);
+  }
+
+  const dlDirEl = document.getElementById("sDownloadDir");
+  if (dlDirEl) dlDirEl.textContent = nextS.download_dir || t("downloadDirDefault");
+  const syncDirEl = document.getElementById("sSyncFolder");
+  if (syncDirEl) syncDirEl.textContent = nextS.sync_folder_path || t("syncFolderEmpty");
+  const syncLastEl = document.getElementById("sSyncLastAt");
+  if (syncLastEl) syncLastEl.textContent = nextS.last_sync_at ? fmtDate(nextS.last_sync_at) : t("syncNever");
+
+  lastSettingsMetaSig = nextMetaSig;
+  lastSettingsMetaObj = nextMetaObj;
+  renderBookmarksWorkspace(document.getElementById("settingsBookmarksMount"), data, { embedded: true });
+}
 
 const VALID_SETTINGS_TABS = ["general", "appearance", "tabs_media", "bookmarks", "security", "privacy", "sync", "updates"];
 (() => {
@@ -250,35 +325,44 @@ const VALID_SETTINGS_TABS = ["general", "appearance", "tabs_media", "bookmarks",
 })();
 
 function renderSettingsPage(data) {
-  const nextMetaSig = JSON.stringify({
-    s: data.settings,
+  const nextMetaObj = {
+    s: { ...(data.settings || {}) },
     p: Boolean(data.has_pin),
     sp: Boolean(data.has_sync_passphrase),
     r: Boolean(data.restart_required),
     d: Boolean(data.is_default_browser_registered),
     u: data.update_status || null,
     db: (data.detected_browsers || []).map((b) => b.id),
-  });
-  if (isSettingsDirty && lastSettingsMetaSig && nextMetaSig === lastSettingsMetaSig) {
-    renderBookmarksWorkspace(document.getElementById("settingsBookmarksMount"), data, { embedded: true });
-    return;
+  };
+  const nextMetaSig = JSON.stringify(nextMetaObj);
+  if (isSettingsDirty && lastSettingsMetaSig && document.getElementById("settingsForm")) {
+    if (nextMetaSig === lastSettingsMetaSig) {
+      renderBookmarksWorkspace(document.getElementById("settingsBookmarksMount"), data, { embedded: true });
+      return;
+    }
+    if (lastSettingsMetaObj && canPatchSettingsInPlace(lastSettingsMetaObj, nextMetaObj)) {
+      patchSettingsInPlace(data, nextMetaObj, nextMetaSig);
+      return;
+    }
   }
   lastSettingsMetaSig = nextMetaSig;
+  lastSettingsMetaObj = nextMetaObj;
   isSettingsDirty = false;
 
-  const s = { ...data.settings };
+  const s = { ...(data.settings || {}) };
+  liveSettingsSnapshot = s;
   const autoCleanChecked = s.auto_clean_urls !== false;
   const hasPin = Boolean(data.has_pin);
   const restartRequired = Boolean(data.restart_required);
-  let selectedTheme = s.theme === "light" ? "light" : "dark";
-  let selectedAccent = s.accent_color || "cobalt";
+  liveSelectedTheme = s.theme === "light" ? "light" : "dark";
+  liveSelectedAccent = s.accent_color || "cobalt";
   let selectedDohMode = ["off", "default", "increased", "max"].includes(s.doh_mode) ? s.doh_mode : "default";
   const selectedDohProvider = s.doh_provider || "cloudflare";
   const dohCustomUrl = s.doh_custom_url || "";
   const accentsCatalog = window.FEROX_ACCENTS || [];
   const solidAccents = accentsCatalog.filter((a) => a.kind === "solid");
   const gradAccents = accentsCatalog.filter((a) => a.kind === "gradient");
-  const appVersion = data.app_version || "1.2.0";
+  const appVersion = data.app_version || "1.2.1";
   const upd = data.update_status || {};
   const updState = upd.state || "idle";
   const latestVer = upd.latest_version || "";
@@ -445,7 +529,7 @@ function renderSettingsPage(data) {
               <div class="row-item" data-setting-item>
                 <div style="min-width:0;flex:1;">
                   <div class="row-title">${esc(t("downloadDirLabel"))}</div>
-                  <div class="perm-file-path" style="margin-top:4px;">${esc(s.download_dir || t("downloadDirDefault"))}</div>
+                  <div id="sDownloadDir" class="perm-file-path" style="margin-top:4px;">${esc(s.download_dir || t("downloadDirDefault"))}</div>
                 </div>
                 <button id="btnPickDownloadDir" type="button" class="btn">${ICONS.folder}<span>${esc(t("downloadDirPickBtn"))}</span></button>
               </div>
@@ -477,8 +561,8 @@ function renderSettingsPage(data) {
               <div class="row-item" data-setting-item>
                 <div><label for="sTheme" class="row-title">${esc(t("themeLabel"))}</label><div class="row-meta">${esc(t("themeDesc"))}</div></div>
                 <select id="sTheme" class="select-input">
-                  <option value="dark" ${selectedTheme === "dark" ? "selected" : ""}>${esc(t("themeDark"))}</option>
-                  <option value="light" ${selectedTheme === "light" ? "selected" : ""}>${esc(t("themeLight"))}</option>
+                  <option value="dark" ${liveSelectedTheme === "dark" ? "selected" : ""}>${esc(t("themeDark"))}</option>
+                  <option value="light" ${liveSelectedTheme === "light" ? "selected" : ""}>${esc(t("themeLight"))}</option>
                 </select>
               </div>
               <div class="personalize-card" data-setting-item>
@@ -492,14 +576,14 @@ function renderSettingsPage(data) {
                   <div class="personalize-label">${esc(t("themeModeLabel"))}</div>
                   <div class="row-meta">${esc(t("themeModeDesc"))}</div>
                   <div class="theme-cards">
-                    <button type="button" class="theme-card theme-card-dark ${selectedTheme === "dark" ? "active" : ""}" data-theme-pick="dark" aria-pressed="${selectedTheme === "dark" ? "true" : "false"}">
+                    <button type="button" class="theme-card theme-card-dark ${liveSelectedTheme === "dark" ? "active" : ""}" data-theme-pick="dark" aria-pressed="${liveSelectedTheme === "dark" ? "true" : "false"}">
                       <span class="theme-preview theme-preview-dark" aria-hidden="true"><span></span><span></span></span>
                       <span class="theme-card-meta">
                         <strong>${esc(t("themeDark"))}</strong>
                         <span>${esc(t("themeDarkDesc"))}</span>
                       </span>
                     </button>
-                    <button type="button" class="theme-card theme-card-light ${selectedTheme === "light" ? "active" : ""}" data-theme-pick="light" aria-pressed="${selectedTheme === "light" ? "true" : "false"}">
+                    <button type="button" class="theme-card theme-card-light ${liveSelectedTheme === "light" ? "active" : ""}" data-theme-pick="light" aria-pressed="${liveSelectedTheme === "light" ? "true" : "false"}">
                       <span class="theme-preview theme-preview-light" aria-hidden="true"><span></span><span></span></span>
                       <span class="theme-card-meta">
                         <strong>${esc(t("themeLight"))}</strong>
@@ -514,7 +598,7 @@ function renderSettingsPage(data) {
                   <div class="swatch-group-title">${esc(t("accentSolidLabel"))}</div>
                   <div class="swatch-grid">
                     ${solidAccents.map((a) => `
-                      <button type="button" class="swatch-btn ${selectedAccent === a.id ? "active" : ""}" data-accent-pick="${esc(a.id)}" aria-pressed="${selectedAccent === a.id ? "true" : "false"}" title="${esc(t(a.nameKey))}">
+                      <button type="button" class="swatch-btn ${liveSelectedAccent === a.id ? "active" : ""}" data-accent-pick="${esc(a.id)}" aria-pressed="${liveSelectedAccent === a.id ? "true" : "false"}" title="${esc(t(a.nameKey))}">
                         <span class="swatch-dot" style="background:${esc(a.stops[0])};" aria-hidden="true"></span>
                         <span class="swatch-name">${esc(t(a.nameKey))}</span>
                       </button>
@@ -523,7 +607,7 @@ function renderSettingsPage(data) {
                   <div class="swatch-group-title">${esc(t("accentGradientLabel"))}</div>
                   <div class="swatch-grid">
                     ${gradAccents.map((a) => `
-                      <button type="button" class="swatch-btn ${selectedAccent === a.id ? "active" : ""}" data-accent-pick="${esc(a.id)}" aria-pressed="${selectedAccent === a.id ? "true" : "false"}" title="${esc(t(a.nameKey))}">
+                      <button type="button" class="swatch-btn ${liveSelectedAccent === a.id ? "active" : ""}" data-accent-pick="${esc(a.id)}" aria-pressed="${liveSelectedAccent === a.id ? "true" : "false"}" title="${esc(t(a.nameKey))}">
                         <span class="swatch-dot" style="background:linear-gradient(135deg, ${esc(a.stops.join(", "))});" aria-hidden="true"></span>
                         <span class="swatch-name">${esc(t(a.nameKey))}</span>
                       </button>
@@ -759,7 +843,7 @@ function renderSettingsPage(data) {
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
                   <div style="min-width:0;flex:1;">
                     <div class="row-title">${esc(t("syncFolderLabel"))}</div>
-                    <div class="perm-file-path" style="margin-top:4px;">${esc(s.sync_folder_path || t("syncFolderEmpty"))}</div>
+                    <div id="sSyncFolder" class="perm-file-path" style="margin-top:4px;">${esc(s.sync_folder_path || t("syncFolderEmpty"))}</div>
                   </div>
                   <button id="btnPickSyncFolder" type="button" class="btn">${ICONS.folder}<span>${esc(t("syncPickFolderBtn"))}</span></button>
                 </div>
@@ -776,7 +860,7 @@ function renderSettingsPage(data) {
                   <span class="switch"><input id="sSyncAuto" type="checkbox" ${s.sync_auto_enabled ? "checked" : ""}/><span class="slider"></span></span>
                 </div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-                  <div class="row-meta">${esc(t("syncLastAt"))}: <strong>${esc(s.last_sync_at ? fmtDate(s.last_sync_at) : t("syncNever"))}</strong></div>
+                  <div class="row-meta">${esc(t("syncLastAt"))}: <strong id="sSyncLastAt">${esc(s.last_sync_at ? fmtDate(s.last_sync_at) : t("syncNever"))}</strong></div>
                   <button id="btnSyncNow" type="button" class="btn btn-primary">${ICONS.reload}<span>${esc(t("syncNowBtn"))}</span></button>
                 </div>
               </div>
@@ -901,7 +985,8 @@ function renderSettingsPage(data) {
       } else {
         let paneVisible = 0;
         items.forEach((it) => {
-          const hit = (it.textContent || "").toLowerCase().includes(q);
+          const isConditionallyHidden = it.hidden || it.style.display === "none";
+          const hit = !isConditionallyHidden && (it.textContent || "").toLowerCase().includes(q);
           it.classList.toggle("settings-search-hidden", !hit);
           if (hit) paneVisible++;
         });
@@ -965,6 +1050,7 @@ function renderSettingsPage(data) {
     if (!target || !target.id) return false;
     const id = String(target.id);
     return id !== "settingsSearchInput"
+      && id !== "sTheme"
       && !id.startsWith("cd")
       && !id.startsWith("mig")
       && !id.startsWith("pin")
@@ -982,6 +1068,7 @@ function renderSettingsPage(data) {
   const customSearchRow = document.getElementById("customSearchRow");
   searchEngineEl?.addEventListener("change", () => {
     if (customSearchRow) customSearchRow.style.display = searchEngineEl.value === "custom" ? "" : "none";
+    if (settingsSearchQuery.trim()) syncSettingsView();
   });
   document.getElementById("btnPickDownloadDir")?.addEventListener("click", () => send("PickDownloadFolder"));
 
@@ -1145,10 +1232,10 @@ function renderSettingsPage(data) {
   }
 
   const collectUpdatedSettings = () => ({
-    ...s,
+    ...(liveSettingsSnapshot || s),
     language: document.getElementById("sLang").value,
-    theme: selectedTheme,
-    accent_color: selectedAccent,
+    theme: liveSelectedTheme,
+    accent_color: liveSelectedAccent,
     search_engine: document.getElementById("sSearch").value,
     custom_search_url: document.getElementById("sCustomSearchUrl")?.value.trim() || "",
     home_url: document.getElementById("sHome").value.trim() || "ferox://newtab",
@@ -1187,43 +1274,44 @@ function renderSettingsPage(data) {
 
   const themeSelect = document.getElementById("sTheme");
   const syncThemePickUi = () => {
-    if (themeSelect) themeSelect.value = selectedTheme;
+    if (themeSelect) themeSelect.value = liveSelectedTheme;
     root.querySelectorAll("[data-theme-pick]").forEach((btn) => {
-      const active = btn.dataset.themePick === selectedTheme;
+      const active = btn.dataset.themePick === liveSelectedTheme;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-pressed", active ? "true" : "false");
     });
   };
   const syncAccentPickUi = () => {
     root.querySelectorAll("[data-accent-pick]").forEach((btn) => {
-      const active = btn.dataset.accentPick === selectedAccent;
+      const active = btn.dataset.accentPick === liveSelectedAccent;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-pressed", active ? "true" : "false");
     });
   };
   const applyAndPersistAppearance = () => {
-    const appearanceOnly = { ...s, theme: selectedTheme, accent_color: selectedAccent };
-    s.theme = selectedTheme;
-    s.accent_color = selectedAccent;
+    const base = liveSettingsSnapshot || s;
+    const appearanceOnly = { ...base, theme: liveSelectedTheme, accent_color: liveSelectedAccent };
+    base.theme = liveSelectedTheme;
+    base.accent_color = liveSelectedAccent;
     window.FEROX_APPLY_APPEARANCE(appearanceOnly);
     send("SaveSettings", { settings: appearanceOnly });
   };
 
   themeSelect?.addEventListener("change", () => {
-    selectedTheme = themeSelect.value === "light" ? "light" : "dark";
+    liveSelectedTheme = themeSelect.value === "light" ? "light" : "dark";
     syncThemePickUi();
     applyAndPersistAppearance();
   });
   root.querySelectorAll("[data-theme-pick]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      selectedTheme = btn.dataset.themePick === "light" ? "light" : "dark";
+      liveSelectedTheme = btn.dataset.themePick === "light" ? "light" : "dark";
       syncThemePickUi();
       applyAndPersistAppearance();
     });
   });
   root.querySelectorAll("[data-accent-pick]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      selectedAccent = btn.dataset.accentPick || "cobalt";
+      liveSelectedAccent = btn.dataset.accentPick || "cobalt";
       syncAccentPickUi();
       applyAndPersistAppearance();
     });

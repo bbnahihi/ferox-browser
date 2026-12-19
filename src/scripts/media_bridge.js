@@ -4,14 +4,21 @@
     if (location && location.hostname === 'ferox.app') return;
   } catch(_) { return; }
   window.__feroxMediaInstalled = true;
+  const IS_TOP_FRAME = (() => {
+    try { return window === window.top; } catch(_) { return false; }
+  })();
   const FEROX_BRIDGE_TOKEN = '__FEROX_BRIDGE_TOKEN__';
   const feroxPostMsg = (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
     ? window.chrome.webview.postMessage.bind(window.chrome.webview)
     : null;
+  const objCreate = Object.create;
+  const objKeys = Object.keys;
+  const toNumber = Number;
+  const toString = String;
   const safePost = (fields) => {
     if (!feroxPostMsg) return;
-    const obj = Object.create(null);
-    const keys = Object.keys(fields);
+    const obj = objCreate(null);
+    const keys = objKeys(fields);
     for (let i = 0; i < keys.length; i++) obj[keys[i]] = fields[keys[i]];
     feroxPostMsg(obj);
   };
@@ -397,6 +404,8 @@
   let mpStream = null;
   let mpAdoptMeta = null;
   let mpPageCleanup = null;
+  let mpStreamCleanup = null;
+  let mpPlaceholderEl = null;
   let mpWatcherCleanup = null;
   let mpAdoptWatchdog = null;
   let hudCleanup = null;
@@ -404,7 +413,7 @@
   function postMp(act) {
     try {
       if (mpNonce && feroxPostMsg) {
-        safePost({ ferox_mp_nonce: mpNonce, ferox_token: FEROX_BRIDGE_TOKEN, act: String(act) });
+        safePost({ ferox_mp_nonce: mpNonce, ferox_token: FEROX_BRIDGE_TOKEN, act: toString(act) });
       }
     } catch(_) {}
   }
@@ -423,7 +432,9 @@
       try {
         mpVideoEl.style.cssText = mpAdoptMeta.cssText || '';
         if (mpAdoptMeta.hadControls) mpVideoEl.setAttribute('controls', '');
-        const ph = document.getElementById('ferox-page-mp-placeholder');
+        const ph = (mpPlaceholderEl && mpPlaceholderEl.isConnected)
+          ? mpPlaceholderEl
+          : document.getElementById('ferox-page-mp-placeholder');
         if (ph && ph.parentNode) {
           ph.parentNode.insertBefore(mpVideoEl, ph);
         } else if (mpAdoptMeta.parent) {
@@ -445,6 +456,10 @@
       mpStream = null;
     }
 
+    if (typeof mpStreamCleanup === 'function') {
+      try { mpStreamCleanup(); } catch(_) {}
+      mpStreamCleanup = null;
+    }
     if (typeof mpWatcherCleanup === 'function') {
       try { mpWatcherCleanup(); } catch(_) {}
       mpWatcherCleanup = null;
@@ -474,6 +489,15 @@
       }, 70);
     }
 
+    if (mpPlaceholderEl) {
+      try {
+        if (mpPlaceholderEl.parentElement && mpPlaceholderEl.parentElement.hasAttribute('data-ferox-mp-rel')) {
+          mpPlaceholderEl.parentElement.removeAttribute('data-ferox-mp-rel');
+        }
+        mpPlaceholderEl.remove();
+      } catch(_) {}
+      mpPlaceholderEl = null;
+    }
     const oldPh = document.getElementById('ferox-page-mp-placeholder');
     if (oldPh) oldPh.remove();
     const oldPhStyle = document.getElementById('ferox-page-mp-style');
@@ -509,6 +533,10 @@
     if (typeof mpPageCleanup === 'function') {
       try { mpPageCleanup(); } catch(_) {}
       mpPageCleanup = null;
+    }
+    if (mpPlaceholderEl) {
+      try { mpPlaceholderEl.remove(); } catch(_) {}
+      mpPlaceholderEl = null;
     }
     const prevPh = document.getElementById('ferox-page-mp-placeholder');
     if (prevPh) prevPh.remove();
@@ -580,6 +608,7 @@
 
     const ph = document.createElement('div');
     ph.id = 'ferox-page-mp-placeholder';
+    mpPlaceholderEl = ph;
     const labelText = mpLangEn ? 'Playing in Miniplayer' : 'Đang phát trong Miniplayer';
     const btnText = mpLangEn ? 'Return to tab' : 'Đưa về tab';
 
@@ -1266,7 +1295,7 @@
 
   function enterMiniplayer(nonce, isPinned, langEn) {
     clearMiniplayerMarkup();
-    mpNonce = Number(nonce) || 0;
+    mpNonce = toNumber(nonce) || 0;
     mpPinned = isPinned !== false;
     mpLangEn = Boolean(langEn);
     mpActive = true;
@@ -1275,7 +1304,7 @@
     const hudCss = buildHudCss();
     const video = pickBestVideo();
 
-    if (video && nativeWindowOpen) {
+    if (!window.__feroxForceFallbackMp && video && nativeWindowOpen) {
       let win = null;
       try {
         win = nativeWindowOpen('about:blank', `__ferox_mp_${mpNonce}`, 'popup,width=480,height=270');
@@ -1397,6 +1426,10 @@
           };
 
           const attachStream = (srcVid) => {
+            if (typeof mpStreamCleanup === 'function') {
+              try { mpStreamCleanup(); } catch(_) {}
+              mpStreamCleanup = null;
+            }
             if (mpStream) {
               try { mpStream.getTracks().forEach((t) => { try { t.stop(); } catch(_) {} }); } catch(_) {}
               mpStream = null;
@@ -1421,10 +1454,9 @@
               mirrorVid.onplaying = hidePosterWhenLive;
               mirrorVid.onloadeddata = hidePosterWhenLive;
               srcVid.addEventListener('pause', showPosterOnPause);
-              const prevCleanup = mpPageCleanup;
-              mpPageCleanup = () => {
+              mpStreamCleanup = () => {
                 try { srcVid.removeEventListener('pause', showPosterOnPause); } catch(_) {}
-                if (typeof prevCleanup === 'function') prevCleanup();
+                try { mirrorVid.onplaying = null; mirrorVid.onloadeddata = null; } catch(_) {}
               };
               const p = mirrorVid.play();
               if (p && typeof p.catch === 'function') p.catch(() => {});
@@ -1573,6 +1605,10 @@
               clearTimeout(mpAdoptWatchdog);
               mpAdoptWatchdog = null;
             }
+            if (typeof mpStreamCleanup === 'function') {
+              try { mpStreamCleanup(); } catch(_) {}
+              mpStreamCleanup = null;
+            }
             if (mpStream) {
               try { mpStream.getTracks().forEach((t) => { try { t.stop(); } catch(_) {} }); } catch(_) {}
               mpStream = null;
@@ -1646,7 +1682,7 @@
           return readSnapshot();
         } catch(_) {
           clearMiniplayerMarkup();
-          mpNonce = Number(nonce) || 0;
+          mpNonce = toNumber(nonce) || 0;
           mpPinned = isPinned !== false;
           mpLangEn = Boolean(langEn);
           mpActive = true;
@@ -1756,6 +1792,7 @@
 
   function exitMiniplayer() {
     mpNonce = 0;
+    window.__feroxForceFallbackMp = false;
     clearMiniplayerMarkup();
     try { window.dispatchEvent(new Event('resize')); } catch(_) {}
     setTimeout(() => {
@@ -1774,6 +1811,7 @@
   let lastPointerY = -1;
 
   function ensureHoverPipButton() {
+    if (!IS_TOP_FRAME) return null;
     if (hoverBtn && hoverBtn.isConnected) return hoverBtn;
     if (!document.getElementById('ferox-pip-hover-style')) {
       const st = document.createElement('style');
@@ -1901,7 +1939,7 @@
 
   function updateHoverPipAtPointer() {
     hoverRafPending = false;
-    if (window.__feroxHoverPipEnabled === false || mpActive || document.fullscreenElement) {
+    if (!IS_TOP_FRAME || window.__feroxHoverPipEnabled === false || mpActive || document.fullscreenElement) {
       hideHoverPipButton();
       return;
     }
@@ -1915,6 +1953,7 @@
       return;
     }
     const btn = ensureHoverPipButton();
+    if (!btn) return;
     hoverTargetVideo = found.el;
     const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
     const vh = window.innerHeight || document.documentElement.clientHeight || 720;
@@ -1926,32 +1965,34 @@
     scheduleHoverHide(2500);
   }
 
-  document.addEventListener('pointermove', (e) => {
-    lastPointerX = e.clientX;
-    lastPointerY = e.clientY;
-    if (!hoverRafPending) {
-      hoverRafPending = true;
-      requestAnimationFrame(updateHoverPipAtPointer);
-    }
-  }, true);
-
-  document.addEventListener('mouseleave', () => {
-    if (!hoverOverBtn) hideHoverPipButton();
-  });
-  window.addEventListener('scroll', () => {
-    if (hoverTargetVideo && hoverBtn && hoverBtn.classList.contains('visible')) {
-      const r = hoverTargetVideo.getBoundingClientRect();
-      if (r.bottom < 40 || r.top > window.innerHeight - 20) {
-        hideHoverPipButton();
-      } else if (!hoverRafPending) {
+  if (IS_TOP_FRAME) {
+    document.addEventListener('pointermove', (e) => {
+      lastPointerX = e.clientX;
+      lastPointerY = e.clientY;
+      if (!hoverRafPending) {
         hoverRafPending = true;
         requestAnimationFrame(updateHoverPipAtPointer);
       }
-    }
-  }, true);
-  document.addEventListener('fullscreenchange', () => {
-    if (document.fullscreenElement) hideHoverPipButton();
-  });
+    }, true);
+
+    document.addEventListener('mouseleave', () => {
+      if (!hoverOverBtn) hideHoverPipButton();
+    });
+    window.addEventListener('scroll', () => {
+      if (hoverTargetVideo && hoverBtn && hoverBtn.classList.contains('visible')) {
+        const r = hoverTargetVideo.getBoundingClientRect();
+        if (r.bottom < 40 || r.top > window.innerHeight - 20) {
+          hideHoverPipButton();
+        } else if (!hoverRafPending) {
+          hoverRafPending = true;
+          requestAnimationFrame(updateHoverPipAtPointer);
+        }
+      }
+    }, true);
+    document.addEventListener('fullscreenchange', () => {
+      if (document.fullscreenElement) hideHoverPipButton();
+    });
+  }
 
   window.__feroxHideHoverPip = hideHoverPipButton;
   window.__feroxMedia = {

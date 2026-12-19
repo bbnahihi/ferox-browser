@@ -1,5 +1,7 @@
 (function(){
   try { if (!location || location.hostname === 'ferox.app' || location.protocol === 'chrome-extension:') return; } catch(_) { return; }
+  if (window.__feroxPrivacyShieldInstalled) return;
+  window.__feroxPrivacyShieldInstalled = true;
   const GPC = __FEROX_GPC__;
   const FP = '__FEROX_FP__';
   const SEED = __FEROX_SEED__;

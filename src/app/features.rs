@@ -1,5 +1,9 @@
 use std::sync::atomic::Ordering;
 
+use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2_14};
+use webview2_com::ClearServerCertificateErrorActionsCompletedHandler;
+use windows_core::Interface;
+
 use crate::adblock_engine::{compile_engine_off_thread, download_filter_lists};
 use crate::events::BgEvent;
 use crate::extensions::build_extension_info;
@@ -26,6 +30,16 @@ use crate::window::{clear_clipboard_if_matches, copy_text_to_clipboard};
 use crate::youtube_adblock::YOUTUBE_ADBLOCK_SCRIPT;
 
 use super::BrowserApp;
+
+fn clear_cert_error_actions(webview: &ICoreWebView2) {
+    unsafe {
+        if let Ok(wv14) = webview.cast::<ICoreWebView2_14>() {
+            let handler =
+                ClearServerCertificateErrorActionsCompletedHandler::create(Box::new(|_| Ok(())));
+            let _ = wv14.ClearServerCertificateErrorActions(&handler);
+        }
+    }
+}
 
 impl BrowserApp {
     pub(super) fn should_enable_youtube_adblock(&self) -> bool {
@@ -174,7 +188,7 @@ impl BrowserApp {
         self.flush_ui_updates();
         let queued = std::mem::take(&mut self.pending_external_urls);
         for url in queued {
-            self.create_tab(&url, false, true, false);
+            self.create_tab(&url, self.start_private, true, false);
         }
     }
 
@@ -189,6 +203,21 @@ impl BrowserApp {
         self.close_side_panel();
         self.split_pair = None;
         let _ = self.storage.clear_closed_tabs();
+        clear_cert_error_actions(&self.shell_wv);
+        let mut cleared_profiles = std::collections::HashSet::new();
+        for t in &self.tabs {
+            if let Some(wv) = &t.webview {
+                let profile_key = (
+                    t.is_private,
+                    self.effective_profile_name(t.is_private, t.is_pinned, &t.workspace_id),
+                );
+                if (profile_key.0 || profile_key.1.is_some())
+                    && cleared_profiles.insert(profile_key)
+                {
+                    clear_cert_error_actions(wv);
+                }
+            }
+        }
         for mut t in self.tabs.drain(..) {
             if let Some(ctrl) = t.controller.take() {
                 close_controller(ctrl);
@@ -337,7 +366,7 @@ impl BrowserApp {
             }
             "new_tab" => {
                 let home = self.settings.home_url.clone();
-                self.create_tab(&home, false, true, false);
+                self.create_tab(&home, self.start_private, true, false);
             }
             "sleep_idle" => {
                 let ids: Vec<u64> = self
@@ -902,6 +931,7 @@ impl BrowserApp {
             if let Ok(json) = serde_json::to_string(&ev) {
                 post_json(&self.shell_wv, &json);
             }
+            self.push_popup_state_update();
             self.shell_dirty_bookmarks = false;
             self.shell_dirty_extensions = false;
             self.shell_dirty_downloads = false;

@@ -187,6 +187,7 @@ impl BrowserApp {
     pub(super) fn enter_miniplayer(&mut self, tab_id: u64) {
         if let Some(prev_id) = self.miniplayer_tab_id {
             if prev_id == tab_id {
+                self.window.raise_miniplayer();
                 return;
             }
             self.exit_miniplayer(false, false);
@@ -335,7 +336,12 @@ impl BrowserApp {
             .or_else(|| {
                 self.tabs
                     .iter()
-                    .find(|t| !t.url.starts_with("ferox://") && !t.is_sleeping)
+                    .find(|t| {
+                        !t.is_sleeping
+                            && !t.url.starts_with("ferox://")
+                            && (t.media_snapshot.as_ref().is_some_and(|s| s.has_video)
+                                || t.is_playing_audio)
+                    })
                     .map(|t| t.id)
             });
 

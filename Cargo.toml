@@ -1,6 +1,6 @@
 [package]
 name = "ferox-browser"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2021"
 license = "MIT"
 description = "Ferox Browser - High-efficiency Chromium (WebView2) web browser in Rust with native adblock-rust and Chrome/MV3 extensions"

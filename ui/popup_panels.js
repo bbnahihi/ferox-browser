@@ -832,6 +832,16 @@ function resizeContextPopup(width, fallbackHeight) {
   send("ResizePopup", { width, height: Math.min(680, Math.max(104, measured)) });
 }
 
+function isBarDefaultBmFolder(f) {
+  const low = (f || "").trim().toLowerCase();
+  return !low || low === "thanh dấu trang" || low === "bookmarks bar";
+}
+
+function normalizeBmFolderForSend(raw) {
+  const trimmed = (raw || "").trim();
+  return isBarDefaultBmFolder(trimmed) ? "Thanh dấu trang" : trimmed;
+}
+
 function renderBookmarkContext(state, bmId) {
   const bm = (state.bookmarks || []).find((x) => x.id === bmId);
   if (!bm) {
@@ -852,7 +862,7 @@ function renderBookmarkContext(state, bmId) {
         <form id="ctxBmEditForm" class="ctx-inline-form">
           <input id="ctxBmTitle" type="text" class="text-input" value="${esc(bm.title || "")}" placeholder="${esc(t("bmTitlePlaceholder"))}" maxlength="160" />
           <input id="ctxBmUrl" type="text" class="text-input" value="${esc(bm.url || "")}" placeholder="${esc(t("bmUrlPlaceholder"))}" maxlength="2048" />
-          <input id="ctxBmFolder" type="text" class="text-input" value="${esc(bm.folder || "")}" placeholder="${esc(t("bmFolderPlaceholder"))}" maxlength="64" />
+          <input id="ctxBmFolder" type="text" class="text-input" value="${esc(isBarDefaultBmFolder(bm.folder) ? t("bookmarksBar") : (bm.folder || "").trim())}" placeholder="${esc(t("bmFolderPlaceholder"))}" maxlength="64" />
           <div class="ctx-inline-actions">
             <button type="button" id="ctxBmCancel" class="btn-sm">${esc(t("bmCancel"))}</button>
             <button type="submit" class="btn-sm btn-primary">${esc(t("bmSaveEdit"))}</button>
@@ -899,7 +909,7 @@ function renderBookmarkContext(state, bmId) {
           id: bm.id,
           title: (titleIn?.value || "").trim() || urlVal,
           url: urlVal,
-          folder: (folderIn?.value || "").trim(),
+          folder: normalizeBmFolderForSend(folderIn?.value),
         });
         send("ClosePopup");
       });
@@ -998,7 +1008,7 @@ function renderBookmarkBarContext(state) {
         send("AddBookmark", {
           title: (titleIn?.value || "").trim() || urlVal,
           url: urlVal,
-          folder: (folderIn?.value || "").trim(),
+          folder: normalizeBmFolderForSend(folderIn?.value),
         });
         send("ClosePopup");
       });
@@ -1203,24 +1213,26 @@ function renderExtensionContext(state, extId) {
 
 function renderBookmarkFolderPopup(state, folderKey) {
   const allBms = state.bookmarks || [];
-  const isOverflow = folderKey === "__overflow__";
-  const isBarDefault = (f) => {
-    const low = (f || "").trim().toLowerCase();
-    return !low || low === "thanh dấu trang" || low === "bookmarks bar";
-  };
+  const isOverflow = folderKey === "__overflow__" || folderKey.startsWith("__overflow__:");
+  const overflowOffset = folderKey.startsWith("__overflow__:")
+    ? Math.max(0, parseInt(folderKey.slice("__overflow__:".length), 10) || 0)
+    : 0;
 
   let entries = [];
   let foldersList = [];
   if (isOverflow) {
-    entries = allBms.filter((b) => isBarDefault(b.folder));
+    const barEntries = allBms.filter((b) => isBarDefaultBmFolder(b.folder));
     const fMap = new Map();
     allBms.forEach((b) => {
-      if (!isBarDefault(b.folder)) {
+      if (!isBarDefaultBmFolder(b.folder)) {
         const fn = (b.folder || "").trim();
         fMap.set(fn, (fMap.get(fn) || 0) + 1);
       }
     });
-    foldersList = Array.from(fMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+    const allFolders = Array.from(fMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+    entries = barEntries.slice(Math.min(overflowOffset, barEntries.length));
+    const folderOffset = Math.max(0, overflowOffset - barEntries.length);
+    foldersList = allFolders.slice(Math.min(folderOffset, allFolders.length));
   } else {
     entries = allBms.filter((b) => (b.folder || "").trim() === folderKey);
   }
@@ -1237,12 +1249,6 @@ function renderBookmarkFolderPopup(state, folderKey) {
       <div class="menu-sep" role="separator"></div>
     ` : ""}
     <div style="max-height:360px;overflow-y:auto;">
-      ${foldersList.map(([fname, cnt]) => `
-        <button type="button" role="menuitem" class="menu-item" data-bmf-sub="${esc(fname)}">
-          <span class="menu-item-label">${ICONS.folder}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(fname)}</span></span>
-          <span class="badge">${cnt}</span>
-        </button>
-      `).join("")}
       ${entries.map((b) => {
         const fav = window.FEROX_FAVICON(b.url);
         return `<button type="button" role="menuitem" class="menu-item" data-bmf-url="${esc(b.url)}" data-bmf-id="${b.id}" title="${esc(b.url)}">
@@ -1252,6 +1258,12 @@ function renderBookmarkFolderPopup(state, folderKey) {
           </span>
         </button>`;
       }).join("")}
+      ${foldersList.map(([fname, cnt]) => `
+        <button type="button" role="menuitem" class="menu-item" data-bmf-sub="${esc(fname)}">
+          <span class="menu-item-label">${ICONS.folder}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(fname)}</span></span>
+          <span class="badge">${cnt}</span>
+        </button>
+      `).join("")}
       ${entries.length === 0 && foldersList.length === 0 ? `<div class="row-meta" style="padding:10px 8px;">${esc(t("bmFolderEmpty"))}</div>` : ""}
     </div>
     <div class="menu-sep" role="separator"></div>

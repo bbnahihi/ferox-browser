@@ -478,16 +478,19 @@ fn fill_random_bytes(buf: &mut [u8]) {
     }
 }
 
+/// Maximum positive integer representable losslessly in JavaScript IEEE-754 `Number` (`2^53 - 1`).
+pub const JS_MAX_SAFE_INTEGER: u64 = (1u64 << 53) - 1;
+
 pub fn generate_session_seed() -> u64 {
     let mut bytes = [0u8; 8];
     fill_random_bytes(&mut bytes);
-    u64::from_le_bytes(bytes)
+    (u64::from_le_bytes(bytes) & JS_MAX_SAFE_INTEGER).max(1)
 }
 
 pub fn generate_nonce_u64() -> u64 {
     let mut bytes = [0u8; 8];
     fill_random_bytes(&mut bytes);
-    u64::from_le_bytes(bytes).max(1)
+    (u64::from_le_bytes(bytes) & JS_MAX_SAFE_INTEGER).max(1)
 }
 
 const PRIVACY_SHIELD_TEMPLATE: &str = include_str!("scripts/privacy_shield.js");
@@ -1848,5 +1851,19 @@ mod tests {
         assert!(args.contains("--disable-features=") && args.contains("UseEcoQoSForBackgroundProcess"));
         assert!(!args.contains("--enable-features=BackForwardCache,UseEcoQoSForBackgroundProcess"));
         assert!(args.contains("--enable-features=BackForwardCache"));
+    }
+
+    #[test]
+    fn test_js_safe_nonce_and_session_seed_roundtrip_f64() {
+        assert_eq!(JS_MAX_SAFE_INTEGER, 9_007_199_254_740_991);
+        for _ in 0..256 {
+            let nonce = generate_nonce_u64();
+            assert!((1..=JS_MAX_SAFE_INTEGER).contains(&nonce));
+            assert_eq!((nonce as f64) as u64, nonce);
+
+            let seed = generate_session_seed();
+            assert!((1..=JS_MAX_SAFE_INTEGER).contains(&seed));
+            assert_eq!((seed as f64) as u64, seed);
+        }
     }
 }

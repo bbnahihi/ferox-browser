@@ -17,12 +17,25 @@ fn map_history_row(row: &Row<'_>) -> Result<HistoryItem> {
     })
 }
 
+fn normalize_bookmark_folder(folder: &str) -> &str {
+    let trimmed = folder.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("Bookmarks Bar")
+        || trimmed.eq_ignore_ascii_case(DEFAULT_BOOKMARK_FOLDER)
+    {
+        DEFAULT_BOOKMARK_FOLDER
+    } else {
+        trimmed
+    }
+}
+
 fn map_bookmark_row(row: &Row<'_>) -> Result<BookmarkItem> {
+    let raw_folder: String = row.get(3)?;
     Ok(BookmarkItem {
         id: row.get(0)?,
         title: row.get(1)?,
         url: row.get(2)?,
-        folder: row.get(3)?,
+        folder: normalize_bookmark_folder(&raw_folder).to_string(),
         created_at: row.get(4)?,
     })
 }
@@ -319,11 +332,7 @@ impl Storage {
         } else {
             title
         };
-        let clean_folder = if folder.trim().is_empty() {
-            DEFAULT_BOOKMARK_FOLDER
-        } else {
-            folder.trim()
-        };
+        let clean_folder = normalize_bookmark_folder(folder);
         self.conn.execute(
             "INSERT INTO bookmarks(title, url, folder, created_at)
              VALUES(?1, ?2, ?3, ?4)
@@ -380,11 +389,7 @@ impl Storage {
         } else {
             title.trim()
         };
-        let clean_folder = if folder.trim().is_empty() {
-            DEFAULT_BOOKMARK_FOLDER
-        } else {
-            folder.trim()
-        };
+        let clean_folder = normalize_bookmark_folder(folder);
         self.conn.execute(
             "UPDATE bookmarks SET title = ?1, url = ?2, folder = ?3 WHERE id = ?4",
             params![clean_title, clean_url, clean_folder, id],
@@ -399,35 +404,54 @@ impl Storage {
     }
 
     pub fn rename_bookmark_folder(&self, old_folder: &str, new_folder: &str) -> Result<usize> {
-        let old_f = old_folder.trim();
-        let new_f = new_folder.trim();
-        if old_f.is_empty() || new_f.is_empty() || old_f == new_f {
+        let old_raw = old_folder.trim();
+        let new_raw = new_folder.trim();
+        if old_raw.is_empty() || new_raw.is_empty() {
             return Ok(0);
         }
-        let n = self.conn.execute(
-            "UPDATE bookmarks SET folder = ?1 WHERE folder = ?2",
-            params![new_f, old_f],
-        )?;
+        let old_f = normalize_bookmark_folder(old_raw);
+        let new_f = normalize_bookmark_folder(new_raw);
+        if old_f == new_f {
+            return Ok(0);
+        }
+        let n = if old_f == DEFAULT_BOOKMARK_FOLDER {
+            self.conn.execute(
+                "UPDATE bookmarks SET folder = ?1 WHERE folder = ?2 OR folder = '' OR lower(folder) = 'bookmarks bar'",
+                params![new_f, old_f],
+            )?
+        } else {
+            self.conn.execute(
+                "UPDATE bookmarks SET folder = ?1 WHERE folder = ?2",
+                params![new_f, old_f],
+            )?
+        };
         Ok(n)
     }
 
     pub fn delete_bookmark_folder(&self, folder: &str) -> Result<usize> {
-        let clean = folder.trim();
-        if clean.is_empty() {
+        let clean_raw = folder.trim();
+        if clean_raw.is_empty() {
             return Ok(0);
         }
+        let clean = normalize_bookmark_folder(clean_raw);
+        let is_default = clean == DEFAULT_BOOKMARK_FOLDER;
         let mut urls = Vec::new();
-        if let Ok(mut stmt) = self
-            .conn
-            .prepare("SELECT url FROM bookmarks WHERE folder = ?1")
-        {
+        let select_sql = if is_default {
+            "SELECT url FROM bookmarks WHERE folder = ?1 OR folder = '' OR lower(folder) = 'bookmarks bar'"
+        } else {
+            "SELECT url FROM bookmarks WHERE folder = ?1"
+        };
+        if let Ok(mut stmt) = self.conn.prepare(select_sql) {
             if let Ok(rows) = stmt.query_map(params![clean], |row| row.get::<_, String>(0)) {
                 urls.extend(rows.filter_map(|r| r.ok()));
             }
         }
-        let n = self
-            .conn
-            .execute("DELETE FROM bookmarks WHERE folder = ?1", params![clean])?;
+        let delete_sql = if is_default {
+            "DELETE FROM bookmarks WHERE folder = ?1 OR folder = '' OR lower(folder) = 'bookmarks bar'"
+        } else {
+            "DELETE FROM bookmarks WHERE folder = ?1"
+        };
+        let n = self.conn.execute(delete_sql, params![clean])?;
         let now = Utc::now().timestamp();
         for url in urls {
             let _ = self.record_tombstone("bookmark", &url, now);
@@ -520,6 +544,17 @@ impl Storage {
         rows.filter_map(|r| r.ok()).collect()
     }
 
+    pub fn max_download_id(&self) -> u64 {
+        self.conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM downloads", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .ok()
+            .filter(|&v| v > 0)
+            .map(|v| v as u64)
+            .unwrap_or(0)
+    }
+
     pub fn clear_downloads(&self) -> Result<()> {
         self.conn.execute(
             "DELETE FROM downloads WHERE state NOT IN ('in_progress', 'paused', 'pending_confirm')",
@@ -553,11 +588,7 @@ impl Storage {
                 } else {
                     title.trim()
                 };
-                let clean_folder = if folder.trim().is_empty() {
-                    DEFAULT_BOOKMARK_FOLDER
-                } else {
-                    folder.trim()
-                };
+                let clean_folder = normalize_bookmark_folder(folder);
                 let n = stmt.execute(params![clean_title, clean_url, clean_folder, now])?;
                 inserted += n;
                 if n > 0 {
@@ -778,5 +809,86 @@ impl Storage {
     pub fn clear_closed_tabs(&self) -> Result<()> {
         self.conn.execute("DELETE FROM closed_tabs", [])?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_bookmark_folder_normalization_and_max_download_id() {
+        assert_eq!(normalize_bookmark_folder(""), DEFAULT_BOOKMARK_FOLDER);
+        assert_eq!(normalize_bookmark_folder("   "), DEFAULT_BOOKMARK_FOLDER);
+        assert_eq!(
+            normalize_bookmark_folder("Bookmarks Bar"),
+            DEFAULT_BOOKMARK_FOLDER
+        );
+        assert_eq!(
+            normalize_bookmark_folder("  bookmarks bar "),
+            DEFAULT_BOOKMARK_FOLDER
+        );
+        assert_eq!(normalize_bookmark_folder("Work"), "Work");
+
+        let db = Storage::open_in_memory().unwrap();
+        assert_eq!(db.max_download_id(), 0);
+
+        db.add_bookmark_with_folder("A", "https://a.example", "Bookmarks Bar")
+            .unwrap();
+        db.add_bookmark_with_folder("B", "https://b.example", "")
+            .unwrap();
+        db.add_bookmark_with_folder("C", "https://c.example", "Dev")
+            .unwrap();
+        // Simulate a legacy DB row written with English folder name directly
+        db.conn
+            .execute(
+                "INSERT INTO bookmarks(title, url, folder, created_at) VALUES('Legacy', 'https://legacy.example', 'bookmarks bar', 100)",
+                [],
+            )
+            .unwrap();
+
+        let list = db.list_bookmarks();
+        assert_eq!(list.len(), 4);
+        assert_eq!(
+            list.iter().find(|b| b.url == "https://a.example").unwrap().folder,
+            DEFAULT_BOOKMARK_FOLDER
+        );
+        assert_eq!(
+            list.iter().find(|b| b.url == "https://b.example").unwrap().folder,
+            DEFAULT_BOOKMARK_FOLDER
+        );
+        assert_eq!(
+            list.iter().find(|b| b.url == "https://legacy.example").unwrap().folder,
+            DEFAULT_BOOKMARK_FOLDER
+        );
+        assert_eq!(
+            list.iter().find(|b| b.url == "https://c.example").unwrap().folder,
+            "Dev"
+        );
+
+        let c_id = list.iter().find(|b| b.url == "https://c.example").unwrap().id;
+        db.update_bookmark(c_id, "C", "https://c.example", "Bookmarks Bar")
+            .unwrap();
+        let list_after = db.list_bookmarks();
+        assert_eq!(
+            list_after.iter().find(|b| b.id == c_id).unwrap().folder,
+            DEFAULT_BOOKMARK_FOLDER
+        );
+
+        db.upsert_download(&DownloadItem {
+            id: 77,
+            filename: "a.zip".into(),
+            url: "https://example.com/a.zip".into(),
+            save_path: "C:\\Downloads\\a.zip".into(),
+            total_bytes: 100,
+            received_bytes: 100,
+            state: "completed".into(),
+            can_resume: false,
+            started_at: 1000,
+            risk_level: String::new(),
+            risk_reason: String::new(),
+        })
+        .unwrap();
+        assert_eq!(db.max_download_id(), 77);
     }
 }

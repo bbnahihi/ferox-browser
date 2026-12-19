@@ -15,15 +15,28 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, IsChild, IsWindowVisible, PostMessageW, SendMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, GWLP_USERDATA, GW_OWNER, HTBOTTOM,
-    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, MINMAXINFO, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
-    WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_GETMINMAXINFO,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCCREATE,
-    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_SIZE,
+    GetWindowRect, IsChild, IsIconic, IsWindowVisible, PostMessageW, SendMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, GWLP_USERDATA,
+    GWL_EXSTYLE, GW_OWNER, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT,
+    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
+    MINMAXINFO, SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE,
+    WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_GETMINMAXINFO, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST,
+    WM_NCLBUTTONDOWN, WM_PAINT, WM_SIZE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
+
+fn clamp_miniplayer_rect(cur: RECT, work: RECT, min_w: i32, min_h: i32) -> (i32, i32, i32, i32) {
+    let work_w = (work.right - work.left).max(min_w);
+    let work_h = (work.bottom - work.top).max(min_h);
+    let w = (cur.right - cur.left).clamp(min_w, work_w);
+    let h = (cur.bottom - cur.top).clamp(min_h, work_h);
+    let max_x = (work.right - w).max(work.left);
+    let max_y = (work.bottom - h).max(work.top);
+    let x = cur.left.clamp(work.left, max_x);
+    let y = cur.top.clamp(work.top, max_y);
+    (x, y, w, h)
+}
 
 unsafe fn is_child_or_owned_popup(parent: HWND, other: HWND) -> bool {
     if other.0.is_null() {
@@ -279,16 +292,33 @@ impl BrowserWindow {
         }
     }
 
+    unsafe fn sync_miniplayer_exstyle(&self, is_topmost: bool, currently_visible: bool) {
+        let cur = GetWindowLongPtrW(self.hwnd_miniplayer, GWL_EXSTYLE) as u32;
+        let next = if is_topmost {
+            (cur | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0
+        } else {
+            (cur | WS_EX_APPWINDOW.0) & !WS_EX_TOOLWINDOW.0
+        };
+        if next != cur {
+            if currently_visible {
+                let _ = ShowWindow(self.hwnd_miniplayer, SW_HIDE);
+            }
+            SetWindowLongPtrW(self.hwnd_miniplayer, GWL_EXSTYLE, next as isize);
+        }
+    }
+
     pub fn show_miniplayer(&self) -> (i32, i32, bool) {
         unsafe {
             let scale = hwnd_dpi_scale(self.hwnd_main);
-            let is_topmost = self.miniplayer_paint.borrow().is_topmost;
-            let z_order = if is_topmost {
-                HWND_TOPMOST
-            } else {
-                HWND_NOTOPMOST
-            };
-            if !self.miniplayer_positioned.replace(true) {
+            // Always open a fresh Miniplayer session pinned on top so it cannot spawn buried behind the browser.
+            {
+                let mut st = self.miniplayer_paint.borrow_mut();
+                st.is_topmost = true;
+            }
+            let was_visible = IsWindowVisible(self.hwnd_miniplayer).as_bool();
+            self.sync_miniplayer_exstyle(true, was_visible);
+
+            let (x, y, w, h) = if !self.miniplayer_positioned.replace(true) {
                 let monitor = MonitorFromWindow(self.hwnd_main, MONITOR_DEFAULTTONEAREST);
                 let mut mi = MONITORINFO {
                     cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -305,26 +335,40 @@ impl BrowserWindow {
                 let margin = (24.0 * scale).round() as i32;
                 let x = (wx + ww - w - margin).max(wx);
                 let y = (wy + wh - h - margin).max(wy);
-                let _ = SetWindowPos(
-                    self.hwnd_miniplayer,
-                    Some(z_order),
-                    x,
-                    y,
-                    w,
-                    h,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
+                (x, y, w, h)
             } else {
-                let _ = SetWindowPos(
-                    self.hwnd_miniplayer,
-                    Some(z_order),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-            }
+                let mut cur = RECT::default();
+                let _ = GetWindowRect(self.hwnd_miniplayer, &mut cur);
+                let monitor = MonitorFromWindow(self.hwnd_miniplayer, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                let work = if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+                    mi.rcWork
+                } else {
+                    RECT {
+                        left: 0,
+                        top: 0,
+                        right: 1280,
+                        bottom: 720,
+                    }
+                };
+                let mp_scale = hwnd_dpi_scale(self.hwnd_miniplayer);
+                let min_w = (260.0 * mp_scale).round() as i32;
+                let min_h = (150.0 * mp_scale).round() as i32;
+                clamp_miniplayer_rect(cur, work, min_w, min_h)
+            };
+
+            let _ = SetWindowPos(
+                self.hwnd_miniplayer,
+                Some(HWND_TOPMOST),
+                x,
+                y,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+            );
             let mut rc = RECT::default();
             let _ = GetClientRect(self.hwnd_miniplayer, &mut rc);
             let mp_scale = hwnd_dpi_scale(self.hwnd_miniplayer);
@@ -336,7 +380,39 @@ impl BrowserWindow {
                 mp_scale,
             );
             let _ = InvalidateRect(Some(self.hwnd_miniplayer), None, false);
-            (cw, ch, is_topmost)
+            (cw, ch, true)
+        }
+    }
+
+    pub fn raise_miniplayer(&self) {
+        let is_topmost = self.miniplayer_paint.borrow().is_topmost;
+        unsafe {
+            if IsIconic(self.hwnd_miniplayer).as_bool() {
+                let _ = ShowWindow(self.hwnd_miniplayer, SW_RESTORE);
+            }
+            if is_topmost {
+                let _ = SetWindowPos(
+                    self.hwnd_miniplayer,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            } else {
+                // HWND_NOTOPMOST is a no-op when already non-topmost; use HWND_TOP + foreground to actually raise it.
+                let _ = SetWindowPos(
+                    self.hwnd_miniplayer,
+                    Some(HWND_TOP),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+                let _ = SetForegroundWindow(self.hwnd_miniplayer);
+            }
         }
     }
 
@@ -369,21 +445,48 @@ impl BrowserWindow {
             st.is_topmost = !st.is_topmost;
             st.is_topmost
         };
-        let z = if next_top {
-            HWND_TOPMOST
-        } else {
-            HWND_NOTOPMOST
-        };
         unsafe {
-            let _ = SetWindowPos(
-                self.hwnd_miniplayer,
-                Some(z),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
+            let was_visible = IsWindowVisible(self.hwnd_miniplayer).as_bool();
+            self.sync_miniplayer_exstyle(next_top, was_visible);
+            let show_flag = if was_visible {
+                SWP_SHOWWINDOW
+            } else {
+                SET_WINDOW_POS_FLAGS(0)
+            };
+            if next_top {
+                let _ = SetWindowPos(
+                    self.hwnd_miniplayer,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | show_flag,
+                );
+            } else {
+                let _ = SetWindowPos(
+                    self.hwnd_miniplayer,
+                    Some(HWND_NOTOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | show_flag,
+                );
+                // Keep the unpinned Miniplayer above the browser right when unpinned (and visible in Taskbar/Alt+Tab).
+                if was_visible {
+                    let _ = SetWindowPos(
+                        self.hwnd_miniplayer,
+                        Some(HWND_TOP),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                    );
+                    let _ = SetForegroundWindow(self.hwnd_miniplayer);
+                }
+            }
         }
         next_top
     }
@@ -1240,9 +1343,9 @@ pub(super) unsafe extern "system" fn glance_wnd_proc(
             if active_flag == WA_INACTIVE {
                 let other = HWND(lparam.0 as *mut _);
                 if !is_child_or_owned_popup(hwnd, other) {
-                    let st = state_rc.borrow();
+                    let tx = state_rc.borrow().tx.clone();
                     let _ = ShowWindow(hwnd, SW_HIDE);
-                    st.tx.emit(AppEvent::GlanceCommand(GlanceAction::Close));
+                    tx.emit(AppEvent::GlanceCommand(GlanceAction::Close));
                 }
             }
         }
@@ -1506,4 +1609,63 @@ pub(super) unsafe extern "system" fn panel_wnd_proc(
     }
 
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_clamp_miniplayer_rect_keeps_visible_in_work_area() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        assert_eq!(
+            clamp_miniplayer_rect(
+                RECT {
+                    left: 150,
+                    top: 110,
+                    right: 630,
+                    bottom: 380,
+                },
+                work,
+                260,
+                150
+            ),
+            (150, 110, 480, 270)
+        );
+        // Off-screen negative / disconnected monitor coordinates clamped back on-screen
+        assert_eq!(
+            clamp_miniplayer_rect(
+                RECT {
+                    left: -2000,
+                    top: -500,
+                    right: -1520,
+                    bottom: -230,
+                },
+                work,
+                260,
+                150
+            ),
+            (0, 0, 480, 270)
+        );
+        // Off-screen bottom-right and collapsed size recovered to minimums inside work area
+        assert_eq!(
+            clamp_miniplayer_rect(
+                RECT {
+                    left: 3000,
+                    top: 2000,
+                    right: 3010,
+                    bottom: 2010,
+                },
+                work,
+                260,
+                150
+            ),
+            (1660, 890, 260, 150)
+        );
+    }
 }

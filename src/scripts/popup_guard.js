@@ -4,6 +4,10 @@
   } catch (_) {
     return;
   }
+  const IS_TOP_FRAME = (() => {
+    try { return window === window.top; } catch (_) { return false; }
+  })();
+  if (!IS_TOP_FRAME) return;
   if (window.__feroxPopupGuardInstalled) return;
   window.__feroxPopupGuardInstalled = true;
 
@@ -13,10 +17,12 @@
   const feroxPostMsg = (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
     ? window.chrome.webview.postMessage.bind(window.chrome.webview)
     : null;
+  const objCreate = Object.create;
+  const objKeys = Object.keys;
   const safePost = (fields) => {
     if (!feroxPostMsg) return;
-    const obj = Object.create(null);
-    const keys = Object.keys(fields);
+    const obj = objCreate(null);
+    const keys = objKeys(fields);
     for (let i = 0; i < keys.length; i++) obj[keys[i]] = fields[keys[i]];
     feroxPostMsg(obj);
   };
@@ -198,7 +204,7 @@
   }, true);
 
   const origOpen = window.open;
-  if (typeof origOpen === 'function') {
+  if (IS_TOP_FRAME && typeof origOpen === 'function') {
     window.open = function(rawUrl, target, features) {
       if (!guardEnabled) {
         return origOpen.apply(this, arguments);
@@ -207,17 +213,19 @@
       if (tgt === '_self' || tgt === '_top' || tgt === '_parent') {
         return origOpen.apply(this, arguments);
       }
-      const isBlank = !rawUrl || String(rawUrl).trim() === '' || /^about:blank$/i.test(String(rawUrl).trim()) || /^javascript:/i.test(String(rawUrl).trim());
+      const trimmedRaw = rawUrl == null ? '' : String(rawUrl).trim();
+      const isJsUrl = /^javascript:/i.test(trimmedRaw);
+      const isBlank = trimmedRaw === '' || /^about:blank$/i.test(trimmedRaw);
       const info = parseUrlInfo(rawUrl);
       const pageSite = siteKey(location.hostname);
 
-      if (!isBlank && info.protocol !== 'http:' && info.protocol !== 'https:') {
+      if (!isBlank && !isJsUrl && info.protocol !== 'http:' && info.protocol !== 'https:') {
         return origOpen.apply(this, arguments);
       }
-      if (!isBlank && info.site && pageSite && info.site === pageSite) {
+      if (!isBlank && !isJsUrl && info.site && pageSite && info.site === pageSite) {
         return origOpen.apply(this, arguments);
       }
-      if (!isBlank && isTrustedHost(info.host)) {
+      if (!isBlank && !isJsUrl && isTrustedHost(info.host)) {
         return origOpen.apply(this, arguments);
       }
 
@@ -226,8 +234,8 @@
       const hasFeatures = isPopunderFeatures(features);
       const anchorMismatch = lastClickHadAnchor && (lastAnchorSuspicious || (lastRealAnchorSite && info.site && info.site !== lastRealAnchorSite));
 
-      if (isBlank || hasFeatures || !recentGesture || lastGestureOpenedCount >= 1 || anchorMismatch) {
-        notifyBlocked(isBlank ? '' : info.href);
+      if (isJsUrl || hasFeatures || !recentGesture || lastGestureOpenedCount >= 1 || anchorMismatch) {
+        notifyBlocked((isBlank || isJsUrl) ? location.href : info.href);
         return null;
       }
 
@@ -237,7 +245,7 @@
   }
 
   const origAnchorClick = HTMLAnchorElement.prototype.click;
-  if (typeof origAnchorClick === 'function') {
+  if (IS_TOP_FRAME && typeof origAnchorClick === 'function') {
     HTMLAnchorElement.prototype.click = function() {
       if (guardEnabled && !this.isConnected && !this.hasAttribute('download')) {
         const tgt = (this.getAttribute('target') || '').toLowerCase();
@@ -245,8 +253,12 @@
           const info = parseUrlInfo(this.getAttribute('href'));
           const pageSite = siteKey(location.hostname);
           if ((info.protocol === 'http:' || info.protocol === 'https:') && info.site !== pageSite && !isTrustedHost(info.host)) {
-            notifyBlocked(info.href);
-            return;
+            const recentGesture = Date.now() - lastGestureTs <= 1200;
+            if (!recentGesture || lastGestureOpenedCount >= 1) {
+              notifyBlocked(info.href);
+              return;
+            }
+            lastGestureOpenedCount += 1;
           }
         }
       }

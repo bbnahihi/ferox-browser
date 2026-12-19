@@ -139,6 +139,27 @@ fn unpack_lparam_xy(lparam: LPARAM) -> (i32, i32) {
     )
 }
 
+fn workspace_rect_to_screen(rc: RECT, monitor: RECT, work: RECT) -> RECT {
+    let dx = work.left - monitor.left;
+    let dy = work.top - monitor.top;
+    RECT {
+        left: rc.left + dx,
+        top: rc.top + dy,
+        right: rc.right + dx,
+        bottom: rc.bottom + dy,
+    }
+}
+
+fn clamp_window_rect_to_work(x: i32, y: i32, w: i32, h: i32, work: RECT) -> (i32, i32, i32, i32) {
+    let max_w = (work.right - work.left).max(480);
+    let max_h = (work.bottom - work.top).max(360);
+    let cw = w.min(max_w);
+    let ch = h.min(max_h);
+    let cx = x.clamp(work.left, (work.right - cw).max(work.left));
+    let cy = y.clamp(work.top, (work.bottom - ch).max(work.top));
+    (cx, cy, cw, ch)
+}
+
 struct WindowState {
     tx: EventSender,
     is_minimized: Cell<bool>,
@@ -1164,16 +1185,36 @@ impl BrowserWindow {
 
     pub fn get_window_placement_rect(&self) -> Option<(i32, i32, i32, i32, bool)> {
         unsafe {
+            let maximized = IsZoomed(self.hwnd_main).as_bool();
+            let minimized = IsIconic(self.hwnd_main).as_bool();
+            if !maximized && !minimized {
+                let mut rc = RECT::default();
+                if GetWindowRect(self.hwnd_main, &mut rc).is_ok() {
+                    let w = rc.right - rc.left;
+                    let h = rc.bottom - rc.top;
+                    if w >= 480 && h >= 360 {
+                        return Some((rc.left, rc.top, w, h, false));
+                    }
+                }
+            }
             let mut wp = WINDOWPLACEMENT {
                 length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
                 ..Default::default()
             };
             if GetWindowPlacement(self.hwnd_main, &mut wp).is_ok() {
-                let rc = wp.rcNormalPosition;
+                let mut rc = wp.rcNormalPosition;
+                let monitor = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+                    rc = workspace_rect_to_screen(rc, mi.rcMonitor, mi.rcWork);
+                }
                 let w = rc.right - rc.left;
                 let h = rc.bottom - rc.top;
                 if w >= 480 && h >= 360 {
-                    return Some((rc.left, rc.top, w, h, IsZoomed(self.hwnd_main).as_bool()));
+                    return Some((rc.left, rc.top, w, h, maximized));
                 }
             }
             None
@@ -1197,14 +1238,7 @@ impl BrowserWindow {
                 ..Default::default()
             };
             let (mut nx, mut ny, nw, nh) = if GetMonitorInfoW(monitor, &mut mi).as_bool() {
-                let work = mi.rcWork;
-                let max_w = (work.right - work.left).max(480);
-                let max_h = (work.bottom - work.top).max(360);
-                let cw = w.min(max_w);
-                let ch = h.min(max_h);
-                let cx = x.clamp(work.left, (work.right - cw).max(work.left));
-                let cy = y.clamp(work.top, (work.bottom - ch).max(work.top));
-                (cx, cy, cw, ch)
+                clamp_window_rect_to_work(x, y, w, h, mi.rcWork)
             } else {
                 (x, y, w, h)
             };
@@ -1682,4 +1716,92 @@ unsafe extern "system" fn child_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_to_screen_preserves_coords_with_top_and_left_taskbars() {
+        let mon = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        // Top taskbar of 40px: screen (120, 100) is workspace (120, 60)
+        let work_top = RECT {
+            left: 0,
+            top: 40,
+            right: 1920,
+            bottom: 1080,
+        };
+        let ws_rc_top = RECT {
+            left: 120,
+            top: 60,
+            right: 1320,
+            bottom: 860,
+        };
+        let screen_top = workspace_rect_to_screen(ws_rc_top, mon, work_top);
+        assert_eq!((screen_top.left, screen_top.top, screen_top.right, screen_top.bottom), (120, 100, 1320, 900));
+        assert_eq!(
+            clamp_window_rect_to_work(
+                screen_top.left,
+                screen_top.top,
+                screen_top.right - screen_top.left,
+                screen_top.bottom - screen_top.top,
+                work_top
+            ),
+            (120, 100, 1200, 800)
+        );
+
+        // Left taskbar of 64px: screen (200, 80) is workspace (136, 80)
+        let work_left = RECT {
+            left: 64,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let ws_rc_left = RECT {
+            left: 136,
+            top: 80,
+            right: 1336,
+            bottom: 880,
+        };
+        let screen_left = workspace_rect_to_screen(ws_rc_left, mon, work_left);
+        assert_eq!((screen_left.left, screen_left.top, screen_left.right, screen_left.bottom), (200, 80, 1400, 880));
+        assert_eq!(
+            clamp_window_rect_to_work(
+                screen_left.left,
+                screen_left.top,
+                screen_left.right - screen_left.left,
+                screen_left.bottom - screen_left.top,
+                work_left
+            ),
+            (200, 80, 1200, 800)
+        );
+
+        // Secondary monitor on right with top taskbar of 48px
+        let mon2 = RECT {
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1080,
+        };
+        let work2 = RECT {
+            left: 1920,
+            top: 48,
+            right: 3840,
+            bottom: 1080,
+        };
+        let ws_rc2 = RECT {
+            left: 2020,
+            top: 100,
+            right: 3220,
+            bottom: 900,
+        };
+        let screen2 = workspace_rect_to_screen(ws_rc2, mon2, work2);
+        assert_eq!((screen2.left, screen2.top, screen2.right, screen2.bottom), (2020, 148, 3220, 948));
+    }
 }

@@ -12,10 +12,12 @@
   const feroxPostMsg = (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
     ? window.chrome.webview.postMessage.bind(window.chrome.webview)
     : null;
+  const objCreate = Object.create;
+  const objKeys = Object.keys;
   const safePost = (fields) => {
     if (!feroxPostMsg) return;
-    const obj = Object.create(null);
-    const keys = Object.keys(fields);
+    const obj = objCreate(null);
+    const keys = objKeys(fields);
     for (let i = 0; i < keys.length; i++) obj[keys[i]] = fields[keys[i]];
     feroxPostMsg(obj);
   };
@@ -25,7 +27,9 @@
 
   const STEP_USER_KEY = '__ferox_last_user';
   const STEP_USER_TTL_MS = 300000;
+  const PENDING_FILL_KEY = '__ferox_pending_fill';
   const PENDING_FILL_TTL_MS = 90000;
+  const SVG_NS = 'http://www.w3.org/2000/svg';
 
   let pendingFillMem = null;
   let lastSentSig = '';
@@ -224,20 +228,101 @@
   }
 
   function readPendingFillId() {
-    if (!pendingFillMem) return null;
-    if (Date.now() - pendingFillMem.ts > PENDING_FILL_TTL_MS || pendingFillMem.origin !== location.origin) {
-      pendingFillMem = null;
+    const now = Date.now();
+    let rec = pendingFillMem;
+    if (!rec) {
+      try {
+        const raw = sessionStorage.getItem(PENDING_FILL_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (
+            parsed &&
+            typeof parsed.id === 'number' &&
+            Number.isFinite(parsed.id) &&
+            parsed.id > 0 &&
+            typeof parsed.origin === 'string' &&
+            typeof parsed.ts === 'number'
+          ) {
+            rec = { id: parsed.id, origin: parsed.origin, ts: parsed.ts };
+            pendingFillMem = rec;
+          } else {
+            sessionStorage.removeItem(PENDING_FILL_KEY);
+          }
+        }
+      } catch (_) {}
+    }
+    if (!rec) return null;
+    if (now - rec.ts > PENDING_FILL_TTL_MS || rec.origin !== location.origin) {
+      clearPendingFillId();
       return null;
     }
-    return pendingFillMem.id;
+    return rec.id;
   }
 
   function savePendingFillId(id) {
-    pendingFillMem = { id, origin: location.origin, ts: Date.now() };
+    const numId = Number(id);
+    if (!Number.isFinite(numId) || numId <= 0) return;
+    const rec = { id: numId, origin: location.origin, ts: Date.now() };
+    pendingFillMem = rec;
+    try {
+      sessionStorage.setItem(PENDING_FILL_KEY, JSON.stringify(rec));
+    } catch (_) {}
   }
 
   function clearPendingFillId() {
     pendingFillMem = null;
+    try {
+      sessionStorage.removeItem(PENDING_FILL_KEY);
+    } catch (_) {}
+  }
+
+  function makeSvgIcon(size, strokeWidth, shapes, rounded) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', String(strokeWidth));
+    if (rounded) {
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+    }
+    svg.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < shapes.length; i++) {
+      const [tag, attrs] = shapes[i];
+      const el = document.createElementNS(SVG_NS, tag);
+      const keys = objKeys(attrs);
+      for (let j = 0; j < keys.length; j++) {
+        el.setAttribute(keys[j], String(attrs[keys[j]]));
+      }
+      svg.appendChild(el);
+    }
+    return svg;
+  }
+
+  function makeKeyIcon(size, strokeWidth, rounded) {
+    return makeSvgIcon(size, strokeWidth, [
+      ['circle', { cx: '7.5', cy: '15.5', r: '4.5' }],
+      ['path', { d: 'm21 2-9.6 9.6' }],
+      ['path', { d: 'm15.5 7.5 3 3L22 7l-3-3' }],
+    ], rounded);
+  }
+
+  function makeUserIcon() {
+    return makeSvgIcon(13, 2, [
+      ['path', { d: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2' }],
+      ['circle', { cx: '12', cy: '7', r: '4' }],
+    ], false);
+  }
+
+  function clearNode(node) {
+    if (!node) return;
+    if (typeof node.replaceChildren === 'function') {
+      node.replaceChildren();
+    } else {
+      while (node.firstChild) node.removeChild(node.firstChild);
+    }
   }
 
   function requestCredentials(force) {
@@ -428,7 +513,7 @@
     badgeBtn = document.createElement('button');
     badgeBtn.type = 'button';
     badgeBtn.className = 'fpw-badge';
-    badgeBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>';
+    badgeBtn.appendChild(makeKeyIcon(13, 2.1, true));
     badgeBtn.addEventListener('mousedown', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -436,7 +521,7 @@
       if (dropdownOpen) {
         closeDropdown();
       } else {
-        openDropdown(activeInput);
+        openDropdown(activeInput, true);
       }
     });
 
@@ -468,8 +553,7 @@
     if (!inp || (inp.type || '').toLowerCase() === 'password') return items;
     const typed = (inp.value || '').trim().toLowerCase();
     if (!typed) return items;
-    const matched = items.filter((it) => (it.username || '').toLowerCase().includes(typed));
-    return matched.length > 0 ? matched : items;
+    return items.filter((it) => (it.username || '').toLowerCase().includes(typed));
   }
 
   function positionUi() {
@@ -511,9 +595,12 @@
     }
   }
 
-  function renderDropdown() {
+  function renderDropdown(allowFallbackAll) {
     if (!dropdownEl || !activeInput) return;
-    filteredItems = computeFilteredItems(activeInput);
+    const matched = computeFilteredItems(activeInput);
+    filteredItems = matched.length > 0
+      ? matched
+      : (allowFallbackAll && Array.isArray(pwState.items) ? pwState.items.slice() : []);
     if (filteredItems.length === 0) {
       closeDropdown();
       return;
@@ -522,10 +609,10 @@
     const title = pwState.lang === 'vi' ? 'Mật khẩu đã lưu' : 'Saved Passwords';
     const subTag = pwState.lang === 'vi' ? 'Cùng trang' : 'Related';
 
-    dropdownEl.innerHTML = '';
+    clearNode(dropdownEl);
     const head = document.createElement('div');
     head.className = 'fpw-head';
-    head.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>';
+    head.appendChild(makeKeyIcon(12, 2, false));
     const headTxt = document.createElement('span');
     headTxt.textContent = title;
     head.appendChild(headTxt);
@@ -542,7 +629,7 @@
 
       const ico = document.createElement('span');
       ico.className = 'fpw-ico';
-      ico.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
+      ico.appendChild(makeUserIcon());
 
       const meta = document.createElement('span');
       meta.className = 'fpw-meta';
@@ -596,18 +683,20 @@
     requestFill(item.id, false, targetInput);
   }
 
-  function openDropdown(inp) {
+  function openDropdown(inp, allowFallbackAll) {
     if (!IS_TOP_FRAME || !pwState.enabled || pwState.items.length === 0) return;
     ensureShadowUi();
     applyShadowTheme();
     activeInput = inp;
     dropdownOpen = true;
     selectedIdx = 0;
-    renderDropdown();
+    renderDropdown(Boolean(allowFallbackAll));
   }
 
   function closeDropdown() {
     dropdownOpen = false;
+    filteredItems = [];
+    selectedIdx = 0;
     if (dropdownEl) dropdownEl.style.display = 'none';
     if (badgeBtn) badgeBtn.classList.remove('open');
   }

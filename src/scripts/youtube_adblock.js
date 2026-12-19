@@ -235,6 +235,7 @@
   }
 
   let savedAudioState = null;
+  let enforcementDismissedUntil = 0;
 
   function enforceYouTubeShield() {
     injectYtStyle();
@@ -243,10 +244,21 @@
     if (enforcement) {
       const dialog = enforcement.closest('tp-yt-paper-dialog') || enforcement;
       dialog.remove();
-      document.body && document.body.style && (document.body.style.overflow = '');
+      enforcementDismissedUntil = Date.now() + 2500;
+      document.querySelectorAll('tp-yt-iron-overlay-backdrop').forEach((bd) => bd.remove());
+      if (document.body && document.body.style) {
+        document.body.style.overflow = '';
+      }
       const mainVideo = document.querySelector('#movie_player video, video.html5-main-video');
       if (mainVideo && mainVideo.paused) {
         mainVideo.play().catch(() => {});
+      }
+    } else if (Date.now() < enforcementDismissedUntil) {
+      const hasOpenDialog = Array.from(document.querySelectorAll('tp-yt-paper-dialog')).some(
+        (d) => d.getAttribute('aria-hidden') !== 'true' && d.style.display !== 'none'
+      );
+      if (!hasOpenDialog) {
+        document.querySelectorAll('tp-yt-iron-overlay-backdrop').forEach((bd) => bd.remove());
       }
     }
 

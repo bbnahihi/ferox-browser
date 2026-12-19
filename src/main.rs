@@ -26,7 +26,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, RwLock};
+use std::sync::{mpsc, Arc, Mutex, RwLock};
 
 use directories::ProjectDirs;
 use windows::core::{HSTRING, PCWSTR};
@@ -178,6 +178,8 @@ fn main() {
     };
 
     let restart_requested = Arc::new(AtomicBool::new(false));
+    let pending_installer_on_exit: Arc<Mutex<Option<(updater::VerifiedInstaller, bool)>>> =
+        Arc::new(Mutex::new(None));
     let app = match BrowserApp::new(
         data_dir,
         ui_dir,
@@ -189,8 +191,9 @@ fn main() {
         cli.urls,
         tx,
         Arc::clone(&restart_requested),
+        Arc::clone(&pending_installer_on_exit),
         cli.dev_mode,
-        cli.new_window,
+        cli.new_window || cli.private,
         cli.private,
     ) {
         Ok(a) => a,
@@ -236,7 +239,17 @@ fn main() {
     drop(app);
     drop(instance_guard);
 
-    if restart_requested.load(Ordering::Acquire) {
+    let pending_installer = pending_installer_on_exit
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some((installer, relaunch)) = pending_installer {
+        if let Err(err) =
+            updater::launch_silent_installer(&installer.path, &installer.sha256, relaunch)
+        {
+            eprintln!("Failed to launch update installer: {}", err);
+        }
+    } else if restart_requested.load(Ordering::Acquire) {
         if let Ok(exe) = std::env::current_exe() {
             let mut cmd = std::process::Command::new(exe);
             if cli.dev_mode {

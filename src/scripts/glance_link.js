@@ -8,10 +8,12 @@
   const feroxPostMsg = (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
     ? window.chrome.webview.postMessage.bind(window.chrome.webview)
     : null;
+  const objCreate = Object.create;
+  const objKeys = Object.keys;
   const safePost = (fields) => {
     if (!feroxPostMsg) return;
-    const obj = Object.create(null);
-    const keys = Object.keys(fields);
+    const obj = objCreate(null);
+    const keys = objKeys(fields);
     for (let i = 0; i < keys.length; i++) obj[keys[i]] = fields[keys[i]];
     feroxPostMsg(obj);
   };

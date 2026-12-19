@@ -737,6 +737,22 @@ function renderHistoryPage(data) {
   });
 }
 
+const CANONICAL_DEFAULT_BM_FOLDER = "Thanh dấu trang";
+
+function normalizeBookmarkFolder(raw) {
+  const trimmed = (raw || "").trim();
+  const low = trimmed.toLowerCase();
+  if (!trimmed || low === "thanh dấu trang" || low === "bookmarks bar") {
+    return CANONICAL_DEFAULT_BM_FOLDER;
+  }
+  return trimmed;
+}
+
+function displayBookmarkFolder(folder) {
+  const canonical = normalizeBookmarkFolder(folder);
+  return canonical === CANONICAL_DEFAULT_BM_FOLDER ? t("bookmarksBar") : canonical;
+}
+
 function renderBookmarksPage(data) {
   renderBookmarksWorkspace(root, data, { embedded: false });
 }
@@ -757,21 +773,28 @@ function renderBookmarksWorkspace(mountEl, data, opts = {}) {
 
   const folderCounts = new Map();
   bms.forEach((b) => {
-    const f = (b.folder || "Bookmarks Bar").trim() || "Bookmarks Bar";
+    const f = normalizeBookmarkFolder(b.folder);
     folderCounts.set(f, (folderCounts.get(f) || 0) + 1);
   });
   const folders = Array.from(folderCounts.keys()).sort((a, b) => {
-    if (a === "Bookmarks Bar") return -1;
-    if (b === "Bookmarks Bar") return 1;
+    if (a === CANONICAL_DEFAULT_BM_FOLDER) return -1;
+    if (b === CANONICAL_DEFAULT_BM_FOLDER) return 1;
     return a.localeCompare(b);
   });
-  if (bmActiveFolder !== "__all__" && !folderCounts.has(bmActiveFolder)) {
-    bmActiveFolder = "__all__";
-    bmRenamingFolder = false;
+  if (bmActiveFolder !== "__all__") {
+    bmActiveFolder = normalizeBookmarkFolder(bmActiveFolder);
+    if (!folderCounts.has(bmActiveFolder)) {
+      bmActiveFolder = "__all__";
+      bmRenamingFolder = false;
+    }
   }
 
-  const defaultAddFolder = bmActiveFolder === "__all__" ? "Bookmarks Bar" : bmActiveFolder;
-  const activeFolderLabel = bmActiveFolder === "__all__" ? t("bmAllFolders") : bmActiveFolder;
+  const defaultAddFolder = bmActiveFolder === "__all__"
+    ? t("bookmarksBar")
+    : displayBookmarkFolder(bmActiveFolder);
+  const activeFolderLabel = bmActiveFolder === "__all__"
+    ? t("bmAllFolders")
+    : displayBookmarkFolder(bmActiveFolder);
 
   const bmFavHtml = (u) => {
     const fav = window.FEROX_FAVICON ? window.FEROX_FAVICON(u) : "";
@@ -790,7 +813,7 @@ function renderBookmarksWorkspace(mountEl, data, opts = {}) {
     ${folders.map((f) => `
       <button type="button" role="tab" class="${embedded ? "bm-folder-pill-btn" : "settings-nav-btn bm-folder-btn"} ${bmActiveFolder === f ? "active" : ""}" data-bm-folder="${esc(f)}" aria-selected="${bmActiveFolder === f ? "true" : "false"}">
         ${ICONS.folder}
-        <span>${esc(f)}</span>
+        <span>${esc(displayBookmarkFolder(f))}</span>
         <span class="vtab-group-count">${folderCounts.get(f)}</span>
       </button>
     `).join("")}
@@ -822,7 +845,7 @@ function renderBookmarksWorkspace(mountEl, data, opts = {}) {
 
     ${bmActiveFolder !== "__all__" && bmRenamingFolder ? `
       <form id="bmRenameFolderForm" class="card bm-edit-form" style="margin-bottom:10px;">
-        <input id="bmRenameFolderInput" class="text-input" value="${esc(bmActiveFolder)}" style="flex:1;" maxlength="60" />
+        <input id="bmRenameFolderInput" class="text-input" value="${esc(displayBookmarkFolder(bmActiveFolder))}" style="flex:1;" maxlength="60" />
         <button type="submit" class="btn btn-primary">${esc(t("bmSaveEdit"))}</button>
         <button id="btnBmRenameCancel" type="button" class="btn">${esc(t("bmCancel"))}</button>
       </form>
@@ -838,7 +861,7 @@ function renderBookmarksWorkspace(mountEl, data, opts = {}) {
       <input id="bmFolderInput" list="bmFolderList" class="text-input" style="width:165px;"
              value="${esc(defaultAddFolder)}" placeholder="${esc(t("bmFolderPlaceholder"))}" />
       <datalist id="bmFolderList">
-        ${folders.map((f) => `<option value="${esc(f)}"></option>`).join("")}
+        ${folders.map((f) => `<option value="${esc(displayBookmarkFolder(f))}"></option>`).join("")}
       </datalist>
       <button type="submit" class="btn btn-primary">${ICONS.plus}<span>${esc(t("addBookmark"))}</span></button>
     </form>
@@ -888,10 +911,11 @@ function renderBookmarksWorkspace(mountEl, data, opts = {}) {
   const getFilteredBookmarks = () => {
     const q = bmSearchQuery.trim().toLowerCase();
     let list = bms.filter((b) => {
-      const f = (b.folder || "Bookmarks Bar").trim() || "Bookmarks Bar";
+      const f = normalizeBookmarkFolder(b.folder);
       if (bmActiveFolder !== "__all__" && f !== bmActiveFolder) return false;
       if (!q) return true;
-      return `${b.title} ${b.url} ${f}`.toLowerCase().includes(q);
+      const displayF = displayBookmarkFolder(f);
+      return `${b.title} ${b.url} ${f} ${displayF}`.toLowerCase().includes(q);
     });
     if (bmSortBy === "title") {
       list = [...list].sort((a, b) => (a.title || a.url).localeCompare(b.title || b.url));
@@ -920,13 +944,14 @@ function renderBookmarksWorkspace(mountEl, data, opts = {}) {
     }
 
     listWrap.innerHTML = filtered.map((b) => {
-      const folderName = (b.folder || "Bookmarks Bar").trim() || "Bookmarks Bar";
+      const folderName = normalizeBookmarkFolder(b.folder);
+      const folderLabel = displayBookmarkFolder(folderName);
       if (bmEditingId === b.id) {
         return `
           <form class="bm-row bm-edit-form" data-edit-form="${b.id}">
             <input type="text" class="text-input" data-edit-title value="${esc(b.title)}" placeholder="${esc(t("bmTitlePlaceholder"))}" style="flex:1;min-width:120px;" />
             <input type="text" class="text-input" data-edit-url value="${esc(b.url)}" placeholder="${esc(t("bmUrlPlaceholder"))}" style="flex:2;min-width:160px;" />
-            <input type="text" list="bmFolderList" class="text-input" data-edit-folder value="${esc(folderName)}" placeholder="${esc(t("bmFolderPlaceholder"))}" style="width:140px;" />
+            <input type="text" list="bmFolderList" class="text-input" data-edit-folder value="${esc(folderLabel)}" placeholder="${esc(t("bmFolderPlaceholder"))}" style="width:140px;" />
             <button type="submit" class="btn-sm btn-primary">${esc(t("bmSaveEdit"))}</button>
             <button type="button" class="btn-sm" data-edit-cancel>${esc(t("bmCancel"))}</button>
           </form>
@@ -941,7 +966,7 @@ function renderBookmarksWorkspace(mountEl, data, opts = {}) {
             <div style="min-width:0;flex:1;">
               <div class="row-title" style="display:flex;align-items:center;gap:6px;">
                 <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(b.title || b.url)}</span>
-                <span class="bm-folder-pill">${esc(folderName)}</span>
+                <span class="bm-folder-pill">${esc(folderLabel)}</span>
               </div>
               <div class="row-meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(b.url)}</div>
             </div>
@@ -994,7 +1019,7 @@ function renderBookmarksWorkspace(mountEl, data, opts = {}) {
         const id = Number(form.dataset.editForm);
         const title = form.querySelector("[data-edit-title]")?.value?.trim() || "";
         const url = form.querySelector("[data-edit-url]")?.value?.trim() || "";
-        const folder = form.querySelector("[data-edit-folder]")?.value?.trim() || "Bookmarks Bar";
+        const folder = normalizeBookmarkFolder(form.querySelector("[data-edit-folder]")?.value);
         if (!url) return;
         bmEditingId = null;
         send("UpdateBookmark", { id, title: title || url, url, folder });
@@ -1059,8 +1084,9 @@ function renderBookmarksWorkspace(mountEl, data, opts = {}) {
   });
   mountEl.querySelector("#bmRenameFolderForm")?.addEventListener("submit", (e) => {
     e.preventDefault();
-    const nextName = mountEl.querySelector("#bmRenameFolderInput")?.value?.trim() || "";
-    if (!nextName || nextName === bmActiveFolder) {
+    const rawNext = mountEl.querySelector("#bmRenameFolderInput")?.value?.trim() || "";
+    const nextName = normalizeBookmarkFolder(rawNext);
+    if (!rawNext || nextName === bmActiveFolder) {
       bmRenamingFolder = false;
       renderBookmarksWorkspace(mountEl, data, opts);
       return;
@@ -1084,7 +1110,7 @@ function renderBookmarksWorkspace(mountEl, data, opts = {}) {
     const title = mountEl.querySelector("#bmTitle")?.value.trim() || "";
     const urlEl = mountEl.querySelector("#bmUrl");
     const errEl = mountEl.querySelector("#bmErr");
-    const folder = mountEl.querySelector("#bmFolderInput")?.value?.trim() || "Bookmarks Bar";
+    const folder = normalizeBookmarkFolder(mountEl.querySelector("#bmFolderInput")?.value);
     const url = urlEl?.value.trim() || "";
     if (!url) {
       if (errEl) {
@@ -1376,7 +1402,9 @@ function renderErrorPage() {
     send("Navigate", { input: "ferox://newtab" });
   });
   document.getElementById("btnErrBack")?.addEventListener("click", () => {
-    if (window.history.length > 1) {
+    if (window.history.length > 2 && kind !== "internal") {
+      window.history.go(-2);
+    } else if (window.history.length > 1) {
       window.history.back();
     } else {
       send("Navigate", { input: "ferox://newtab" });

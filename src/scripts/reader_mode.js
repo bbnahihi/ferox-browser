@@ -4,6 +4,8 @@
     const feroxPostMsg = (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
         ? window.chrome.webview.postMessage.bind(window.chrome.webview)
         : null;
+    const objCreate = Object.create;
+    const objKeys = Object.keys;
     const HOST_ID = 'ferox-reader-host';
     const PREFS_KEY = 'ferox_reader_prefs';
     const IGNORE_SELECTOR = 'nav, header, footer, aside, script, style, noscript, iframe, form, [role="navigation"], [role="banner"], [aria-hidden="true"]';
@@ -39,7 +41,7 @@
         window.__feroxReaderMode = { active: false };
         try {
             if (feroxPostMsg) {
-                const msg = Object.create(null);
+                const msg = objCreate(null);
                 msg.__feroxReader = true;
                 msg.ferox_token = FEROX_BRIDGE_TOKEN;
                 msg.active = false;
@@ -635,7 +637,7 @@
         btn.addEventListener('click', () => {
             prefs.theme = def.id;
             shell.setAttribute('data-theme', prefs.theme);
-            for (const key of Object.keys(themeButtons)) {
+            for (const key of objKeys(themeButtons)) {
                 themeButtons[key].setAttribute('aria-pressed', String(key === prefs.theme));
             }
             savePrefs(prefs);
@@ -696,7 +698,7 @@
         btn.addEventListener('click', () => {
             prefs.width = def.id;
             shell.style.setProperty('--reader-max-width', `${WIDTH_MAP[prefs.width]}px`);
-            for (const key of Object.keys(widthButtons)) {
+            for (const key of objKeys(widthButtons)) {
                 widthButtons[key].setAttribute('aria-pressed', String(key === prefs.width));
             }
             savePrefs(prefs);

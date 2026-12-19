@@ -10,7 +10,7 @@
 
   <p>
     <a href="https://github.com/bbnahihi/ferox-browser/releases/latest">
-      <img src="https://img.shields.io/badge/Version-1.2.0-blue?style=flat-square" alt="Version 1.2.0">
+      <img src="https://img.shields.io/badge/Version-1.2.1-blue?style=flat-square" alt="Version 1.2.1">
     </a>
     <a href="https://github.com/bbnahihi/ferox-browser/actions/workflows/ci.yml">
       <img src="https://github.com/bbnahihi/ferox-browser/actions/workflows/ci.yml/badge.svg" alt="Windows CI">
@@ -119,7 +119,7 @@ Needed only when building Ferox Browser or its Windows installer from source:
 | :--- | :--- | :--- |
 | **Rust Toolchain** | Edition `2021`, `x86_64-pc-windows-msvc` | Compiles `ferox-browser.exe` (`Cargo.toml` -> `edition = "2021"`) |
 | **Windows 10/11 SDK (`rc.exe`)** | Optional (`x64\rc.exe`) | Compiles `assets/ferox.ico` into `.exe` resource via `build.rs` (skips with a Cargo warning if absent) |
-| **Inno Setup 6 (`ISCC.exe`)** | Optional (Packaging only) | Compiles `installer/ferox-browser.iss` into `FeroxBrowser-Setup-1.2.0-windows-x64.exe` |
+| **Inno Setup 6 (`ISCC.exe`)** | Optional (Packaging only) | Compiles `installer/ferox-browser.iss` into `FeroxBrowser-Setup-1.2.1-windows-x64.exe` |
 | **Node.js** | Optional (Syntax checks) | Runs `node --check` against `ui/*.js` and `src/scripts/*.js` |
 
 ### External Dependencies & Services
@@ -138,13 +138,13 @@ Needed only when building Ferox Browser or its Windows installer from source:
 
 Ferox Browser is distributed as an installer-only package at [GitHub Releases](https://github.com/bbnahihi/ferox-browser/releases/latest):
 
-1. Download `FeroxBrowser-Setup-1.2.0-windows-x64.exe` and `SHA256SUMS.txt`.
+1. Download `FeroxBrowser-Setup-1.2.1-windows-x64.exe` and `SHA256SUMS.txt`.
 2. Verify the installer digest in PowerShell before launching:
    ```powershell
-   Get-FileHash .\FeroxBrowser-Setup-1.2.0-windows-x64.exe -Algorithm SHA256
+   Get-FileHash .\FeroxBrowser-Setup-1.2.1-windows-x64.exe -Algorithm SHA256
    Get-Content .\SHA256SUMS.txt
    ```
-3. Run `FeroxBrowser-Setup-1.2.0-windows-x64.exe`. The installer defaults to per-user installation (`PrivilegesRequired=lowest`, with an optional prompt for all-user installation), creates Start Menu and optional Desktop shortcuts, registers Windows Default Apps entries, and enables silent background updates. Because the community installer is not signed with a commercial Authenticode certificate, Windows SmartScreen may show a first-run prompt — verify `SHA256SUMS.txt` above before running.
+3. Run `FeroxBrowser-Setup-1.2.1-windows-x64.exe`. The installer defaults to per-user installation (`PrivilegesRequired=lowest`, with an optional prompt for all-user installation), creates Start Menu and optional Desktop shortcuts, registers Windows Default Apps entries, and enables silent background updates. Because the community installer is not signed with a commercial Authenticode certificate, Windows SmartScreen may show a first-run prompt — verify `SHA256SUMS.txt` above before running.
 
 ### Building from Source
 
@@ -164,7 +164,7 @@ Ferox Browser is distributed as an installer-only package at [GitHub Releases](h
 3. **(Optional) Package the Windows installer with Inno Setup 6:**
    ```powershell
    iscc installer\ferox-browser.iss
-   # Output: target\dist\FeroxBrowser-Setup-1.2.0-windows-x64.exe
+   # Output: target\dist\FeroxBrowser-Setup-1.2.1-windows-x64.exe
    ```
 
 ---
@@ -285,7 +285,7 @@ Defined in `src/shortcuts.rs::match_shortcut`:
 ├── ui/                           # Internal HTML/CSS/JS bundles served on ferox.app
 ├── app.manifest                  # DPI-awareness and Windows compatibility manifest
 ├── build.rs                      # Embeds app.manifest, VS_VERSION_INFO, and assets/ferox.ico via rc.exe
-└── Cargo.toml                    # Package metadata (version 1.2.0) and crate dependencies
+└── Cargo.toml                    # Package metadata (version 1.2.1) and crate dependencies
 ```
 
 ### Internal Execution Lifecycle
@@ -343,7 +343,12 @@ cargo build --release
 
 ## Versioning & Releases
 
-- **Current Version**: `1.2.0` (defined in `Cargo.toml` and `installer/ferox-browser.iss`).
-- **Release Format**: Windows x64 installer (`FeroxBrowser-Setup-1.2.0-windows-x64.exe`) paired with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/bbnahihi/ferox-browser/releases).
+- **Current Version**: `1.2.1` (defined in `Cargo.toml`, `app.manifest`, `build.rs`, and `installer/ferox-browser.iss`).
+- **Release Format**: Windows x64 installer (`FeroxBrowser-Setup-1.2.1-windows-x64.exe`) paired with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/bbnahihi/ferox-browser/releases).
+- **v1.2.1 Highlights**:
+  - **Silent Auto-Update Reliability**: Releases the single-instance mutex prior to spawning the silent updater and waits gracefully in Inno Setup before `CloseApplications` runs, preventing silent upgrade aborts from earlier versions.
+  - **Video Miniplayer & Fullscreen Polish**: Fixes double-click WebView2 resize bounds, restores minimized Miniplayer windows cleanly, restricts `Alt+P` to media tabs, guards the hover PiP trigger to top-level frames with origin checks, cleans up Shadow DOM / stream listeners on exit, and restores browser chrome after switching tabs out of HTML5 fullscreen.
+  - **Autofill, Popup Guard & AdBlock Accuracy**: Makes the Password Manager bridge Trusted-Types CSP compliant (pure DOM/SVG), prevents `Enter` from overwriting unsaved usernames, preserves multi-step login intent across navigations, improves top-frame popup guard and SPA download handling, and fixes cross-host navigation classification and YouTube overlay cleanup.
+  - **Privacy, Zoom & UI Reliability**: Isolates `--private` windows from primary sessions and keeps Private Mode downloads/blocked logs off disk, guards sensitive prompts while locked, restores working per-site zoom persistence, fixes Bookmarks Bar overflow and canonical bar folder naming, and preserves unsaved Settings edits across theme/folder picker updates.
 
 <p align="right">(<a href="#readme-top">↑ Back to Top</a>)</p>

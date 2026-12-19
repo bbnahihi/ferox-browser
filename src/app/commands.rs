@@ -27,7 +27,7 @@ use crate::url_cleaner::clean_tracking_url;
 use crate::urls::{
     internal_page_name, looks_like_url, sanitize_custom_search_url, INTERNAL_PAGES,
 };
-use crate::util::{extract_host, write_atomic};
+use crate::util::{extract_host, is_http_url, write_atomic, DEFAULT_BOOKMARK_FOLDER};
 use crate::webview::{
     add_browser_extension, apply_tracking_prevention, clear_browsing_data,
     clear_origin_storage_cdp, clear_site_cookies, download_cancel, download_pause,
@@ -278,7 +278,7 @@ impl BrowserApp {
             } => {
                 self.close_popup();
                 let target = url.unwrap_or_else(|| self.settings.home_url.clone());
-                self.create_tab(&target, private, active, false);
+                self.create_tab(&target, private || self.start_private, active, false);
             }
             UiCommand::NewWindow { url } => {
                 self.close_popup();
@@ -304,7 +304,7 @@ impl BrowserApp {
                     Ok(()) => {
                         if self.tabs.len() <= 1 {
                             let home = self.settings.home_url.clone();
-                            self.create_tab(&home, false, true, false);
+                            self.create_tab(&home, self.start_private, true, false);
                         }
                         self.close_tab(tab_id);
                     }
@@ -510,7 +510,7 @@ impl BrowserApp {
             } => {
                 self.close_popup();
                 let home = self.settings.home_url.clone();
-                let new_id = self.create_tab(&home, false, true, false);
+                let new_id = self.create_tab(&home, self.start_private, true, false);
                 let clean_name: String = group_name.trim().chars().take(24).collect();
                 let clean_color = if group_color.trim().starts_with('#')
                     && group_color.trim().len() == 7
@@ -615,7 +615,17 @@ impl BrowserApp {
                 } else {
                     raw.to_string()
                 };
-                if let Err(err) = self.storage.add_bookmark_with_folder(&title, &target_url, &folder) {
+                if !is_http_url(&target_url) {
+                    self.send_toast(
+                        self.tr(
+                            "URL dấu trang phải bắt đầu bằng http:// hoặc https://",
+                            "Bookmark URL must start with http:// or https://",
+                        ),
+                        "error",
+                    );
+                } else if let Err(err) =
+                    self.storage.add_bookmark_with_folder(&title, &target_url, &folder)
+                {
                     self.send_toast(&err.to_string(), "error");
                 } else {
                     self.refresh_bookmarks_cache();
@@ -636,14 +646,27 @@ impl BrowserApp {
                 } else {
                     raw.to_string()
                 };
-                match self.storage.update_bookmark(id, &title, &target_url, &folder) {
-                    Ok(()) => {
-                        self.refresh_bookmarks_cache();
-                        self.mark_shell_dirty();
-                        self.refresh_open_internal_pages("bookmarks");
-                        self.send_toast(self.tr("Đã cập nhật dấu trang", "Updated bookmark"), "success");
+                if !is_http_url(&target_url) {
+                    self.send_toast(
+                        self.tr(
+                            "URL dấu trang phải bắt đầu bằng http:// hoặc https://",
+                            "Bookmark URL must start with http:// or https://",
+                        ),
+                        "error",
+                    );
+                } else {
+                    match self.storage.update_bookmark(id, &title, &target_url, &folder) {
+                        Ok(()) => {
+                            self.refresh_bookmarks_cache();
+                            self.mark_shell_dirty();
+                            self.refresh_open_internal_pages("bookmarks");
+                            self.send_toast(
+                                self.tr("Đã cập nhật dấu trang", "Updated bookmark"),
+                                "success",
+                            );
+                        }
+                        Err(err) => self.send_toast(&err.to_string(), "error"),
                     }
-                    Err(err) => self.send_toast(&err.to_string(), "error"),
                 }
             }
             UiCommand::DeleteBookmark { id } => {
@@ -695,16 +718,27 @@ impl BrowserApp {
                 }
             }
             UiCommand::OpenBookmarkFolder { folder } => {
+                let is_bar = folder.trim().is_empty()
+                    || folder == DEFAULT_BOOKMARK_FOLDER
+                    || folder.eq_ignore_ascii_case("Bookmarks Bar");
                 let urls: Vec<String> = self
                     .bookmarks_cache
                     .iter()
-                    .filter(|b| b.folder == folder)
+                    .filter(|b| {
+                        if is_bar {
+                            b.folder.is_empty()
+                                || b.folder == DEFAULT_BOOKMARK_FOLDER
+                                || b.folder.eq_ignore_ascii_case("Bookmarks Bar")
+                        } else {
+                            b.folder == folder
+                        }
+                    })
                     .take(15)
                     .map(|b| b.url.clone())
                     .collect();
                 let count = urls.len();
                 for u in urls {
-                    self.create_tab(&u, false, false, false);
+                    self.create_tab(&u, self.start_private, false, false);
                 }
                 if count > 0 {
                     let msg = if self.is_en() {
@@ -720,12 +754,17 @@ impl BrowserApp {
                 let urls: Vec<String> = self
                     .bookmarks_cache
                     .iter()
+                    .filter(|b| {
+                        b.folder.is_empty()
+                            || b.folder == DEFAULT_BOOKMARK_FOLDER
+                            || b.folder.eq_ignore_ascii_case("Bookmarks Bar")
+                    })
                     .take(15)
                     .map(|b| b.url.clone())
                     .collect();
                 let count = urls.len();
                 for u in urls {
-                    self.create_tab(&u, false, false, false);
+                    self.create_tab(&u, self.start_private, false, false);
                 }
                 if count > 0 {
                     let msg = if self.is_en() {
@@ -1131,12 +1170,15 @@ impl BrowserApp {
         let prev_hover_pip = self.settings.hover_miniplayer_btn;
         let prev_popup_blocker = self.settings.popup_blocker_enabled;
 
-        // Preserve persisted window geometry and sanitize custom search template
+        // Preserve persisted window geometry and runtime-managed state, and sanitize custom search template
         settings.window_x = self.settings.window_x;
         settings.window_y = self.settings.window_y;
         settings.window_w = self.settings.window_w;
         settings.window_h = self.settings.window_h;
         settings.window_maximized = self.settings.window_maximized;
+        settings.sidebar_collapsed = self.settings.sidebar_collapsed;
+        settings.active_workspace_id = self.settings.active_workspace_id.clone();
+        settings.last_sync_at = self.settings.last_sync_at;
         if !settings.custom_search_url.trim().is_empty() {
             settings.custom_search_url =
                 sanitize_custom_search_url(&settings.custom_search_url).unwrap_or_default();
@@ -1451,10 +1493,13 @@ impl BrowserApp {
                 if let Some(op) = self.download_ops.get(&id) {
                     download_resume(op);
                 }
+                let is_priv = self.private_download_ids.contains(&id);
                 if let Some(item) = self.downloads.iter_mut().find(|d| d.id == id) {
                     item.state = "in_progress".to_string();
                     item.can_resume = true;
-                    let _ = self.storage.upsert_download(item);
+                    if !is_priv {
+                        let _ = self.storage.upsert_download(item);
+                    }
                 }
                 self.shell_dirty_downloads = true;
                 self.mark_shell_dirty();

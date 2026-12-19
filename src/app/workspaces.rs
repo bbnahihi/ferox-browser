@@ -80,7 +80,7 @@ impl BrowserApp {
             self.switch_tab(tid);
         } else {
             let home = self.settings.home_url.clone();
-            self.create_tab_in_workspace(&home, false, true, false, id);
+            self.create_tab_in_workspace(&home, self.start_private, true, false, id);
         }
     }
 
@@ -201,6 +201,7 @@ impl BrowserApp {
         if !changed {
             return;
         }
+        self.tabs.sort_by_key(|t| !t.is_pinned);
         let prev_profile = self.effective_profile_name(is_priv, was_pinned, &prev_ws);
         let next_profile = self.effective_profile_name(is_priv, false, workspace_id);
         if prev_profile != next_profile {
@@ -247,7 +248,7 @@ impl BrowserApp {
             Some(id) => id,
             None => {
                 let home = self.settings.home_url.clone();
-                let new_id = self.create_tab(&home, false, false, false);
+                let new_id = self.create_tab(&home, self.start_private, false, false);
                 if new_id == 0 {
                     return;
                 }

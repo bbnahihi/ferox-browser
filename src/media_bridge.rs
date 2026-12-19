@@ -110,6 +110,10 @@ mod tests {
         assert!(script.contains("test-token"));
         let priv_script = build_media_bridge_script("test-token", false);
         assert!(!priv_script.contains("ferox_glance_url"));
+
+        let max_safe = crate::security::JS_MAX_SAFE_INTEGER;
+        let enter_max = build_enter_miniplayer_script(max_safe, true, true);
+        assert!(enter_max.contains(&format!("enterMiniplayer({}, true, true)", max_safe)));
     }
 
     #[test]

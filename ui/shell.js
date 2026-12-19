@@ -536,21 +536,38 @@ function layoutBookmarksBarOverflow() {
   const oldOverflow = bar.querySelector(".bm-overflow-btn");
   if (oldOverflow) oldOverflow.remove();
   pills.forEach((p) => { p.hidden = false; });
+  bar.scrollLeft = 0;
   overflowBarItems = [];
   if (pills.length === 0) return;
 
-  const maxRight = bar.clientWidth - 42;
-  if (maxRight <= 60) return;
-  let used = 12;
+  const barWidth = bar.clientWidth;
+  if (barWidth <= 60) return;
+  const padX = 20; // 10px left + 10px right padding on .bookmarks-bar
+  const gap = 4;   // 4px flex gap
+  const availNoBtn = barWidth - padX;
+  const pillWidths = pills.map((p) => Math.ceil(p.getBoundingClientRect().width));
+
+  let totalWidth = 0;
+  for (let i = 0; i < pillWidths.length; i++) {
+    totalWidth += (i > 0 ? gap : 0) + pillWidths[i];
+  }
+  if (totalWidth <= availNoBtn) return;
+
+  // Reserve space for the "»" overflow button + gap
+  const availWithBtn = Math.max(0, availNoBtn - 36);
+  let used = 0;
+  let visibleCount = 0;
   let overflowed = false;
-  for (const pill of pills) {
-    const w = Math.ceil(pill.getBoundingClientRect().width) + 4;
-    if (!overflowed && used + w <= maxRight) {
-      used += w;
+  for (let i = 0; i < pills.length; i++) {
+    const w = pillWidths[i];
+    const nextUsed = used + (visibleCount > 0 ? gap : 0) + w;
+    if (!overflowed && nextUsed <= availWithBtn) {
+      used = nextUsed;
+      visibleCount++;
     } else {
       overflowed = true;
-      pill.hidden = true;
-      overflowBarItems.push(pill._barEntry);
+      pills[i].hidden = true;
+      overflowBarItems.push(pills[i]._barEntry);
     }
   }
   if (overflowBarItems.length > 0) {
@@ -560,11 +577,12 @@ function layoutBookmarksBarOverflow() {
     moreBtn.textContent = "»";
     moreBtn.title = t("bmOverflowMore");
     moreBtn.setAttribute("aria-label", t("bmOverflowMore"));
+    const offset = visibleCount;
     moreBtn.addEventListener("click", () => {
       cancelOmniboxBlurClose();
       const r = moreBtn.getBoundingClientRect();
       send("OpenPopup", {
-        kind: "bmfolder:__overflow__",
+        kind: `bmfolder:__overflow__:${offset}`,
         anchor_x: Math.max(8, r.right - 260),
         anchor_y: r.bottom + 2,
         width: 268,
@@ -629,6 +647,7 @@ function renderBookmarksBar(s) {
     }
 
     const label = document.createElement("span");
+    label.className = "bm-pill-label";
     label.textContent = b.title || b.url;
     pill.appendChild(label);
     pill.title = b.url;
@@ -664,6 +683,7 @@ function renderBookmarksBar(s) {
     pill._barEntry = { kind: "folder", folder: folderName, count };
     pill.appendChild(createIconSpan(ICONS.folder));
     const label = document.createElement("span");
+    label.className = "bm-pill-label";
     label.textContent = folderName;
     pill.appendChild(label);
     pill.title = `${folderName} (${count})`;

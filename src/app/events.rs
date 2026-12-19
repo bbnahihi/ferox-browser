@@ -99,7 +99,8 @@ impl BrowserApp {
                 username,
                 password,
             } => {
-                if !self.settings.password_autosave_enabled
+                if self.is_locked
+                    || !self.settings.password_autosave_enabled
                     || origin.is_empty()
                     || password.is_empty()
                 {
@@ -570,6 +571,13 @@ impl BrowserApp {
                 args,
                 deferral,
             } => {
+                if self.is_locked {
+                    unsafe {
+                        let _ = args.SetCancel(true);
+                        let _ = deferral.Complete();
+                    }
+                    return;
+                }
                 let title = self.tr("Lưu tệp tải xuống tại...", "Save download as...");
                 if let Some(chosen) = crate::window::pick_download_save_path(
                     Some(self.window.hwnd_main),
@@ -731,10 +739,10 @@ impl BrowserApp {
                 }
                 if urls.is_empty() {
                     let home = self.settings.home_url.clone();
-                    self.create_tab(&home, false, true, false);
+                    self.create_tab(&home, self.start_private, true, false);
                 } else {
                     for url in urls {
-                        self.create_tab(&url, false, true, false);
+                        self.create_tab(&url, self.start_private, true, false);
                     }
                 }
             }
@@ -788,7 +796,15 @@ impl BrowserApp {
                 let enable = self.should_enable_youtube_adblock();
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                     if enable {
-                        t.yt_adblock_script_id = Some(script_id);
+                        if let Some(prev_id) = t.yt_adblock_script_id.replace(script_id) {
+                            if let Some(wv) = t
+                                .webview
+                                .as_ref()
+                                .filter(|_| t.yt_adblock_script_id.as_deref() != Some(prev_id.as_str()))
+                            {
+                                remove_document_created_script(wv, &prev_id);
+                            }
+                        }
                     } else if let Some(wv) = &t.webview {
                         remove_document_created_script(wv, &script_id);
                     }
@@ -798,7 +814,15 @@ impl BrowserApp {
                 let enable = self.should_enable_privacy_script();
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                     if enable {
-                        t.privacy_script_id = Some(script_id);
+                        if let Some(prev_id) = t.privacy_script_id.replace(script_id) {
+                            if let Some(wv) = t
+                                .webview
+                                .as_ref()
+                                .filter(|_| t.privacy_script_id.as_deref() != Some(prev_id.as_str()))
+                            {
+                                remove_document_created_script(wv, &prev_id);
+                            }
+                        }
                     } else if let Some(wv) = &t.webview {
                         remove_document_created_script(wv, &script_id);
                     }
@@ -817,6 +841,9 @@ impl BrowserApp {
                 self.on_miniplayer_bridge(tab_id, nonce, &act);
             }
             AppEvent::OpenTabMiniplayer { tab_id } => {
+                if self.is_locked {
+                    return;
+                }
                 self.miniplayer_auto_opened = false;
                 self.enter_miniplayer(tab_id);
             }
@@ -841,7 +868,12 @@ impl BrowserApp {
                 set_controller_visible(&controller, true);
                 self.miniplayer_popup_ctrl = Some(controller);
             }
-            AppEvent::OpenGlance { url } => self.open_glance(&url),
+            AppEvent::OpenGlance { url } => {
+                if self.is_locked {
+                    return;
+                }
+                self.open_glance(&url);
+            }
             AppEvent::GlanceCommand(act) => match act {
                 GlanceAction::PromoteToTab => self.promote_glance_to_tab(),
                 GlanceAction::CopyCleanUrl => {
@@ -980,9 +1012,7 @@ impl BrowserApp {
     fn redirect_tab_to_blocked(&mut self, tab_id: u64, blocked: String, cert_err: Option<String>) {
         let real = to_real_url(&blocked);
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-            if let Some(err) = cert_err {
-                t.cert_error = Some(err);
-            }
+            t.cert_error = cert_err;
             t.error_original_url = None;
             t.url = blocked;
             t.is_loading = false;
@@ -1141,7 +1171,8 @@ impl BrowserApp {
                 .total_blocked_count();
             self.storage.set_total_blocked(total);
             if self.pending_update_installer.is_some() && !self.update_installer_launched {
-                self.apply_pending_update(false);
+                let relaunch = self.restart_requested.load(Ordering::Acquire);
+                self.apply_pending_update(relaunch);
             }
         }
         self.window.destroy();
@@ -1256,7 +1287,9 @@ impl BrowserApp {
             tab.url = display.clone();
             tab.media_snapshot = None;
             tab.reader_mode_active = false;
-            tab.cert_error = None;
+            if !display.starts_with("ferox://blocked") {
+                tab.cert_error = None;
+            }
             tab.blocked_popups.clear();
             tab.spoof_warning = spoof;
         }
@@ -1287,10 +1320,8 @@ impl BrowserApp {
         let mut cert_err_present = false;
         let mut hist_title = String::new();
         let mut pending_nav = None;
-        let mut prev_host = String::new();
         let spoof = check_homograph_host(&display).map(|s| (s.unicode_host, s.punycode_host));
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-            prev_host = extract_host(&tab.url);
             tab.is_loading = false;
             tab.url = display.clone();
             pending_nav = tab.pending_nav_url.take();
@@ -1383,18 +1414,22 @@ impl BrowserApp {
             let _ = self.storage.record_history(&display, &hist_title);
         }
         let new_host = extract_host(&display);
-        if is_http_url(&display) && !new_host.is_empty() && new_host != prev_host {
+        if is_http_url(&display) && !new_host.is_empty() {
             let target_zoom = self.site_zooms.get(&new_host).copied().unwrap_or(1.0);
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                if (tab.zoom_factor - target_zoom).abs() >= 0.005 {
-                    tab.zoom_factor = target_zoom;
-                    if let Some(ctrl) = &tab.controller {
-                        set_zoom_factor(ctrl, target_zoom);
+                if new_host != tab.last_zoom_host {
+                    tab.last_zoom_host = new_host;
+                    if (tab.zoom_factor - target_zoom).abs() >= 0.005 {
+                        tab.zoom_factor = target_zoom;
+                        if let Some(ctrl) = &tab.controller {
+                            set_zoom_factor(ctrl, target_zoom);
+                        }
                     }
                 }
             }
         } else if display.starts_with("ferox://") {
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                tab.last_zoom_host.clear();
                 if (tab.zoom_factor - 1.0).abs() >= 0.005 {
                     tab.zoom_factor = 1.0;
                     if let Some(ctrl) = &tab.controller {
@@ -1448,7 +1483,10 @@ impl BrowserApp {
             }
             if self.miniplayer_tab_id == Some(tab_id) && self.miniplayer_reparented {
                 let is_pinned = self.window.is_miniplayer_topmost();
-                let script = build_enter_miniplayer_script(self.miniplayer_nonce, is_pinned, self.is_en());
+                let script = format!(
+                    "window.__feroxForceFallbackMp = true; {}",
+                    build_enter_miniplayer_script(self.miniplayer_nonce, is_pinned, self.is_en())
+                );
                 if let Some(wv) = self
                     .tabs
                     .iter()
@@ -1579,10 +1617,12 @@ impl BrowserApp {
                 ),
                 "error",
             );
-            let (cw, _) = self.window.client_size();
-            let w_css = (cw as f64) / self.window.dpi_scale();
-            let top_y = self.window.top_inset_css() + self.full_chrome_height_css() + 6.0;
-            self.open_ui_popup("downloads", (w_css - 370.0).max(12.0), top_y, 350.0, 360.0);
+            if !self.is_locked {
+                let (cw, _) = self.window.client_size();
+                let w_css = (cw as f64) / self.window.dpi_scale();
+                let top_y = self.window.top_inset_css() + self.full_chrome_height_css() + 6.0;
+                self.open_ui_popup("downloads", (w_css - 370.0).max(12.0), top_y, 350.0, 360.0);
+            }
         } else {
             self.send_toast(
                 self.tr("Đang tải xuống tệp mới...", "Downloading file..."),
@@ -1838,7 +1878,11 @@ impl BrowserApp {
         }
         match act {
             "drag" => self.window.start_miniplayer_drag(),
-            "dblclick" => self.window.toggle_miniplayer_size(),
+            "dblclick" => {
+                self.window.toggle_miniplayer_size();
+                let (cw, ch) = self.window.miniplayer_content_size();
+                self.handle_miniplayer_resize(cw, ch);
+            }
             "toggle_pin" => {
                 let pinned = self.window.toggle_miniplayer_topmost();
                 if let Some(wv) = self
@@ -1851,6 +1895,7 @@ impl BrowserApp {
                 }
             }
             "fallback_reparent" => {
+                *self.miniplayer_pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 if let Some(ctrl) = self.miniplayer_popup_ctrl.take() {
                     close_controller(ctrl);
                 }
@@ -1971,7 +2016,7 @@ impl BrowserApp {
             BrowserShortcut::LockBrowser => self.request_lock_browser(),
             BrowserShortcut::NewTab => {
                 let home = self.settings.home_url.clone();
-                self.create_tab(&home, false, true, false);
+                self.create_tab(&home, self.start_private, true, false);
             }
             BrowserShortcut::NewWindow => {
                 if let Err(err) = spawn_new_window(&[], self.dev_mode) {

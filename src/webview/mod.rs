@@ -29,8 +29,8 @@ use crate::util::{is_virtual_host_url, VIRTUAL_HOST};
 
 pub use self::events::{
     attach_accelerator_handler, attach_download_operation_handlers,
-    attach_internal_message_handler, wire_auxiliary_events, wire_tab_events, AdblockEventRefs,
-    AuxWebViewTarget, TabEventContext,
+    attach_internal_message_handler, seed_next_download_id, wire_auxiliary_events,
+    wire_tab_events, AdblockEventRefs, AuxWebViewTarget, TabEventContext,
 };
 pub use self::extensions_privacy::{
     add_browser_extension, add_document_created_script,
@@ -535,7 +535,31 @@ pub fn build_find_in_page_script(query: &str, forward: bool, match_case: bool) -
     if (root && needle.length > 0) {{
       const sel = window.getSelection();
       const selRange = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      const isElHidden = (el) => {{
+        if (!el) return true;
+        if (el.hidden) return true;
+        const st = window.getComputedStyle ? getComputedStyle(el) : null;
+        return Boolean(st && (st.display === 'none' || st.visibility === 'hidden'));
+      }};
+      const walker = document.createTreeWalker(
+        root,
+        NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+        {{
+          acceptNode(n) {{
+            if (n.nodeType === Node.ELEMENT_NODE) {{
+              const tag = n.tagName;
+              if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') {{
+                return NodeFilter.FILTER_REJECT;
+              }}
+              if (n.hidden) return NodeFilter.FILTER_REJECT;
+              const st = window.getComputedStyle ? getComputedStyle(n) : null;
+              if (st && st.display === 'none') return NodeFilter.FILTER_REJECT;
+              return NodeFilter.FILTER_SKIP;
+            }}
+            return NodeFilter.FILTER_ACCEPT;
+          }}
+        }}
+      );
       let node;
       let scanned = 0;
       const needleLen = needle.length;
@@ -545,6 +569,7 @@ pub fn build_find_in_page_script(query: &str, forward: bool, match_case: bool) -
         if (!p) continue;
         const tag = p.tagName;
         if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') continue;
+        if (isElHidden(p)) continue;
         const raw = node.nodeValue || '';
         if (!raw) continue;
         const hay = cs ? raw : raw.toLowerCase();
@@ -701,5 +726,14 @@ mod tests {
                 status
             );
         }
+    }
+
+    #[test]
+    fn test_find_in_page_script_skips_hidden_elements() {
+        let script = super::build_find_in_page_script("ferox", true, false).unwrap();
+        assert!(script.contains("el.hidden"));
+        assert!(script.contains("st.display === 'none'"));
+        assert!(script.contains("st.visibility === 'hidden'"));
+        assert!(script.contains("NodeFilter.FILTER_REJECT"));
     }
 }

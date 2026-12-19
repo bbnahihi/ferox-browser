@@ -200,8 +200,10 @@ pub struct BrowserApp {
     pub(super) html_fullscreen: bool,
     pub(super) restart_required: bool,
     pub(super) restart_requested: Arc<AtomicBool>,
+    pub(super) pending_installer_on_exit: Arc<Mutex<Option<(VerifiedInstaller, bool)>>>,
     pub(super) dev_mode: bool,
     pub(super) is_secondary_window: bool,
+    pub(super) start_private: bool,
     pub(super) closing_started: bool,
 }
 
@@ -218,11 +220,19 @@ impl BrowserApp {
         startup_urls: Vec<String>,
         tx: EventSender,
         restart_requested: Arc<AtomicBool>,
+        pending_installer_on_exit: Arc<Mutex<Option<(VerifiedInstaller, bool)>>>,
         dev_mode: bool,
         is_secondary_window: bool,
         start_private: bool,
     ) -> Result<Self, String> {
         let downloads = storage.list_downloads();
+        let max_dl_id = downloads
+            .iter()
+            .map(|d| d.id)
+            .max()
+            .unwrap_or(0)
+            .max(storage.max_download_id());
+        crate::webview::seed_next_download_id(max_dl_id.saturating_add(1));
         let bookmarks_cache = storage.list_bookmarks();
         let site_zooms = storage.list_site_zooms();
         let saved_passwords_cache = storage.list_saved_passwords();
@@ -403,8 +413,10 @@ impl BrowserApp {
             html_fullscreen: false,
             restart_required: false,
             restart_requested,
+            pending_installer_on_exit,
             dev_mode,
             is_secondary_window,
+            start_private,
             closing_started: false,
         };
 

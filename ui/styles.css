@@ -1145,6 +1145,7 @@ body.theme-light .star-btn.bookmarked { color: #b45309; }
 .bookmarks-bar::-webkit-scrollbar { display: none; }
 
 .bm-pill {
+  flex-shrink: 0;
   height: 24px;
   padding: 0 9px;
   border-radius: 6px;
@@ -1158,6 +1159,16 @@ body.theme-light .star-btn.bookmarked { color: #b45309; }
   overflow: hidden;
   text-overflow: ellipsis;
   transition: background-color var(--dur-micro) var(--ease-fast), color var(--dur-micro) var(--ease-fast), transform var(--dur-press) var(--ease-fast);
+}
+.bm-pill > span[aria-hidden="true"] {
+  flex-shrink: 0;
+}
+.bm-pill > span:not([aria-hidden="true"]),
+.bm-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 .bm-pill img {
   width: 14px;

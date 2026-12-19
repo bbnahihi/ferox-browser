@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
@@ -374,7 +374,16 @@ fn attach_tab_message_handler(
                 } else if let Ok(msg) = serde_json::from_str::<OpenMiniplayerBridgeMsg>(&json) {
                     if msg.ferox_open_mp && constant_time_token_eq(&bridge_token, &msg.ferox_token)
                     {
-                        tx.emit(AppEvent::OpenTabMiniplayer { tab_id });
+                        let origin = url_origin(&msg_src);
+                        let top_origin = url_origin(&top_src);
+                        let same_top_origin = (!origin.is_empty() && origin == top_origin)
+                            || (origin.is_empty()
+                                && top_origin.is_empty()
+                                && !msg_src.is_empty()
+                                && msg_src == top_src);
+                        if same_top_origin {
+                            tx.emit(AppEvent::OpenTabMiniplayer { tab_id });
+                        }
                     }
                 } else if let Ok(msg) = serde_json::from_str::<PopupBlockedBridgeMsg>(&json) {
                     if msg.ferox_popup_blocked
@@ -427,12 +436,23 @@ pub fn attach_internal_message_handler(
     }
 }
 
+fn urls_match_top_nav(req_uri: &str, last_top_nav: &str) -> bool {
+    if last_top_nav.is_empty() {
+        return false;
+    }
+    let req_no_frag = req_uri.split('#').next().unwrap_or(req_uri);
+    let nav_no_frag = last_top_nav.split('#').next().unwrap_or(last_top_nav);
+    req_no_frag == nav_no_frag
+        || req_no_frag.trim_end_matches('/') == nav_no_frag.trim_end_matches('/')
+}
+
 fn attach_adblock_handlers(
     tab_id: u64,
     is_private: bool,
     webview: &ICoreWebView2,
     env: &ICoreWebView2Environment,
     ab: &AdblockEventRefs,
+    security_state: &Arc<RwLock<RuntimeSecurityState>>,
     tx: EventSender,
 ) {
     unsafe {
@@ -445,10 +465,33 @@ fn attach_adblock_handlers(
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
         );
 
+        let aux_top_nav: Option<Arc<RwLock<String>>> = if tab_id == 0 {
+            let nav_store = Arc::new(RwLock::new(String::new()));
+            let nav_store_cb = Arc::clone(&nav_store);
+            let aux_ns_handler = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(a) = args {
+                    let mut pw = PWSTR::null();
+                    if a.Uri(&mut pw).is_ok() {
+                        let uri = take_pwstr(pw);
+                        if !uri.is_empty() {
+                            *nav_store_cb.write().unwrap_or_else(|e| e.into_inner()) = uri;
+                        }
+                    }
+                }
+                Ok(())
+            }));
+            let mut ns_tok = 0i64;
+            let _ = webview.add_NavigationStarting(&aux_ns_handler, &mut ns_tok);
+            Some(nav_store)
+        } else {
+            None
+        };
+
         let ab_req = ab.adblock.clone();
         let ab_enabled = ab.adblock_enabled_flag.clone();
         let ab_evt_pending = ab.adblock_event_pending.clone();
         let gpc_req = ab.gpc_enabled_flag.clone();
+        let sec_req = Arc::clone(security_state);
         let env_req = env.clone();
         let tx_req = tx;
         let req_handler = WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
@@ -481,7 +524,22 @@ fn attach_adblock_handlers(
             }
 
             let res_type = if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
-                // Allow top-level navigations, but check third-party ad iframes as subdocument.
+                // Allow top-level navigations (including cross-host transitions and redirects before
+                // webview.Source() commits), but check third-party ad iframes as subdocument.
+                let is_top_nav = if tab_id == 0 {
+                    aux_top_nav.as_ref().is_some_and(|store| {
+                        let last = store.read().unwrap_or_else(|e| e.into_inner());
+                        urls_match_top_nav(&uri, last.as_str())
+                    })
+                } else {
+                    let sec = sec_req.read().unwrap_or_else(|e| e.into_inner());
+                    sec.last_top_nav_url
+                        .get(&tab_id)
+                        .is_some_and(|last| urls_match_top_nav(&uri, last.as_str()))
+                };
+                if is_top_nav {
+                    return Ok(());
+                }
                 let src_host = extract_host(&source_url);
                 let req_host = extract_host(&uri);
                 if source_url.is_empty()
@@ -581,7 +639,7 @@ pub fn wire_auxiliary_events(
     tx: EventSender,
 ) {
     attach_accelerator_handler(controller, tx.clone(), None);
-    attach_adblock_handlers(0, false, webview, env, ab, tx.clone());
+    attach_adblock_handlers(0, false, webview, env, ab, security_state, tx.clone());
     apply_de_edge_settings(webview, false);
     unsafe {
         attach_context_menu_handler(webview, env, 0, false, None, tx.clone());
@@ -617,7 +675,17 @@ pub fn wire_auxiliary_events(
                 if a.Uri(&mut pw).is_ok() {
                     let uri = take_pwstr(pw);
                     let source_url = sender.as_ref().map(get_source_url).unwrap_or_default();
-                    if should_allow_new_window(0, &a, &uri, &source_url, &ab_nw, &sec_nw, &recent_nw, &tx_nw) {
+                    if should_allow_new_window(
+                        0,
+                        false,
+                        &a,
+                        &uri,
+                        &source_url,
+                        &ab_nw,
+                        &sec_nw,
+                        &recent_nw,
+                        &tx_nw,
+                    ) {
                         let _ = a.SetHandled(true);
                         tx_nw.emit(AppEvent::OpenUrlInNewTab {
                             url: uri,
@@ -657,6 +725,7 @@ pub fn wire_tab_events(
         webview,
         env,
         &ctx.adblock,
+        &ctx.security_state,
         ctx.tx.clone(),
     );
 
@@ -990,6 +1059,7 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
 #[allow(clippy::too_many_arguments)]
 unsafe fn should_allow_new_window(
     tab_id: u64,
+    is_private: bool,
     args: &ICoreWebView2NewWindowRequestedEventArgs,
     uri: &str,
     source_url: &str,
@@ -1066,11 +1136,13 @@ unsafe fn should_allow_new_window(
         PopupDecision::Block(reason) => {
             let _ = args.SetHandled(true);
             if reason == "adblock" || reason == "threat" {
-                let filter_str = matched_filter.unwrap_or_else(|| reason.to_string());
-                ab.adblock
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .record_blocked(tab_id, uri, source_url, "popup", filter_str);
+                let guard = ab.adblock.read().unwrap_or_else(|e| e.into_inner());
+                if is_private {
+                    guard.record_blocked_count_only(tab_id);
+                } else {
+                    let filter_str = matched_filter.unwrap_or_else(|| reason.to_string());
+                    guard.record_blocked(tab_id, uri, source_url, "popup", filter_str);
+                }
                 if !ab.adblock_event_pending.swap(true, Ordering::AcqRel) {
                     tx.emit(AppEvent::AdBlocked);
                 }
@@ -1182,6 +1254,7 @@ unsafe fn attach_new_window_handler(
                 let source_url = sender.as_ref().map(get_source_url).unwrap_or_default();
                 if !should_allow_new_window(
                     tab_id,
+                    is_private,
                     &a,
                     &uri,
                     &source_url,
@@ -1923,12 +1996,17 @@ fn unique_download_path(dir: &std::path::Path, filename: &str) -> std::path::Pat
     candidate
 }
 
+static NEXT_DL_ID: AtomicU64 = AtomicU64::new(1);
+
+pub fn seed_next_download_id(min_next: u64) {
+    NEXT_DL_ID.fetch_max(min_next.max(1), Ordering::Relaxed);
+}
+
 pub fn attach_download_operation_handlers(
     op: &ICoreWebView2DownloadOperation,
     tx: EventSender,
 ) -> (u64, i64) {
-    static NEXT_DL_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let dl_id = NEXT_DL_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dl_id = NEXT_DL_ID.fetch_add(1, Ordering::Relaxed);
     let mut total = 0i64;
     unsafe {
         let _ = op.TotalBytesToReceive(&mut total);
@@ -2125,7 +2203,8 @@ fn map_resource_context(ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str 
 
 #[cfg(test)]
 mod tests {
-    use super::is_navigable_selected_url;
+    use super::{is_navigable_selected_url, seed_next_download_id, urls_match_top_nav, NEXT_DL_ID};
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn test_is_navigable_selected_url() {
@@ -2137,5 +2216,36 @@ mod tests {
         assert!(!is_navigable_selected_url("javascript:alert(1)"));
         assert!(!is_navigable_selected_url("hello world"));
         assert!(!is_navigable_selected_url(""));
+    }
+
+    #[test]
+    fn test_urls_match_top_nav() {
+        assert!(urls_match_top_nav(
+            "https://example.com/page",
+            "https://example.com/page"
+        ));
+        assert!(urls_match_top_nav(
+            "https://example.com/page",
+            "https://example.com/page#section"
+        ));
+        assert!(urls_match_top_nav(
+            "https://example.com/",
+            "https://example.com"
+        ));
+        assert!(!urls_match_top_nav(
+            "https://ads.tracker.net/frame",
+            "https://example.com/page"
+        ));
+        assert!(!urls_match_top_nav("https://example.com/", ""));
+    }
+
+    #[test]
+    fn test_seed_next_download_id_monotonic() {
+        seed_next_download_id(0);
+        assert!(NEXT_DL_ID.load(Ordering::Relaxed) >= 1);
+        seed_next_download_id(42);
+        assert!(NEXT_DL_ID.load(Ordering::Relaxed) >= 42);
+        seed_next_download_id(10);
+        assert!(NEXT_DL_ID.load(Ordering::Relaxed) >= 42);
     }
 }
