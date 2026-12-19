@@ -61,7 +61,53 @@ fn embed_windows_icon(manifest_dir: &Path) {
     let res_path = out_dir.join("ferox_icon.res");
 
     let icon_forward = icon_path.to_string_lossy().replace('\\', "/");
-    let rc_content = format!("1 ICON \"{icon_forward}\"\n");
+    let pkg_ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.2.0".to_string());
+    let parts: Vec<u16> = pkg_ver
+        .split('.')
+        .map(|p| {
+            p.split('-')
+                .next()
+                .and_then(|n| n.parse::<u16>().ok())
+                .unwrap_or(0)
+        })
+        .collect();
+    let major = *parts.first().unwrap_or(&1);
+    let minor = *parts.get(1).unwrap_or(&0);
+    let patch = *parts.get(2).unwrap_or(&0);
+    let build = *parts.get(3).unwrap_or(&0);
+    let ver_csv = format!("{major},{minor},{patch},{build}");
+    let ver_str = format!("{major}.{minor}.{patch}.{build}");
+
+    let rc_content = format!(
+        "1 ICON \"{icon_forward}\"\n\
+         1 VERSIONINFO\n\
+         FILEVERSION {ver_csv}\n\
+         PRODUCTVERSION {ver_csv}\n\
+         FILEFLAGSMASK 0x3fL\n\
+         FILEFLAGS 0x0L\n\
+         FILEOS 0x40004L\n\
+         FILETYPE 0x1L\n\
+         FILESUBTYPE 0x0L\n\
+         BEGIN\n\
+           BLOCK \"StringFileInfo\"\n\
+           BEGIN\n\
+             BLOCK \"040904B0\"\n\
+             BEGIN\n\
+               VALUE \"CompanyName\", \"Ferox Browser\"\n\
+               VALUE \"FileDescription\", \"Ferox Browser\"\n\
+               VALUE \"FileVersion\", \"{ver_str}\"\n\
+               VALUE \"InternalName\", \"ferox-browser\"\n\
+               VALUE \"OriginalFilename\", \"ferox-browser.exe\"\n\
+               VALUE \"ProductName\", \"Ferox Browser\"\n\
+               VALUE \"ProductVersion\", \"{pkg_ver}\"\n\
+             END\n\
+           END\n\
+           BLOCK \"VarFileInfo\"\n\
+           BEGIN\n\
+             VALUE \"Translation\", 0x0409, 1200\n\
+           END\n\
+         END\n"
+    );
     if let Err(err) = std::fs::write(&rc_path, rc_content) {
         println!("cargo:warning=Failed to write {}: {err}", rc_path.display());
         return;
@@ -97,6 +143,7 @@ fn embed_windows_icon(manifest_dir: &Path) {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=app.manifest");
     println!("cargo:rerun-if-changed=assets/ferox.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

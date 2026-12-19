@@ -133,6 +133,22 @@ pub struct BrowserSettings {
     pub hover_miniplayer_btn: bool,
     #[serde(default = "default_true")]
     pub miniplayer_pause_on_close: bool,
+    #[serde(default)]
+    pub window_x: Option<i32>,
+    #[serde(default)]
+    pub window_y: Option<i32>,
+    #[serde(default)]
+    pub window_w: Option<i32>,
+    #[serde(default)]
+    pub window_h: Option<i32>,
+    #[serde(default)]
+    pub window_maximized: bool,
+    #[serde(default)]
+    pub download_dir: String,
+    #[serde(default)]
+    pub ask_where_to_save: bool,
+    #[serde(default)]
+    pub custom_search_url: String,
 }
 
 impl Default for BrowserSettings {
@@ -177,6 +193,14 @@ impl Default for BrowserSettings {
             auto_pip_on_tab_switch: false,
             hover_miniplayer_btn: true,
             miniplayer_pause_on_close: true,
+            window_x: None,
+            window_y: None,
+            window_w: None,
+            window_h: None,
+            window_maximized: false,
+            download_dir: String::new(),
+            ask_where_to_save: false,
+            custom_search_url: String::new(),
         }
     }
 }
@@ -254,6 +278,14 @@ pub struct HistoryItem {
     pub url: String,
     pub visit_count: i64,
     pub visited_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecentlyClosedTabItem {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+    pub closed_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -490,6 +522,8 @@ pub enum UiCommand {
     CloseTabsBelow { tab_id: u64 },
     CloseDuplicateTabs,
     ReopenClosedTab,
+    ReopenClosedTabItem { id: i64 },
+    ClearClosedTabs,
     DuplicateTab { tab_id: u64 },
     ReloadTab { tab_id: u64 },
     PinTab { tab_id: u64 },
@@ -750,6 +784,7 @@ pub enum UiCommand {
     },
     ImportPasswordsCsv,
     ExportPasswordsCsv,
+    PickDownloadFolder,
     PickSyncFolder,
     SetSyncPassphrase {
         passphrase: String,
@@ -780,6 +815,41 @@ pub enum UiCommand {
         accepted: bool,
         #[serde(default)]
         result_text: String,
+    },
+    CopyText {
+        text: String,
+        #[serde(default)]
+        clean_url: bool,
+        #[serde(default)]
+        toast: Option<String>,
+    },
+    OpenGlance {
+        url: String,
+    },
+    OpenBookmarksBarAll,
+    ReloadAllWorkspaceTabs,
+    ReloadTabGroup {
+        group_name: String,
+    },
+    UngroupTabGroup {
+        group_name: String,
+    },
+    CloseTabGroup {
+        group_name: String,
+    },
+    NewTabInGroup {
+        group_name: String,
+        group_color: String,
+    },
+    WakeTab {
+        tab_id: u64,
+    },
+    BookmarkTab {
+        tab_id: u64,
+    },
+    PasteAndGo,
+    OmniboxContextAction {
+        action: String,
     },
 }
 
@@ -817,6 +887,10 @@ pub enum HostEvent {
     FindResult {
         query: String,
         found: bool,
+        #[serde(default)]
+        active_match: u32,
+        #[serde(default)]
+        total_matches: u32,
     },
     PageData {
         page: String,
@@ -824,6 +898,8 @@ pub enum HostEvent {
         adblock: Option<AdblockStatePayload>,
         extensions: Option<Vec<ExtensionInfo>>,
         history: Option<Vec<HistoryItem>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recently_closed: Option<Vec<RecentlyClosedTabItem>>,
         bookmarks: Option<Vec<BookmarkItem>>,
         downloads: Option<Vec<DownloadItem>>,
         is_default_browser_registered: Option<bool>,
@@ -839,6 +915,11 @@ pub enum HostEvent {
         restart_required: bool,
     },
     FocusOmnibox,
+    OmniboxEdit {
+        action: String,
+        #[serde(default)]
+        text: String,
+    },
     EscapeChrome,
     OpenFindBar,
     Toast { message: String, level: String },
@@ -912,5 +993,42 @@ mod tests {
         }"#;
         let parsed2: BrowserSettings = serde_json::from_str(json_alias).unwrap();
         assert_eq!(parsed2.accent_color, "grad_aurora");
+    }
+
+    #[test]
+    fn test_context_menu_ui_commands_deserialize() {
+        let copy_cmd: UiCommand = serde_json::from_str(
+            r#"{"type":"CopyText","payload":{"text":"https://example.com?utm_source=x","clean_url":true,"toast":"Copied"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            copy_cmd,
+            UiCommand::CopyText {
+                clean_url: true,
+                toast: Some(_),
+                ..
+            }
+        ));
+
+        let paste_go: UiCommand = serde_json::from_str(r#"{"type":"PasteAndGo"}"#).unwrap();
+        assert!(matches!(paste_go, UiCommand::PasteAndGo));
+
+        let omni_act: UiCommand = serde_json::from_str(
+            r#"{"type":"OmniboxContextAction","payload":{"action":"paste"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            omni_act,
+            UiCommand::OmniboxContextAction { ref action } if action == "paste"
+        ));
+
+        let group_cmd: UiCommand = serde_json::from_str(
+            r##"{"type":"NewTabInGroup","payload":{"group_name":"Work","group_color":"#3b82f6"}}"##,
+        )
+        .unwrap();
+        assert!(matches!(
+            group_cmd,
+            UiCommand::NewTabInGroup { ref group_name, .. } if group_name == "Work"
+        ));
     }
 }

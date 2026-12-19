@@ -90,38 +90,69 @@ pub(super) fn read_chromium_history(
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
 
-fn normalize_gecko_folder(raw: &str) -> String {
-    match raw.trim() {
-        "" | "menu" => "Menu dấu trang".to_string(),
+fn normalize_gecko_folder(raw_title: &str, raw_guid: &str) -> String {
+    match raw_guid.trim() {
+        "toolbar_____" => return DEFAULT_BOOKMARK_FOLDER.to_string(),
+        "menu________" => return "Bookmarks Menu".to_string(),
+        "unfiled_____" => return OTHER_BOOKMARKS_FOLDER.to_string(),
+        "mobile______" => return "Mobile".to_string(),
+        _ => {}
+    }
+    match raw_title.trim() {
+        "" | "menu" => "Bookmarks Menu".to_string(),
         "toolbar" => DEFAULT_BOOKMARK_FOLDER.to_string(),
         "unfiled" => OTHER_BOOKMARKS_FOLDER.to_string(),
-        "mobile" => "Di động".to_string(),
+        "mobile" => "Mobile".to_string(),
         other => other.to_string(),
     }
 }
 
+fn moz_bookmarks_has_guid(conn: &Connection) -> bool {
+    let Ok(mut stmt) = conn.prepare("PRAGMA table_info(moz_bookmarks)") else {
+        return false;
+    };
+    let res = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map(|rows| rows.flatten().any(|col| col.eq_ignore_ascii_case("guid")));
+    res.unwrap_or(false)
+}
+
 fn query_gecko_bookmarks(conn: &Connection) -> Result<Vec<(String, String, String)>, String> {
+    let sql = if moz_bookmarks_has_guid(conn) {
+        "SELECT COALESCE(NULLIF(TRIM(b.title), ''), NULLIF(TRIM(p.title), ''), p.url),
+                p.url,
+                COALESCE(parent.title, ''),
+                COALESCE(parent.guid, '')
+         FROM moz_bookmarks b
+         JOIN moz_places p ON b.fk = p.id
+         LEFT JOIN moz_bookmarks parent ON b.parent = parent.id
+         WHERE b.type = 1
+           AND (p.url LIKE 'http://%' OR p.url LIKE 'https://%')
+         ORDER BY b.id ASC"
+    } else {
+        "SELECT COALESCE(NULLIF(TRIM(b.title), ''), NULLIF(TRIM(p.title), ''), p.url),
+                p.url,
+                COALESCE(parent.title, ''),
+                ''
+         FROM moz_bookmarks b
+         JOIN moz_places p ON b.fk = p.id
+         LEFT JOIN moz_bookmarks parent ON b.parent = parent.id
+         WHERE b.type = 1
+           AND (p.url LIKE 'http://%' OR p.url LIKE 'https://%')
+         ORDER BY b.id ASC"
+    };
     let mut stmt = conn
-        .prepare(
-            "SELECT COALESCE(NULLIF(TRIM(b.title), ''), NULLIF(TRIM(p.title), ''), p.url),
-                    p.url,
-                    COALESCE(parent.title, '')
-             FROM moz_bookmarks b
-             JOIN moz_places p ON b.fk = p.id
-             LEFT JOIN moz_bookmarks parent ON b.parent = parent.id
-             WHERE b.type = 1
-               AND (p.url LIKE 'http://%' OR p.url LIKE 'https://%')
-             ORDER BY b.id ASC",
-        )
-        .map_err(|e| format!("Lỗi truy vấn dấu trang Firefox/Zen: {}", e))?;
+        .prepare(sql)
+        .map_err(|e| format!("Failed to query Firefox/Zen bookmarks: {}", e))?;
     let rows = stmt
         .query_map([], |row| {
             let title: String = row.get(0)?;
             let url: String = row.get(1)?;
             let raw_folder: String = row.get(2)?;
-            Ok((title, url, normalize_gecko_folder(&raw_folder)))
+            let raw_guid: String = row.get(3)?;
+            Ok((title, url, normalize_gecko_folder(&raw_folder, &raw_guid)))
         })
-        .map_err(|e| format!("Không đọc được dấu trang Firefox/Zen: {}", e))?;
+        .map_err(|e| format!("Failed to read Firefox/Zen bookmarks: {}", e))?;
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
 

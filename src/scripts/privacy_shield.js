@@ -40,16 +40,18 @@
     const origToDataUrl = HTMLCanvasElement.prototype.toDataURL;
     HTMLCanvasElement.prototype.toDataURL = function() {
       try {
-        if (this.width > 0 && this.height > 0 && this.width <= 512 && this.height <= 512) {
+        if (this.width > 0 && this.height > 0 && this.width <= 1024 && this.height <= 1024) {
           const copy = document.createElement('canvas');
           copy.width = this.width;
           copy.height = this.height;
           const ctx = copy.getContext('2d');
           if (ctx) {
             ctx.drawImage(this, 0, 0);
-            const d = origGetImageData.call(ctx, 0, 0, 1, 1);
+            const px = siteSeed % this.width;
+            const py = (siteSeed >>> 8) % this.height;
+            const d = origGetImageData.call(ctx, px, py, 1, 1);
             d.data[0] = d.data[0] > 128 ? d.data[0] - 1 : d.data[0] + 1;
-            ctx.putImageData(d, 0, 0);
+            ctx.putImageData(d, px, py);
             return origToDataUrl.apply(copy, arguments);
           }
         }
@@ -60,10 +62,12 @@
 
   try {
     if (typeof AudioBuffer !== 'undefined') {
+      const noisedBuffers = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
       const origChannel = AudioBuffer.prototype.getChannelData;
       AudioBuffer.prototype.getChannelData = function() {
         const arr = origChannel.apply(this, arguments);
-        if (arr && arr.length > 0) {
+        if (arr && arr.length > 0 && (!noisedBuffers || !noisedBuffers.has(arr))) {
+          if (noisedBuffers) noisedBuffers.add(arr);
           const idx = siteSeed % arr.length;
           arr[idx] = arr[idx] + noiseSign * 1e-7;
         }

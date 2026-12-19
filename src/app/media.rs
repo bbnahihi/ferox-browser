@@ -7,9 +7,9 @@ use crate::media_bridge::{
 };
 use crate::util::extract_host;
 use crate::webview::{
-    close_controller, execute_media_exit_script_and_close, execute_media_script, execute_script,
-    resume_webview, set_controller_bounds, set_controller_visible, set_memory_target_low,
-    set_muted,
+    close_controller, ensure_webview_resumed, execute_media_exit_script_and_close,
+    execute_media_script, execute_script, set_controller_bounds, set_controller_visible,
+    set_memory_target_low, set_muted,
 };
 
 use super::popups::PopupKind;
@@ -211,10 +211,7 @@ impl BrowserApp {
         };
         tab.last_active = Instant::now();
         if let Some(wv) = &tab.webview {
-            if tab.is_suspended {
-                resume_webview(wv);
-                tab.is_suspended = false;
-            }
+            ensure_webview_resumed(wv);
             set_memory_target_low(wv, false);
         }
 
@@ -223,10 +220,12 @@ impl BrowserApp {
         }
         self.miniplayer_reparented = false;
 
-        self.miniplayer_nonce_seq = self.miniplayer_nonce_seq.wrapping_add(1).max(1);
-        let nonce = self.miniplayer_nonce_seq;
+        let nonce = crate::security::generate_nonce_u64();
         self.miniplayer_nonce = nonce;
-        *self.miniplayer_pending.lock().unwrap() = Some((tab_id, nonce));
+        *self
+            .miniplayer_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((tab_id, nonce));
 
         let (_cw, _ch, is_pinned) = self.window.show_miniplayer();
         let lang_en = self.is_en();
@@ -252,7 +251,7 @@ impl BrowserApp {
             return;
         };
         self.miniplayer_nonce = 0;
-        *self.miniplayer_pending.lock().unwrap() = None;
+        *self.miniplayer_pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.miniplayer_reparented = false;
         self.miniplayer_auto_opened = false;
         let popup_ctrl = self.miniplayer_popup_ctrl.take();

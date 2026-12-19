@@ -8,6 +8,13 @@
   const feroxPostMsg = (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
     ? window.chrome.webview.postMessage.bind(window.chrome.webview)
     : null;
+  const safePost = (fields) => {
+    if (!feroxPostMsg) return;
+    const obj = Object.create(null);
+    const keys = Object.keys(fields);
+    for (let i = 0; i < keys.length; i++) obj[keys[i]] = fields[keys[i]];
+    feroxPostMsg(obj);
+  };
 
   document.addEventListener('click', (e) => {
     if (!e || !e.altKey || e.ctrlKey || e.shiftKey || e.metaKey || e.button !== 0) return;
@@ -19,9 +26,7 @@
     e.preventDefault();
     e.stopImmediatePropagation();
     try {
-      if (feroxPostMsg) {
-        feroxPostMsg({ ferox_glance_url: a.href, ferox_token: FEROX_BRIDGE_TOKEN });
-      }
+      safePost({ ferox_glance_url: a.href, ferox_token: FEROX_BRIDGE_TOKEN });
     } catch(_) {}
   }, true);
 })();

@@ -10,7 +10,7 @@ use crate::security::{
     normalize_password_origin, PortablePasswordRecord,
 };
 use crate::storage::{password_tombstone_key, Storage, StoredWebPanel, SyncTombstone};
-use crate::util::write_atomic;
+use crate::util::{is_http_url, write_atomic};
 
 const SYNC_FILENAME: &str = "ferox-sync-v1.feroxsync";
 const SYNC_SCHEMA_VERSION: u32 = 1;
@@ -32,6 +32,7 @@ pub struct PortableSettings {
     pub theme: String,
     pub accent_color: String,
     pub search_engine: String,
+    pub custom_search_url: String,
     pub home_url: String,
     pub restore_session: bool,
     pub show_bookmarks_bar: bool,
@@ -66,6 +67,7 @@ impl From<&BrowserSettings> for PortableSettings {
             theme: s.theme.clone(),
             accent_color: s.accent_color.clone(),
             search_engine: s.search_engine.clone(),
+            custom_search_url: s.custom_search_url.clone(),
             home_url: s.home_url.clone(),
             restore_session: s.restore_session,
             show_bookmarks_bar: s.show_bookmarks_bar,
@@ -109,7 +111,14 @@ impl PortableSettings {
         if !self.search_engine.is_empty() {
             dst.search_engine = self.search_engine.clone();
         }
-        if !self.home_url.is_empty() {
+        if !self.custom_search_url.is_empty() {
+            if let Some(clean) = crate::urls::sanitize_custom_search_url(&self.custom_search_url) {
+                dst.custom_search_url = clean;
+            }
+        }
+        if !self.home_url.is_empty()
+            && (is_http_url(&self.home_url) || self.home_url.starts_with("ferox://"))
+        {
             dst.home_url = self.home_url.clone();
         }
         dst.restore_session = self.restore_session;
@@ -275,6 +284,7 @@ pub fn sync_with_folder(
                 continue;
             }
             if !url.is_empty()
+                && is_http_url(&url)
                 && !existing_bm_urls.contains(&url)
                 && storage
                     .add_bookmark_with_folder_and_timestamp(&bm.title, &url, &bm.folder, bm_ts)
@@ -314,7 +324,10 @@ pub fn sync_with_folder(
             if tomb_ts.is_some_and(|dt| dt >= remote.synced_at) {
                 continue;
             }
-            if !clean_url.is_empty() && !existing_panels.contains(clean_url) {
+            if !clean_url.is_empty()
+                && is_http_url(clean_url)
+                && !existing_panels.contains(clean_url)
+            {
                 let _ = storage.upsert_web_panel(&p);
             }
         }

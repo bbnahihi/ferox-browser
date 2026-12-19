@@ -29,7 +29,7 @@ function renderPasswordsPage(data) {
           <button id="btnPwImportGuide" type="button" class="btn">${ICONS.importIcon}<span>${esc(t("pwImportBrowserBtn"))}</span></button>
           <button id="btnPwExportVault" type="button" class="btn">${ICONS.lock}<span>${esc(t("pwExportVaultBtn"))}</span></button>
           <button id="btnPwImportVault" type="button" class="btn">${ICONS.download}<span>${esc(t("pwImportVaultBtn"))}</span></button>
-          <button id="btnPwExportCsv" type="button" class="btn">${esc(t("pwExportCsvBtn"))}</span></button>
+          <button id="btnPwExportCsv" type="button" class="btn">${esc(t("pwExportCsvBtn"))}</button>
         </div>
       </div>
 
@@ -52,7 +52,7 @@ function renderPasswordsPage(data) {
           <div id="pwVaultTitle" class="row-title"></div>
           <div>
             <label for="pwVaultPass" class="row-meta" style="display:block;margin-bottom:4px;">${esc(t("pwPassphraseLabel"))}</label>
-            <input id="pwVaultPass" type="password" autocomplete="off" class="text-input" placeholder="${esc(t("pwPassphrasePlaceholder"))}" required style="width:100%;max-width:380px;" />
+            <input id="pwVaultPass" type="password" autocomplete="off" minlength="6" class="text-input" placeholder="${esc(t("pwPassphrasePlaceholder"))}" required style="width:100%;max-width:380px;" />
           </div>
           <div style="display:flex;gap:8px;justify-content:flex-end;">
             <button id="btnPwVaultCancel" type="button" class="btn">${esc(t("pwCancelBtn"))}</button>
@@ -77,6 +77,7 @@ function renderPasswordsPage(data) {
               <label for="pwEditPass" class="row-meta" style="display:block;margin-bottom:4px;">${esc(t("pwPassLabel"))}</label>
               <div style="display:flex;gap:6px;">
                 <input id="pwEditPass" type="password" class="text-input" required style="flex:1;min-width:0;" />
+                <button id="btnPwTogglePass" type="button" class="btn-sm" title="${esc(t("pwShowPass"))}" aria-label="${esc(t("pwShowPass"))}">${ICONS.eye}</button>
                 <button id="btnPwGen" type="button" class="btn-sm" title="${esc(t("pwGenerateBtn"))}">${esc(t("pwGenerateBtn"))}</button>
               </div>
             </div>
@@ -123,6 +124,13 @@ function renderPasswordsPage(data) {
     editUserEl.value = item ? item.username : "";
     editPassEl.value = item ? revealedPassword : "";
     editPassEl.type = item ? "password" : "text";
+    const togBtn = document.getElementById("btnPwTogglePass");
+    if (togBtn) {
+      const showing = editPassEl.type === "text";
+      togBtn.innerHTML = showing ? ICONS.eyeOff : ICONS.eye;
+      togBtn.title = showing ? t("pwHidePass") : t("pwShowPass");
+      togBtn.setAttribute("aria-label", togBtn.title);
+    }
     editSiteEl.focus();
   };
 
@@ -170,6 +178,20 @@ function renderPasswordsPage(data) {
   document.getElementById("btnPwGen")?.addEventListener("click", () => {
     editPassEl.value = generateStrongPassword(16);
     editPassEl.type = "text";
+    const togBtn = document.getElementById("btnPwTogglePass");
+    if (togBtn) {
+      togBtn.innerHTML = ICONS.eyeOff;
+      togBtn.title = t("pwHidePass");
+      togBtn.setAttribute("aria-label", t("pwHidePass"));
+    }
+  });
+  document.getElementById("btnPwTogglePass")?.addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    const isHidden = editPassEl.type === "password";
+    editPassEl.type = isHidden ? "text" : "password";
+    btn.innerHTML = isHidden ? ICONS.eyeOff : ICONS.eye;
+    btn.title = isHidden ? t("pwHidePass") : t("pwShowPass");
+    btn.setAttribute("aria-label", btn.title);
   });
   document.getElementById("pwEditorForm")?.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -205,7 +227,7 @@ function renderPasswordsPage(data) {
       return `
         <div class="row-item" style="margin-bottom:8px;">
           <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1;">
-            <span class="bm-favicon">${logo ? `<img src="${esc(logo)}" alt="" width="16" height="16" />` : ICONS.key}</span>
+            <span class="bm-favicon">${logo ? `<img src="${esc(logo)}" alt="" width="16" height="16" data-pw-fav="1" />` : ICONS.key}</span>
             <div style="min-width:0;flex:1;">
               <div class="row-title">${esc(item.host || item.origin)}</div>
               <div class="row-meta">${esc(item.username || "—")} • <code data-pw-mask="${item.id}">••••••••••••</code> • ${esc(fmtDate(item.updated_at))}</div>
@@ -239,12 +261,17 @@ function renderPasswordsPage(data) {
         }
       });
     });
+    listWrap.querySelectorAll("img[data-pw-fav]").forEach((img) => {
+      img.addEventListener("error", () => {
+        if (img.parentElement) img.parentElement.innerHTML = ICONS.key;
+      });
+    });
     listWrap.querySelectorAll("[data-pw-cpy-u]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const id = Number(btn.dataset.pwCpyU);
         const item = list.find((p) => p.id === id);
         if (item?.username) {
-          navigator.clipboard?.writeText?.(item.username).catch(() => {});
+          send("CopyText", { text: item.username, clean_url: false, toast: t("pwCopiedUser") });
         }
       });
     });

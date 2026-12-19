@@ -8,18 +8,26 @@
   window.__feroxPwBridgeInstalled = true;
 
   const FEROX_BRIDGE_TOKEN = '__FEROX_BRIDGE_TOKEN__';
+  const FEROX_HOST_TOKEN = '__FEROX_HOST_TOKEN__';
   const feroxPostMsg = (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
     ? window.chrome.webview.postMessage.bind(window.chrome.webview)
     : null;
+  const safePost = (fields) => {
+    if (!feroxPostMsg) return;
+    const obj = Object.create(null);
+    const keys = Object.keys(fields);
+    for (let i = 0; i < keys.length; i++) obj[keys[i]] = fields[keys[i]];
+    feroxPostMsg(obj);
+  };
   const IS_TOP_FRAME = (() => {
     try { return window === window.top; } catch (_) { return false; }
   })();
 
   const STEP_USER_KEY = '__ferox_last_user';
   const STEP_USER_TTL_MS = 300000;
-  const PENDING_FILL_KEY = '__ferox_pending_fill_id';
   const PENDING_FILL_TTL_MS = 90000;
 
+  let pendingFillMem = null;
   let lastSentSig = '';
   let lastSentAt = 0;
   let lastFilledSig = '';
@@ -48,7 +56,7 @@
   function isVisibleInput(el) {
     if (!el || !el.isConnected || el.disabled || el.readOnly || el.type === 'hidden') return false;
     const style = window.getComputedStyle ? getComputedStyle(el) : null;
-    if (style && (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')) return false;
+    if (style && (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') < 0.2)) return false;
     if (el.getBoundingClientRect) {
       const r = el.getBoundingClientRect();
       if (r.width < 24 || r.height < 14) return false;
@@ -206,45 +214,30 @@
       lastSentSig = sig;
       lastSentAt = now;
       try { sessionStorage.removeItem(STEP_USER_KEY); } catch (_) {}
-      if (feroxPostMsg) {
-        feroxPostMsg({
-          __feroxPasswordSave: true,
-          ferox_token: FEROX_BRIDGE_TOKEN,
-          username,
-          password
-        });
-      }
+      safePost({
+        __feroxPasswordSave: true,
+        ferox_token: FEROX_BRIDGE_TOKEN,
+        username,
+        password
+      });
     } catch (_) {}
   }
 
   function readPendingFillId() {
-    try {
-      const raw = sessionStorage.getItem(PENDING_FILL_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed.id !== 'number' || typeof parsed.ts !== 'number') return null;
-      if (Date.now() - parsed.ts > PENDING_FILL_TTL_MS || parsed.origin !== location.origin) {
-        sessionStorage.removeItem(PENDING_FILL_KEY);
-        return null;
-      }
-      return parsed.id;
-    } catch (_) {
+    if (!pendingFillMem) return null;
+    if (Date.now() - pendingFillMem.ts > PENDING_FILL_TTL_MS || pendingFillMem.origin !== location.origin) {
+      pendingFillMem = null;
       return null;
     }
+    return pendingFillMem.id;
   }
 
   function savePendingFillId(id) {
-    try {
-      sessionStorage.setItem(PENDING_FILL_KEY, JSON.stringify({
-        id,
-        origin: location.origin,
-        ts: Date.now(),
-      }));
-    } catch (_) {}
+    pendingFillMem = { id, origin: location.origin, ts: Date.now() };
   }
 
   function clearPendingFillId() {
-    try { sessionStorage.removeItem(PENDING_FILL_KEY); } catch (_) {}
+    pendingFillMem = null;
   }
 
   function requestCredentials(force) {
@@ -252,7 +245,7 @@
     if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
     if (!force && lastQueriedHref === location.href) return;
     lastQueriedHref = location.href;
-    feroxPostMsg({
+    safePost({
       __feroxPwQuery: true,
       ferox_token: FEROX_BRIDGE_TOKEN,
     });
@@ -261,7 +254,7 @@
   function requestFill(id, isAuto, elHint) {
     if (!IS_TOP_FRAME || !feroxPostMsg || !id) return;
     window.__feroxPwActiveInput = elHint || activeInput || null;
-    feroxPostMsg({
+    safePost({
       __feroxPwFill: true,
       ferox_token: FEROX_BRIDGE_TOKEN,
       id,
@@ -671,7 +664,7 @@
     }, 120);
   }
 
-  window.__feroxPwSetCredentials = (payload) => {
+  function applyHostCredentials(payload) {
     try {
       if (!IS_TOP_FRAME || !payload || typeof payload !== 'object') return;
       pwState.enabled = Boolean(payload.enabled);
@@ -698,7 +691,17 @@
         }
       }
     } catch (_) {}
-  };
+  }
+
+  if (IS_TOP_FRAME && window.chrome && window.chrome.webview && typeof window.chrome.webview.addEventListener === 'function') {
+    window.chrome.webview.addEventListener('message', (ev) => {
+      if (!ev || ev.isTrusted !== true) return;
+      const d = ev.data;
+      if (d && d.__feroxHostPwCreds === true && d.ferox_host_token === FEROX_HOST_TOKEN) {
+        applyHostCredentials(d);
+      }
+    });
+  }
 
   window.__feroxPwMarkFilled = (pwEl, userEl, u, p) => {
     if (p) {

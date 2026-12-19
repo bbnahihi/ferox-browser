@@ -5,6 +5,17 @@ use super::Storage;
 use crate::util::{DEFAULT_BOOKMARK_FOLDER, DEFAULT_WORKSPACE_COLOR, DEFAULT_WORKSPACE_ID};
 
 impl Storage {
+    fn has_column(&self, table: &str, column: &str) -> bool {
+        let sql = format!("PRAGMA table_info({})", table);
+        let Ok(mut stmt) = self.conn.prepare(&sql) else {
+            return false;
+        };
+        let res = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map(|rows| rows.flatten().any(|c| c.eq_ignore_ascii_case(column)));
+        res.unwrap_or(false)
+    }
+
     pub(super) fn init_schema(&self) -> Result<()> {
         let schema_sql = format!(
             "
@@ -116,27 +127,52 @@ impl Storage {
                 deleted_at INTEGER NOT NULL,
                 PRIMARY KEY(entity, item_key)
             );
+
+            CREATE TABLE IF NOT EXISTS site_zoom (
+                host TEXT PRIMARY KEY,
+                zoom REAL NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS closed_tabs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                url TEXT NOT NULL,
+                title TEXT NOT NULL,
+                is_pinned INTEGER NOT NULL DEFAULT 0,
+                workspace_id TEXT NOT NULL DEFAULT '{DEFAULT_WORKSPACE_ID}',
+                group_name TEXT NOT NULL DEFAULT '',
+                group_color TEXT NOT NULL DEFAULT '',
+                closed_at INTEGER NOT NULL
+            );
             "
         );
         self.conn.execute_batch(&schema_sql)?;
-        let _ = self.conn.execute(
-            &format!(
-                "ALTER TABLE session_tabs ADD COLUMN workspace_id TEXT NOT NULL DEFAULT '{DEFAULT_WORKSPACE_ID}'"
-            ),
-            [],
-        );
-        let _ = self.conn.execute(
-            "ALTER TABLE workspaces ADD COLUMN isolated INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = self.conn.execute(
-            "ALTER TABLE session_tabs ADD COLUMN group_name TEXT NOT NULL DEFAULT ''",
-            [],
-        );
-        let _ = self.conn.execute(
-            "ALTER TABLE session_tabs ADD COLUMN group_color TEXT NOT NULL DEFAULT ''",
-            [],
-        );
+        if !self.has_column("session_tabs", "workspace_id") {
+            self.conn.execute(
+                &format!(
+                    "ALTER TABLE session_tabs ADD COLUMN workspace_id TEXT NOT NULL DEFAULT '{DEFAULT_WORKSPACE_ID}'"
+                ),
+                [],
+            )?;
+        }
+        if !self.has_column("workspaces", "isolated") {
+            self.conn.execute(
+                "ALTER TABLE workspaces ADD COLUMN isolated INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        if !self.has_column("session_tabs", "group_name") {
+            self.conn.execute(
+                "ALTER TABLE session_tabs ADD COLUMN group_name TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !self.has_column("session_tabs", "group_color") {
+            self.conn.execute(
+                "ALTER TABLE session_tabs ADD COLUMN group_color TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
         let ws_count: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM workspaces", [], |row| row.get(0))
@@ -144,7 +180,7 @@ impl Storage {
         if ws_count == 0 {
             self.conn.execute(
                 "INSERT INTO workspaces(id, name, icon, color, position)
-                 VALUES(?1, 'Chung', 'compass', ?2, 0)",
+                 VALUES(?1, 'General', 'compass', ?2, 0)",
                 params![DEFAULT_WORKSPACE_ID, DEFAULT_WORKSPACE_COLOR],
             )?;
         }

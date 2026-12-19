@@ -76,6 +76,12 @@
     dns: svg('<rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/>'),
     wifiOff: svg('<line x1="2" y1="2" x2="22" y2="22"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M2 8.82a15 15 0 0 1 4.17-2.65"/><path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76"/><path d="M16.85 11.25a10 10 0 0 1 2.22 1.68"/><path d="M5 13a10 10 0 0 1 5.24-2.76"/><line x1="12" y1="20" x2="12.01" y2="20"/>'),
     plugOff: svg('<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/><line x1="3" y1="3" x2="21" y2="21"/>'),
+    edit: svg('<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>', 15),
+    copy: svg('<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', 15),
+    cut: svg('<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/>', 15),
+    eye: svg('<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>', 15),
+    eyeOff: svg('<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/>', 15),
+    externalLink: svg('<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>', 15),
   };
 
   const DICT = {
@@ -765,6 +771,85 @@
       bmDeleteSelected: "Xóa đã chọn",
       bmConfirmDeleteSelected: "Xác nhận xóa {n} mục?",
       bmEmptySearch: "Không tìm thấy dấu trang phù hợp.",
+      ctxOpenBgTab: "Mở trong tab nền",
+      ctxOpenPrivateTab: "Mở trong tab riêng tư",
+      ctxOpenNewWindow: "Mở trong cửa sổ mới",
+      ctxOpenGlance: "Mở nhanh trong Glance",
+      ctxOpenSidePanel: "Mở trong Bảng web",
+      ctxEditBookmark: "Chỉnh sửa dấu trang...",
+      ctxDeleteBookmark: "Xóa dấu trang",
+      ctxAddCurrentPage: "Lưu trang hiện tại",
+      ctxAddBookmarkNew: "Thêm dấu trang mới...",
+      ctxOpenAllBar: "Mở tất cả trên thanh dấu trang",
+      ctxManageBookmarks: "Quản lý dấu trang",
+      ctxHideBookmarksBar: "Ẩn thanh dấu trang",
+      ctxShowBookmarksBar: "Hiện thanh dấu trang",
+      ctxCut: "Cắt",
+      ctxCopy: "Sao chép",
+      ctxPaste: "Dán",
+      ctxPasteAndGo: "Dán và truy cập",
+      ctxSelectAll: "Chọn tất cả",
+      ctxClearAddress: "Xóa thanh địa chỉ",
+      ctxHardReload: "Tải lại (bỏ qua bộ nhớ đệm)",
+      ctxReloadAllTabs: "Tải lại tất cả tab",
+      ctxShowSidebar: "Hiện thanh tab bên",
+      ctxHideSidebar: "Thu gọn thanh tab bên",
+      ctxAutoHideTopBar: "Tự động ẩn thanh trên",
+      ctxNewTabInGroup: "Tab mới trong nhóm",
+      ctxReloadGroup: "Tải lại các tab trong nhóm",
+      ctxUngroupAll: "Gỡ nhóm tất cả tab",
+      ctxCloseGroup: "Đóng tất cả tab trong nhóm",
+      ctxUnpinExt: "Bỏ ghim khỏi thanh công cụ",
+      ctxManageExts: "Quản lý tiện ích mở rộng",
+      ctxRemoveExt: "Gỡ tiện ích mở rộng",
+      ctxWakeTab: "Đánh thức tab",
+      ctxBookmarkTab: "Lưu tab vào dấu trang",
+      ctxRemoveBookmarkTab: "Bỏ dấu trang của tab",
+      ctxCopiedUrl: "Đã sao chép URL sạch",
+      ctxCopiedMd: "Đã sao chép liên kết Markdown",
+      ctxCopiedText: "Đã sao chép",
+      ctxSleepIdleTabs: "Ngủ đông các tab nền",
+      ctxEmptyBarHint: "Thanh dấu trang đang trống",
+      mediaPlayAction: "Phát",
+      mediaPauseAction: "Tạm dừng",
+      bmOverflowMore: "Dấu trang khác",
+      bmFolderEmpty: "Thư mục trống",
+      bmOpenAllInFolder: "Mở tất cả trong thư mục",
+      findMatchCount: "{a} / {n}",
+      histToday: "Hôm nay",
+      histYesterday: "Hôm qua",
+      histOlder: "Cũ hơn",
+      recentlyClosedTitle: "Tab vừa đóng",
+      clearRecentlyClosed: "Xóa danh sách",
+      reopenTabItem: "Mở lại",
+      histOpenNewTab: "Mở trong tab mới",
+      histCopyUrl: "Chép URL",
+      dlSearchPlaceholder: "Tìm tệp đã tải xuống...",
+      dlFilterAll: "Tất cả",
+      dlFilterActive: "Đang tải",
+      dlFilterCompleted: "Hoàn tất",
+      dlCopyLink: "Chép liên kết",
+      searchEngineCustom: "Tùy chỉnh (%s)...",
+      customSearchUrlLabel: "URL công cụ tìm kiếm tùy chỉnh",
+      customSearchUrlDesc: "Dùng %s làm vị trí từ khóa (ví dụ: https://kagi.com/search?q=%s)",
+      customSearchUrlErr: "URL tìm kiếm tùy chỉnh phải bắt đầu bằng http:// hoặc https:// và chứa %s",
+      downloadDirLabel: "Thư mục lưu tệp tải xuống",
+      downloadDirDefault: "Mặc định hệ thống (Downloads)",
+      downloadDirPickBtn: "Chọn thư mục",
+      askWhereToSaveLabel: "Hỏi vị trí lưu mỗi tệp trước khi tải xuống",
+      askWhereToSaveDesc: "Mở hộp thoại Lưu tệp cho mọi lượt tải xuống",
+      blockTrackersLabel: "Chặn trình theo dõi & phân tích (EasyPrivacy)",
+      dohCustomUrlErr: "URL DoH tùy chỉnh phải bắt đầu bằng https://",
+      scGoHome: "Về trang chủ",
+      scClearData: "Mở Xóa dữ liệu duyệt web",
+      scViewSource: "Xem mã nguồn trang",
+      scFindNextPrev: "Tìm kết quả tiếp / trước",
+      scTabPgSwitch: "Chuyển tab liền trước / tiếp theo",
+      burnConfirmCmd: "Nhấn lần nữa để đốt sạch phiên",
+      tabCountLabel: "{n} tab",
+      activeLabel: "Đang dùng",
+      rulesBadge: "{n} quy tắc",
+      pwCopiedUser: "Đã chép tên đăng nhập",
     },
     en: {
       newTab: "New Tab",
@@ -1452,6 +1537,85 @@
       bmDeleteSelected: "Delete selected",
       bmConfirmDeleteSelected: "Delete {n} selected?",
       bmEmptySearch: "No matching bookmarks found.",
+      ctxOpenBgTab: "Open in background tab",
+      ctxOpenPrivateTab: "Open in private tab",
+      ctxOpenNewWindow: "Open in new window",
+      ctxOpenGlance: "Open in Glance",
+      ctxOpenSidePanel: "Open in Side Panel",
+      ctxEditBookmark: "Edit bookmark...",
+      ctxDeleteBookmark: "Delete bookmark",
+      ctxAddCurrentPage: "Bookmark current page",
+      ctxAddBookmarkNew: "Add bookmark...",
+      ctxOpenAllBar: "Open all bookmarks on bar",
+      ctxManageBookmarks: "Bookmark Manager",
+      ctxHideBookmarksBar: "Hide Bookmarks Bar",
+      ctxShowBookmarksBar: "Show Bookmarks Bar",
+      ctxCut: "Cut",
+      ctxCopy: "Copy",
+      ctxPaste: "Paste",
+      ctxPasteAndGo: "Paste and Go",
+      ctxSelectAll: "Select all",
+      ctxClearAddress: "Clear address bar",
+      ctxHardReload: "Hard reload (bypass cache)",
+      ctxReloadAllTabs: "Reload all tabs",
+      ctxShowSidebar: "Show sidebar",
+      ctxHideSidebar: "Collapse sidebar",
+      ctxAutoHideTopBar: "Auto-hide top bar",
+      ctxNewTabInGroup: "New tab in group",
+      ctxReloadGroup: "Reload tabs in group",
+      ctxUngroupAll: "Ungroup all tabs",
+      ctxCloseGroup: "Close all tabs in group",
+      ctxUnpinExt: "Unpin from toolbar",
+      ctxManageExts: "Manage extensions",
+      ctxRemoveExt: "Remove extension",
+      ctxWakeTab: "Wake tab",
+      ctxBookmarkTab: "Bookmark tab",
+      ctxRemoveBookmarkTab: "Remove tab bookmark",
+      ctxCopiedUrl: "Copied clean URL",
+      ctxCopiedMd: "Copied Markdown link",
+      ctxCopiedText: "Copied",
+      ctxSleepIdleTabs: "Sleep idle background tabs",
+      ctxEmptyBarHint: "Bookmarks bar is empty",
+      mediaPlayAction: "Play",
+      mediaPauseAction: "Pause",
+      bmOverflowMore: "More bookmarks",
+      bmFolderEmpty: "Folder is empty",
+      bmOpenAllInFolder: "Open all in folder",
+      findMatchCount: "{a} / {n}",
+      histToday: "Today",
+      histYesterday: "Yesterday",
+      histOlder: "Older",
+      recentlyClosedTitle: "Recently closed tabs",
+      clearRecentlyClosed: "Clear list",
+      reopenTabItem: "Reopen",
+      histOpenNewTab: "Open in new tab",
+      histCopyUrl: "Copy URL",
+      dlSearchPlaceholder: "Search downloads...",
+      dlFilterAll: "All",
+      dlFilterActive: "Active",
+      dlFilterCompleted: "Completed",
+      dlCopyLink: "Copy link",
+      searchEngineCustom: "Custom (%s)...",
+      customSearchUrlLabel: "Custom search engine URL",
+      customSearchUrlDesc: "Use %s as the query placeholder (e.g. https://kagi.com/search?q=%s)",
+      customSearchUrlErr: "Custom search URL must start with http:// or https:// and include %s",
+      downloadDirLabel: "Downloads folder",
+      downloadDirDefault: "System default (Downloads)",
+      downloadDirPickBtn: "Choose folder",
+      askWhereToSaveLabel: "Ask where to save each file before downloading",
+      askWhereToSaveDesc: "Show a Save As dialog for every download",
+      blockTrackersLabel: "Block trackers & analytics (EasyPrivacy)",
+      dohCustomUrlErr: "Custom DoH URL must start with https://",
+      scGoHome: "Go to home page",
+      scClearData: "Open Clear Browsing Data",
+      scViewSource: "View page source",
+      scFindNextPrev: "Find next / previous match",
+      scTabPgSwitch: "Previous / next tab",
+      burnConfirmCmd: "Confirm again to burn session",
+      tabCountLabel: "{n} tab(s)",
+      activeLabel: "Active",
+      rulesBadge: "{n} rules",
+      pwCopiedUser: "Copied username",
     },
   };
 
@@ -1547,6 +1711,31 @@
       "'": "&#39;",
     }[c]));
 
+  window.FEROX_HIGHLIGHT = (text, query) => {
+    const esc = window.FEROX_ESC;
+    const src = String(text || "");
+    const q = String(query || "").trim();
+    if (!q || !src) return esc(src);
+    const tokens = Array.from(new Set(q.split(/\s+/).filter(Boolean)));
+    if (tokens.length === 0) return esc(src);
+    const pattern = tokens
+      .sort((a, b) => b.length - a.length)
+      .map((tok) => tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("|");
+    const re = new RegExp(`(${pattern})`, "ig");
+    let out = "";
+    let last = 0;
+    let m;
+    while ((m = re.exec(src)) !== null) {
+      if (m.index > last) out += esc(src.slice(last, m.index));
+      out += `<mark class="omni-match">${esc(m[0])}</mark>`;
+      last = m.index + m[0].length;
+      if (m[0].length === 0) break;
+    }
+    if (last < src.length) out += esc(src.slice(last));
+    return out || esc(src);
+  };
+
   window.FEROX_DL_LABEL = (lang, state) => {
     if (state === "pending_confirm") return window.FEROX_T(lang, "dlPendingConfirm");
     if (state === "completed") return window.FEROX_T(lang, "dlCompleted");
@@ -1594,7 +1783,7 @@
       if (!armed) {
         armed = true;
         btn.classList.add("confirming");
-        btn.textContent = confirmLabel;
+        btn.textContent = typeof confirmLabel === "function" ? confirmLabel() : confirmLabel;
         timer = setTimeout(() => {
           armed = false;
           btn.classList.remove("confirming");
@@ -1602,6 +1791,9 @@
         }, 3000);
       } else {
         clearTimeout(timer);
+        armed = false;
+        btn.classList.remove("confirming");
+        btn.innerHTML = origHtml;
         onConfirmed();
       }
     });

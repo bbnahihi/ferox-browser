@@ -88,6 +88,10 @@ impl BrowserApp {
     }
 
     pub(super) fn update_shell_overlay(&self) {
+        if self.is_locked {
+            self.window.set_lock_screen(true);
+            return;
+        }
         let (chrome_vis_px, sidebar_vis_px, show_top_edge, show_edge_trigger) =
             self.visual_shell_overlay_px();
         self.window.apply_shell_overlay(
@@ -217,6 +221,17 @@ impl BrowserApp {
         if self.last_shell_bounds.get() != shell_bounds {
             set_controller_bounds(&self.shell_ctrl, shell_bounds.0, shell_bounds.1);
             self.last_shell_bounds.set(shell_bounds);
+        }
+        if self.is_locked {
+            set_controller_visible(&self.shell_ctrl, true);
+            for t in &self.tabs {
+                t.set_visible_cached(false);
+            }
+            if let Some(ctrl) = &self.side_panel_ctrl {
+                set_controller_visible(ctrl, false);
+            }
+            self.window.set_lock_screen(true);
+            return;
         }
         set_controller_visible(&self.shell_ctrl, !self.window.is_fullscreen());
         self.layout_content_panes(content_w, content_h);

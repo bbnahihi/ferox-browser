@@ -29,9 +29,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, RwLock};
 
 use directories::ProjectDirs;
+use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, TranslateMessage, MSG,
+    DispatchMessageW, GetMessageW, MessageBoxW, TranslateMessage, IDYES, MB_ICONERROR, MB_OK,
+    MB_YESNO, MSG,
 };
 
 use adblock_engine::AdblockEngine;
@@ -56,9 +58,37 @@ fn resolve_data_dir(dev_mode: bool) -> PathBuf {
     }
 }
 
+fn show_startup_error(title: &str, message: &str, offer_webview2_download: bool) {
+    eprintln!("{}: {}", title, message);
+    let title_w = HSTRING::from(title);
+    let msg_w = HSTRING::from(message);
+    unsafe {
+        if offer_webview2_download {
+            let res = MessageBoxW(
+                None,
+                PCWSTR(msg_w.as_ptr()),
+                PCWSTR(title_w.as_ptr()),
+                MB_ICONERROR | MB_YESNO,
+            );
+            if res == IDYES {
+                window::open_shell_path(
+                    "https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section",
+                );
+            }
+        } else {
+            let _ = MessageBoxW(
+                None,
+                PCWSTR(msg_w.as_ptr()),
+                PCWSTR(title_w.as_ptr()),
+                MB_ICONERROR | MB_OK,
+            );
+        }
+    }
+}
+
 fn main() {
     let cli = os_integration::parse_cli_args(std::env::args().skip(1));
-    let instance_guard = if cli.new_window {
+    let instance_guard = if cli.new_window || cli.private {
         None
     } else {
         match os_integration::acquire_single_instance(&cli.urls, cli.dev_mode) {
@@ -70,7 +100,7 @@ fn main() {
     BrowserWindow::init_dpi();
     unsafe {
         if OleInitialize(None).is_err() {
-            eprintln!("OleInitialize failed");
+            show_startup_error("Ferox Browser", "Failed to initialize Windows OLE.", false);
             return;
         }
     }
@@ -80,7 +110,11 @@ fn main() {
     let ui_dir = match ui_assets::ensure_ui_dir(&data_dir) {
         Ok(dir) => dir,
         Err(err) => {
-            eprintln!("Không khởi tạo được thư mục UI: {}", err);
+            show_startup_error(
+                "Ferox Browser",
+                &format!("Could not initialize UI assets directory:\n{}", err),
+                false,
+            );
             return;
         }
     };
@@ -88,7 +122,11 @@ fn main() {
     let storage = match Storage::open(&data_dir.join("ferox.db")) {
         Ok(s) => s,
         Err(err) => {
-            eprintln!("Không mở được cơ sở dữ liệu SQLite: {}", err);
+            show_startup_error(
+                "Ferox Browser",
+                &format!("Could not open Ferox SQLite database:\n{}", err),
+                false,
+            );
             return;
         }
     };
@@ -104,7 +142,14 @@ fn main() {
     let env = match create_environment(&data_dir.join("profile"), &settings) {
         Ok(e) => e,
         Err(err) => {
-            eprintln!("{}", err);
+            show_startup_error(
+                "Ferox Browser — WebView2 Runtime Required",
+                &format!(
+                    "Ferox Browser requires Microsoft Edge WebView2 Evergreen Runtime.\n\nDetails: {}\n\nOpen the official Microsoft WebView2 download page now?",
+                    err
+                ),
+                true,
+            );
             return;
         }
     };
@@ -114,7 +159,11 @@ fn main() {
     let window = match BrowserWindow::create(tx.clone(), cli.dev_mode) {
         Ok(w) => w,
         Err(err) => {
-            eprintln!("Không tạo được cửa sổ chính: {:?}", err);
+            show_startup_error(
+                "Ferox Browser",
+                &format!("Could not create main browser window:\n{:?}", err),
+                false,
+            );
             return;
         }
     };
@@ -123,7 +172,7 @@ fn main() {
     let adblock = match adblock_handle.join() {
         Ok(ab) => ab,
         Err(_) => {
-            eprintln!("Không khởi tạo được AdBlock engine");
+            show_startup_error("Ferox Browser", "Could not initialize AdBlock engine.", false);
             return;
         }
     };
@@ -142,10 +191,15 @@ fn main() {
         Arc::clone(&restart_requested),
         cli.dev_mode,
         cli.new_window,
+        cli.private,
     ) {
         Ok(a) => a,
         Err(err) => {
-            eprintln!("Không khởi tạo được Ferox Browser: {}", err);
+            show_startup_error(
+                "Ferox Browser",
+                &format!("Could not initialize Ferox Browser:\n{}", err),
+                false,
+            );
             return;
         }
     };
@@ -165,7 +219,7 @@ fn main() {
 
     let mut msg = MSG::default();
     unsafe {
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
 

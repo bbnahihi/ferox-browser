@@ -1,13 +1,28 @@
-use std::io::Read as _;
+use std::fmt::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use crate::util::{sha256_hex, write_atomic, USER_AGENT_BROWSER};
+use ring::signature::{UnparsedPublicKey, ED25519};
+use sha2::{Digest, Sha256};
+use url::Url;
+
+use crate::util::USER_AGENT_BROWSER;
 
 const GITHUB_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/bbnahihi/ferox-browser/releases/latest";
 const MAX_INSTALLER_BYTES: u64 = 256 * 1024 * 1024;
+const ALLOWED_UPDATE_HOSTS: &[&str] = &[
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+];
+/// Optional build-time pinned Ed25519 public key (64 hex chars = 32 bytes) for mandatory
+/// cryptographic verification of `SHA256SUMS.txt.sig` during auto-updates.
+const PINNED_RELEASE_ED25519_PUBKEY_HEX: Option<&str> = option_env!("FEROX_RELEASE_PUBKEY_HEX");
 
 #[derive(Debug, Clone)]
 pub struct VerifiedInstaller {
@@ -23,6 +38,8 @@ pub struct UpdateReleaseInfo {
     pub asset_name: Option<String>,
     pub download_url: Option<String>,
     pub checksums_url: Option<String>,
+    #[serde(default)]
+    pub signature_url: Option<String>,
     pub release_notes: String,
     pub published_at: String,
     pub update_available: bool,
@@ -119,6 +136,92 @@ fn is_newer_version(current: &str, latest: &str) -> bool {
     cur_pre && !lat_pre
 }
 
+fn is_allowed_update_url(raw: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    ALLOWED_UPDATE_HOSTS
+        .iter()
+        .any(|&h| lower == h || lower.ends_with(&format!(".{}", h)))
+}
+
+fn fetch_allowed_https(raw_url: &str, timeout: Duration) -> Result<ureq::Response, String> {
+    let agent = ureq::AgentBuilder::new().redirects(0).timeout(timeout).build();
+    let mut current = raw_url.trim().to_string();
+    for _ in 0..8 {
+        if !is_allowed_update_url(&current) {
+            return Err(format!("Blocked untrusted update URL: {}", current));
+        }
+        let resp = agent
+            .get(&current)
+            .set("User-Agent", USER_AGENT_BROWSER)
+            .call()
+            .map_err(|e| format!("Update HTTP request failed: {}", e))?;
+        if matches!(resp.status(), 301 | 302 | 303 | 307 | 308) {
+            let loc = resp
+                .header("location")
+                .ok_or_else(|| "Redirect missing Location header".to_string())?;
+            let next = Url::parse(&current)
+                .and_then(|base| base.join(loc))
+                .map_err(|e| format!("Invalid redirect URL: {}", e))?;
+            current = next.to_string();
+            continue;
+        }
+        return Ok(resp);
+    }
+    Err("Too many redirects while fetching update asset".to_string())
+}
+
+fn decode_hex_bytes(hex_str: &str) -> Option<Vec<u8>> {
+    let clean: String = hex_str.chars().filter(|c| !c.is_whitespace()).collect();
+    if !clean.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(clean.len() / 2);
+    for pair in clean.as_bytes().as_chunks::<2>().0 {
+        let s = std::str::from_utf8(pair).ok()?;
+        out.push(u8::from_str_radix(s, 16).ok()?);
+    }
+    Some(out)
+}
+
+pub fn verify_ed25519_signature(
+    message: &[u8],
+    sig_bytes: &[u8],
+    pubkey_hex: &str,
+) -> Result<(), String> {
+    let pubkey = decode_hex_bytes(pubkey_hex)
+        .filter(|b| b.len() == 32)
+        .ok_or_else(|| "Invalid pinned Ed25519 public key".to_string())?;
+    let sig_raw: Vec<u8> = if sig_bytes.len() == 64 {
+        sig_bytes.to_vec()
+    } else if let Ok(txt) = std::str::from_utf8(sig_bytes) {
+        let trimmed = txt.trim();
+        if let Some(hex) = decode_hex_bytes(trimmed).filter(|b| b.len() == 64) {
+            hex
+        } else {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD
+                .decode(trimmed)
+                .ok()
+                .filter(|b| b.len() == 64)
+                .ok_or_else(|| "Invalid Ed25519 signature encoding".to_string())?
+        }
+    } else {
+        return Err("Invalid Ed25519 signature length".to_string());
+    };
+    UnparsedPublicKey::new(&ED25519, &pubkey)
+        .verify(message, &sig_raw)
+        .map_err(|_| "Ed25519 signature verification failed for SHA256SUMS.txt".to_string())
+}
+
 /// Queries the latest GitHub release for Ferox Browser and evaluates whether an update is available.
 pub fn check_latest_release(_current_version: &str) -> Result<UpdateReleaseInfo, String> {
     let resp = ureq::get(GITHUB_LATEST_RELEASE_URL)
@@ -142,12 +245,23 @@ pub fn check_latest_release(_current_version: &str) -> Result<UpdateReleaseInfo,
         .assets
         .iter()
         .find(|a| {
-            a.name.eq_ignore_ascii_case("sha256sums.txt") && !a.browser_download_url.is_empty()
+            a.name.eq_ignore_ascii_case("sha256sums.txt")
+                && is_allowed_update_url(&a.browser_download_url)
+        })
+        .map(|a| a.browser_download_url.clone());
+    let signature_url = release
+        .assets
+        .iter()
+        .find(|a| {
+            a.name.eq_ignore_ascii_case("sha256sums.txt.sig")
+                && is_allowed_update_url(&a.browser_download_url)
         })
         .map(|a| a.browser_download_url.clone());
 
     let asset_name = setup_asset.map(|a| a.name.clone());
-    let download_url = setup_asset.map(|a| a.browser_download_url.clone());
+    let download_url = setup_asset
+        .map(|a| a.browser_download_url.clone())
+        .filter(|u| is_allowed_update_url(u));
     let update_available = is_newer_version(_current_version, &tag_name);
 
     Ok(UpdateReleaseInfo {
@@ -156,6 +270,7 @@ pub fn check_latest_release(_current_version: &str) -> Result<UpdateReleaseInfo,
         asset_name,
         download_url,
         checksums_url,
+        signature_url,
         release_notes: release.body.unwrap_or_default(),
         published_at: release.published_at.unwrap_or_default(),
         update_available,
@@ -186,10 +301,30 @@ fn sanitize_version_component(raw: &str) -> String {
     }
 }
 
+fn hash_file_streaming_sha256(path: &Path) -> Result<String, String> {
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("Failed to open installer for verification: {}", e))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Failed to read installer for verification: {}", e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(out, "{:02x}", b);
+    }
+    Ok(out)
+}
+
 pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
-    let bytes =
-        std::fs::read(path).map_err(|e| format!("Failed to read installer for verification: {}", e))?;
-    let actual_hash = sha256_hex(&bytes);
+    let actual_hash = hash_file_streaming_sha256(path)?;
     if !actual_hash.eq_ignore_ascii_case(expected_hex.trim()) {
         return Err(format!(
             "Installer SHA-256 verification failed on disk: expected {}, got {}",
@@ -199,8 +334,8 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String>
     Ok(())
 }
 
-/// Downloads the verified Inno Setup installer into the private `updates_dir` and checks its
-/// SHA-256 digest against `SHA256SUMS.txt`.
+/// Downloads the verified Inno Setup installer into the private `updates_dir` using streaming
+/// SHA-256 verification against `SHA256SUMS.txt` (plus Ed25519 signature check when pinned).
 pub fn download_and_verify_installer(
     info: &UpdateReleaseInfo,
     updates_dir: &Path,
@@ -208,42 +343,34 @@ pub fn download_and_verify_installer(
     let download_url = info
         .download_url
         .as_deref()
-        .filter(|u| !u.trim().is_empty())
-        .ok_or_else(|| "No setup installer download URL found in release".to_string())?;
+        .filter(|u| is_allowed_update_url(u))
+        .ok_or_else(|| "No trusted HTTPS setup installer download URL found in release".to_string())?;
     let checksums_url = info
         .checksums_url
         .as_deref()
-        .filter(|u| !u.trim().is_empty())
-        .ok_or_else(|| "Release is missing SHA256SUMS.txt checksums asset".to_string())?;
+        .filter(|u| is_allowed_update_url(u))
+        .ok_or_else(|| "Release is missing trusted SHA256SUMS.txt checksums asset".to_string())?;
 
-    let resp = ureq::get(download_url)
-        .set("User-Agent", USER_AGENT_BROWSER)
-        .timeout(Duration::from_secs(120))
-        .call()
-        .map_err(|e| format!("Failed to download installer: {}", e))?;
-
-    let mut bytes = Vec::new();
-    resp.into_reader()
-        .take(MAX_INSTALLER_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("Failed to read installer stream: {}", e))?;
-
-    if bytes.is_empty() {
-        return Err("Downloaded installer is empty".to_string());
-    }
-    if bytes.len() as u64 > MAX_INSTALLER_BYTES {
-        return Err("Downloaded installer exceeds 256 MB limit".to_string());
-    }
-
-    let sums_resp = ureq::get(checksums_url)
-        .set("User-Agent", USER_AGENT_BROWSER)
-        .timeout(Duration::from_secs(15))
-        .call()
-        .map_err(|e| format!("Failed to download SHA256SUMS.txt: {}", e))?;
-
+    let sums_resp = fetch_allowed_https(checksums_url, Duration::from_secs(15))?;
     let sums_text = sums_resp
         .into_string()
         .map_err(|e| format!("Failed to read SHA256SUMS.txt: {}", e))?;
+
+    if let Some(pubkey_hex) = PINNED_RELEASE_ED25519_PUBKEY_HEX.filter(|s| !s.trim().is_empty()) {
+        let sig_url = info
+            .signature_url
+            .as_deref()
+            .filter(|u| is_allowed_update_url(u))
+            .ok_or_else(|| "Release is missing required SHA256SUMS.txt.sig signature".to_string())?;
+        let sig_resp = fetch_allowed_https(sig_url, Duration::from_secs(15))?;
+        let mut sig_bytes = Vec::new();
+        sig_resp
+            .into_reader()
+            .take(512)
+            .read_to_end(&mut sig_bytes)
+            .map_err(|e| format!("Failed to read SHA256SUMS.txt.sig: {}", e))?;
+        verify_ed25519_signature(sums_text.as_bytes(), &sig_bytes, pubkey_hex)?;
+    }
 
     let asset_name = info
         .asset_name
@@ -255,32 +382,81 @@ pub fn download_and_verify_installer(
     let expected_hash = parse_sha256sums(&sums_text, asset_name)
         .ok_or_else(|| format!("Checksum entry missing for '{}' in SHA256SUMS.txt", asset_name))?;
 
-    let actual_hash = sha256_hex(&bytes);
+    std::fs::create_dir_all(updates_dir)
+        .map_err(|e| format!("Failed to create updates directory {:?}: {}", updates_dir, e))?;
+
+    let safe_ver = sanitize_version_component(&info.latest_version);
+    let tmp_path = updates_dir.join(format!("FeroxBrowser-Setup-{}.tmp", safe_ver));
+    let dest_path = updates_dir.join(format!("FeroxBrowser-Setup-{}.exe", safe_ver));
+
+    let resp = fetch_allowed_https(download_url, Duration::from_secs(120))?;
+    let mut reader = resp.into_reader().take(MAX_INSTALLER_BYTES + 1);
+    let mut tmp_file = std::fs::File::create(&tmp_path)
+        .map_err(|e| format!("Failed to create temp installer {:?}: {}", tmp_path, e))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total_bytes: u64 = 0;
+
+    let stream_res: Result<(), String> = (|| {
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("Failed to read installer stream: {}", e))?;
+            if n == 0 {
+                break;
+            }
+            total_bytes += n as u64;
+            if total_bytes > MAX_INSTALLER_BYTES {
+                return Err("Downloaded installer exceeds 256 MB limit".to_string());
+            }
+            hasher.update(&buf[..n]);
+            tmp_file
+                .write_all(&buf[..n])
+                .map_err(|e| format!("Failed to write installer chunk: {}", e))?;
+        }
+        tmp_file
+            .sync_all()
+            .map_err(|e| format!("Failed to flush installer to disk: {}", e))?;
+        Ok(())
+    })();
+    drop(tmp_file);
+    if let Err(err) = stream_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if total_bytes == 0 {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err("Downloaded installer is empty".to_string());
+    }
+
+    let digest = hasher.finalize();
+    let mut actual_hash = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(actual_hash, "{:02x}", b);
+    }
     if !actual_hash.eq_ignore_ascii_case(&expected_hash) {
+        let _ = std::fs::remove_file(&tmp_path);
         return Err(format!(
             "Installer SHA-256 mismatch: expected {}, got {}",
             expected_hash, actual_hash
         ));
     }
 
-    std::fs::create_dir_all(updates_dir)
-        .map_err(|e| format!("Failed to create updates directory {:?}: {}", updates_dir, e))?;
     if let Ok(entries) = std::fs::read_dir(updates_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.extension()
-                .and_then(|s| s.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            if p != tmp_path
+                && p.extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
             {
                 let _ = std::fs::remove_file(&p);
             }
         }
     }
-
-    let safe_ver = sanitize_version_component(&info.latest_version);
-    let dest_path = updates_dir.join(format!("FeroxBrowser-Setup-{}.exe", safe_ver));
-    write_atomic(&dest_path, &bytes)
-        .map_err(|e| format!("Failed to write installer to {:?}: {}", dest_path, e))?;
+    let _ = std::fs::remove_file(&dest_path);
+    std::fs::rename(&tmp_path, &dest_path)
+        .map_err(|e| format!("Failed to move verified installer to {:?}: {}", dest_path, e))?;
 
     Ok(VerifiedInstaller {
         version: info.latest_version.clone(),
@@ -314,6 +490,26 @@ pub fn launch_silent_installer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::sha256_hex;
+
+    #[test]
+    fn allowed_update_url_and_ed25519_verification() {
+        assert!(is_allowed_update_url("https://github.com/bbnahihi/ferox-browser/releases/download/v1.2.0/setup.exe"));
+        assert!(is_allowed_update_url("https://objects.githubusercontent.com/github-production-release-asset/foo"));
+        assert!(!is_allowed_update_url("http://github.com/bbnahihi/ferox-browser/releases/download/v1.2.0/setup.exe"));
+        assert!(!is_allowed_update_url("https://evil.example.com/setup.exe"));
+        assert!(!is_allowed_update_url("https://github.com.evil.com/setup.exe"));
+
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let kp = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        use ring::signature::KeyPair;
+        let pub_hex: String = kp.public_key().as_ref().iter().map(|b| format!("{:02x}", b)).collect();
+        let msg = b"abc  FeroxBrowser-Setup-1.2.0.exe\n";
+        let sig = kp.sign(msg);
+        assert!(verify_ed25519_signature(msg, sig.as_ref(), &pub_hex).is_ok());
+        assert!(verify_ed25519_signature(b"tampered", sig.as_ref(), &pub_hex).is_err());
+    }
 
     #[test]
     fn sha256_hex_matches_nist_fips_180_4_vectors() {

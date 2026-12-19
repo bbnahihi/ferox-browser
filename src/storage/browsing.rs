@@ -1,9 +1,11 @@
+use std::collections::HashMap;
+
 use chrono::Utc;
 use rusqlite::{params, Result, Row};
 
-use super::Storage;
+use super::{Storage, StoredClosedTab};
 use crate::ipc::{BookmarkItem, DownloadItem, HistoryItem};
-use crate::util::{is_http_url, DEFAULT_BOOKMARK_FOLDER};
+use crate::util::{is_http_url, DEFAULT_BOOKMARK_FOLDER, DEFAULT_WORKSPACE_ID};
 
 fn map_history_row(row: &Row<'_>) -> Result<HistoryItem> {
     Ok(HistoryItem {
@@ -36,6 +38,20 @@ fn build_fts_query(query: &str) -> Option<String> {
     } else {
         Some(tokens.join(" "))
     }
+}
+
+fn escape_like_pattern(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 impl Storage {
@@ -79,7 +95,7 @@ impl Storage {
                 .filter(|t| !t.is_empty())
                 .collect();
             let like_seed = tokens.first().map(|s| s.as_str()).unwrap_or(trimmed);
-            let pattern = format!("%{}%", like_seed);
+            let pattern = format!("%{}%", escape_like_pattern(like_seed));
             let fetch_limit = ((limit - items.len()) * 3).max(limit) as i64;
             let mut stmt = self.conn.prepare_cached(like_sql)?;
             let rows = stmt.query_map(params![pattern, fetch_limit], &mapper)?;
@@ -159,7 +175,7 @@ impl Storage {
                  ORDER BY bm25(history_fts, 2.0, 1.0), h.visit_count DESC, h.visited_at DESC
                  LIMIT ?2",
                 "SELECT id, title, url, visit_count, visited_at FROM history
-                 WHERE url LIKE ?1 OR title LIKE ?1
+                 WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
                  ORDER BY visit_count DESC, visited_at DESC LIMIT ?2",
             ),
             map_history_row,
@@ -239,7 +255,7 @@ impl Storage {
                  ORDER BY bm25(bookmarks_fts, 2.0, 1.0, 0.5), b.id DESC
                  LIMIT ?2",
                 "SELECT id, title, url, folder, created_at FROM bookmarks
-                 WHERE title LIKE ?1 OR url LIKE ?1 OR folder LIKE ?1
+                 WHERE title LIKE ?1 ESCAPE '\\' OR url LIKE ?1 ESCAPE '\\' OR folder LIKE ?1 ESCAPE '\\'
                  ORDER BY id DESC LIMIT ?2",
             ),
             map_bookmark_row,
@@ -290,7 +306,7 @@ impl Storage {
         created_at: i64,
     ) -> Result<()> {
         let clean_url = url.trim();
-        if clean_url.is_empty() {
+        if clean_url.is_empty() || !is_http_url(clean_url) {
             return Ok(());
         }
         let now = if created_at > 0 {
@@ -348,9 +364,17 @@ impl Storage {
 
     pub fn update_bookmark(&self, id: i64, title: &str, url: &str, folder: &str) -> Result<()> {
         let clean_url = url.trim();
-        if clean_url.is_empty() {
+        if clean_url.is_empty() || !is_http_url(clean_url) {
             return Ok(());
         }
+        let old_url_opt: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT url FROM bookmarks WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .ok();
         let clean_title = if title.trim().is_empty() {
             clean_url
         } else {
@@ -365,6 +389,12 @@ impl Storage {
             "UPDATE bookmarks SET title = ?1, url = ?2, folder = ?3 WHERE id = ?4",
             params![clean_title, clean_url, clean_folder, id],
         )?;
+        if let Some(old_url) = old_url_opt {
+            if old_url != clean_url {
+                let _ = self.record_tombstone("bookmark", &old_url, Utc::now().timestamp());
+            }
+        }
+        let _ = self.clear_tombstone("bookmark", clean_url);
         Ok(())
     }
 
@@ -510,9 +540,12 @@ impl Storage {
                 "INSERT OR IGNORE INTO bookmarks(title, url, folder, created_at)
                  VALUES(?1, ?2, ?3, ?4)",
             )?;
+            let mut tomb_stmt = tx.prepare(
+                "DELETE FROM sync_tombstones WHERE entity = 'bookmark' AND item_key = ?1",
+            )?;
             for (title, url, folder) in items {
                 let clean_url = url.trim();
-                if clean_url.is_empty() {
+                if clean_url.is_empty() || !is_http_url(clean_url) {
                     continue;
                 }
                 let clean_title = if title.trim().is_empty() {
@@ -525,7 +558,11 @@ impl Storage {
                 } else {
                     folder.trim()
                 };
-                inserted += stmt.execute(params![clean_title, clean_url, clean_folder, now])?;
+                let n = stmt.execute(params![clean_title, clean_url, clean_folder, now])?;
+                inserted += n;
+                if n > 0 {
+                    let _ = tomb_stmt.execute(params![clean_url]);
+                }
             }
         }
         tx.commit()?;
@@ -595,5 +632,151 @@ impl Storage {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
         rows.collect()
+    }
+
+    pub fn clear_favicons(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM site_favicons", [])?;
+        Ok(())
+    }
+
+    pub fn list_site_zooms(&self) -> HashMap<String, f64> {
+        let mut map = HashMap::new();
+        let Ok(mut stmt) = self
+            .conn
+            .prepare("SELECT host, zoom FROM site_zoom")
+        else {
+            return map;
+        };
+        if let Ok(rows) = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+        }) {
+            for (host, zoom) in rows.flatten() {
+                if (0.25..=3.0).contains(&zoom) && (zoom - 1.0).abs() >= 0.005 {
+                    map.insert(host, zoom);
+                }
+            }
+        }
+        map
+    }
+
+    pub fn set_site_zoom(&self, host: &str, zoom: f64) -> Result<()> {
+        let clean = host.trim().to_ascii_lowercase();
+        if clean.is_empty() {
+            return Ok(());
+        }
+        let clamped = (zoom.clamp(0.25, 3.0) * 100.0).round() / 100.0;
+        if (clamped - 1.0).abs() < 0.005 {
+            self.conn
+                .execute("DELETE FROM site_zoom WHERE host = ?1", params![clean])?;
+        } else {
+            let now = Utc::now().timestamp();
+            self.conn.execute(
+                "INSERT INTO site_zoom(host, zoom, updated_at)
+                 VALUES(?1, ?2, ?3)
+                 ON CONFLICT(host) DO UPDATE SET
+                   zoom = excluded.zoom,
+                   updated_at = excluded.updated_at",
+                params![clean, clamped, now],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn push_closed_tab(&self, tab: &StoredClosedTab) -> Result<i64> {
+        let now = if tab.closed_at > 0 {
+            tab.closed_at
+        } else {
+            Utc::now().timestamp()
+        };
+        let ws = if tab.workspace_id.trim().is_empty() {
+            DEFAULT_WORKSPACE_ID
+        } else {
+            tab.workspace_id.as_str()
+        };
+        self.conn.execute(
+            "INSERT INTO closed_tabs(url, title, is_pinned, workspace_id, group_name, group_color, closed_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                tab.url,
+                tab.title,
+                if tab.is_pinned { 1 } else { 0 },
+                ws,
+                tab.group_name,
+                tab.group_color,
+                now
+            ],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        let _ = self.conn.execute(
+            "DELETE FROM closed_tabs WHERE id NOT IN (SELECT id FROM closed_tabs ORDER BY id DESC LIMIT 25)",
+            [],
+        );
+        Ok(id)
+    }
+
+    pub fn list_closed_tabs(&self, limit: usize) -> Vec<StoredClosedTab> {
+        let mut stmt = match self.conn.prepare_cached(
+            "SELECT id, url, title, is_pinned, workspace_id, group_name, group_color, closed_at
+             FROM closed_tabs ORDER BY id DESC LIMIT ?1",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = match stmt.query_map(params![limit as i64], |row| {
+            Ok(StoredClosedTab {
+                id: row.get(0)?,
+                url: row.get(1)?,
+                title: row.get(2)?,
+                is_pinned: row.get::<_, i64>(3)? != 0,
+                workspace_id: row.get(4)?,
+                group_name: row.get(5)?,
+                group_color: row.get(6)?,
+                closed_at: row.get(7)?,
+            })
+        }) {
+            Ok(r) => r,
+            Err(_) => return Vec::new(),
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn pop_closed_tab(&self) -> Option<StoredClosedTab> {
+        let item = self.list_closed_tabs(1).into_iter().next()?;
+        let _ = self
+            .conn
+            .execute("DELETE FROM closed_tabs WHERE id = ?1", params![item.id]);
+        Some(item)
+    }
+
+    pub fn take_closed_tab(&self, id: i64) -> Option<StoredClosedTab> {
+        let item = self
+            .conn
+            .query_row(
+                "SELECT id, url, title, is_pinned, workspace_id, group_name, group_color, closed_at
+                 FROM closed_tabs WHERE id = ?1 LIMIT 1",
+                params![id],
+                |row| {
+                    Ok(StoredClosedTab {
+                        id: row.get(0)?,
+                        url: row.get(1)?,
+                        title: row.get(2)?,
+                        is_pinned: row.get::<_, i64>(3)? != 0,
+                        workspace_id: row.get(4)?,
+                        group_name: row.get(5)?,
+                        group_color: row.get(6)?,
+                        closed_at: row.get(7)?,
+                    })
+                },
+            )
+            .ok()?;
+        let _ = self
+            .conn
+            .execute("DELETE FROM closed_tabs WHERE id = ?1", params![id]);
+        Some(item)
+    }
+
+    pub fn clear_closed_tabs(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM closed_tabs", [])?;
+        Ok(())
     }
 }

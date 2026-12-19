@@ -1,18 +1,21 @@
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use pbkdf2::pbkdf2_hmac;
+use psl::Psl;
 use sha2::Sha256;
 use url::Url;
 use windows::Win32::Foundation::{LocalFree, HLOCAL};
 use windows::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
+use zeroize::Zeroize;
 
 use crate::ipc::BrowserSettings;
 use crate::util::{extract_host, is_internal_scheme_url, sha256_hex, write_atomic};
@@ -150,6 +153,7 @@ pub fn build_browser_security_args(settings: &BrowserSettings) -> String {
         "Translate",
         "PreloadMediaEngagementData",
         "CalculateNativeWinOcclusion",
+        "UseEcoQoSForBackgroundProcess",
     ];
     let (doh_mode, doh_templates) = resolve_doh_config(
         &settings.doh_mode,
@@ -169,7 +173,7 @@ pub fn build_browser_security_args(settings: &BrowserSettings) -> String {
         "--disable-default-apps".to_string(),
         "--no-pings".to_string(),
         format!("--disable-features={}", disable_features.join(",")),
-        "--enable-features=BackForwardCache,UseEcoQoSForBackgroundProcess".to_string(),
+        "--enable-features=BackForwardCache".to_string(),
         "--renderer-process-limit=12".to_string(),
     ];
 
@@ -202,7 +206,13 @@ fn is_local_or_private_host(host: &str) -> bool {
         return true;
     }
     if let Ok(ip) = clean.parse::<Ipv4Addr>() {
-        return ip.is_loopback() || ip.is_private() || ip.is_link_local();
+        let oct = ip.octets();
+        let is_cgnat = oct[0] == 100 && (oct[1] & 0xc0) == 64;
+        return ip.is_loopback()
+            || ip.is_private()
+            || ip.is_link_local()
+            || ip.is_unspecified()
+            || is_cgnat;
     }
     if let Ok(ip6) = clean.parse::<Ipv6Addr>() {
         if let Some(ip4) = ip6.to_ipv4_mapped() {
@@ -342,7 +352,11 @@ pub fn check_homograph_host(raw_url: &str) -> Option<SpoofCheck> {
 
     for label in host.split('.') {
         if let Some(puny_body) = label.strip_prefix("xn--") {
-            let decoded = decode_punycode_label(puny_body)?;
+            let Some(decoded) = decode_punycode_label(puny_body) else {
+                flagged_reason = Some("malformed_punycode");
+                decoded_labels.push(label.to_string());
+                continue;
+            };
             let mut has_latin = false;
             let mut has_cyrillic = false;
             let mut has_greek = false;
@@ -362,7 +376,7 @@ pub fn check_homograph_host(raw_url: &str) -> Option<SpoofCheck> {
                 .count();
             if script_kinds > 1 {
                 flagged_reason = Some("mixed_script");
-            } else if has_cyrillic || has_greek {
+            } else if (has_cyrillic || has_greek) && flagged_reason.is_none() {
                 flagged_reason = Some("confusable_script");
             }
             decoded_labels.push(decoded);
@@ -379,8 +393,10 @@ pub fn check_homograph_host(raw_url: &str) -> Option<SpoofCheck> {
 }
 
 const DANGEROUS_EXTS: &[&str] = &[
-    "exe", "msi", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "scr", "hta",
-    "lnk", "pif", "com", "reg", "iso", "img", "cab", "jar", "dll",
+    "exe", "msi", "msix", "appx", "appinstaller", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse",
+    "wsf", "wsh", "scr", "hta", "lnk", "pif", "com", "reg", "iso", "img", "vhd", "vhdx", "cab",
+    "jar", "dll", "chm", "cpl", "msc", "url", "inf", "xll", "xlsm", "docm", "pptm", "py", "pyw",
+    "svg",
 ];
 
 const DECOY_EXTS: &[&str] = &[
@@ -389,13 +405,14 @@ const DECOY_EXTS: &[&str] = &[
 ];
 
 pub fn assess_download_risk(url: &str, save_path: &str) -> DownloadRisk {
-    let filename = Path::new(save_path)
+    let raw_name = Path::new(save_path)
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("")
+        .trim_end_matches(['.', ' ', '\t'])
         .to_ascii_lowercase();
 
-    let parts: Vec<&str> = filename.split('.').collect();
+    let parts: Vec<&str> = raw_name.split('.').filter(|s| !s.is_empty()).collect();
     let ext = if parts.len() >= 2 {
         parts[parts.len() - 1]
     } else {
@@ -441,13 +458,36 @@ pub fn assess_download_risk(url: &str, save_path: &str) -> DownloadRisk {
     }
 }
 
-pub fn generate_session_seed() -> u64 {
-    let nanos = SystemTime::now()
+fn fill_random_bytes(buf: &mut [u8]) {
+    if getrandom::getrandom(buf).is_ok() {
+        return;
+    }
+    static FALLBACK_COUNTER: AtomicU64 = AtomicU64::new(1);
+    let mut seed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x9e37_79b9_7f4a_7c15);
-    let pid = std::process::id() as u64;
-    nanos ^ pid.wrapping_mul(0x517c_c1b7_2722_0a95)
+        .unwrap_or(0x9e37_79b9_7f4a_7c15)
+        ^ (std::process::id() as u64).wrapping_mul(0x517c_c1b7_2722_0a95)
+        ^ FALLBACK_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+    for chunk in buf.chunks_mut(8) {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let bytes = seed.to_le_bytes();
+        chunk.copy_from_slice(&bytes[..chunk.len()]);
+    }
+}
+
+pub fn generate_session_seed() -> u64 {
+    let mut bytes = [0u8; 8];
+    fill_random_bytes(&mut bytes);
+    u64::from_le_bytes(bytes)
+}
+
+pub fn generate_nonce_u64() -> u64 {
+    let mut bytes = [0u8; 8];
+    fill_random_bytes(&mut bytes);
+    u64::from_le_bytes(bytes).max(1)
 }
 
 const PRIVACY_SHIELD_TEMPLATE: &str = include_str!("scripts/privacy_shield.js");
@@ -467,7 +507,7 @@ pub fn build_privacy_shield_script(gpc_enabled: bool, fp_level: &str, seed: u64)
 
 pub fn generate_salt() -> String {
     let mut bytes = [0u8; 16];
-    let _ = getrandom::getrandom(&mut bytes);
+    fill_random_bytes(&mut bytes);
     let mut hex = String::with_capacity(32);
     for b in bytes {
         use std::fmt::Write as _;
@@ -554,33 +594,6 @@ pub fn normalize_password_origin(raw: &str) -> Option<String> {
     }
 }
 
-const MULTI_TENANT_HOST_SUFFIXES: &[&str] = &[
-    "github.io",
-    "gitlab.io",
-    "netlify.app",
-    "vercel.app",
-    "pages.dev",
-    "herokuapp.com",
-    "appspot.com",
-    "firebaseapp.com",
-    "web.app",
-    "blogspot.com",
-    "wordpress.com",
-    "azurewebsites.net",
-    "cloudfront.net",
-    "amazonaws.com",
-    "workers.dev",
-];
-
-const TWO_PART_CCTLD_SUFFIXES: &[&str] = &[
-    "co.uk", "org.uk", "ac.uk", "gov.uk",
-    "com.vn", "net.vn", "org.vn", "edu.vn", "gov.vn",
-    "com.au", "net.au", "org.au",
-    "co.jp", "ne.jp", "or.jp", "ac.jp",
-    "com.cn", "net.cn", "org.cn",
-    "com.tw", "com.br", "com.sg", "co.kr", "com.in", "com.hk", "com.mx", "co.nz",
-];
-
 pub fn registrable_site_key(origin_or_url: &str) -> Option<String> {
     let parsed = Url::parse(origin_or_url.trim()).ok()?;
     let scheme = parsed.scheme();
@@ -592,6 +605,7 @@ pub fn registrable_site_key(origin_or_url: &str) -> Option<String> {
         .trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
+        .trim_end_matches('.')
         .to_ascii_lowercase();
     if host.is_empty()
         || host == "localhost"
@@ -602,26 +616,16 @@ pub fn registrable_site_key(origin_or_url: &str) -> Option<String> {
     {
         return None;
     }
-    let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
-    if labels.len() < 2 {
+    let suffix = psl::List.suffix(host.as_bytes())?;
+    // Private / multi-tenant suffixes (github.io, vercel.app, onrender.com, fly.dev, etc.)
+    // return None so callers fall back safely to exact-origin matching.
+    if suffix.typ() == Some(psl::Type::Private) {
         return None;
     }
-    let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
-    if MULTI_TENANT_HOST_SUFFIXES.contains(&last_two.as_str()) {
-        return None;
-    }
-    if TWO_PART_CCTLD_SUFFIXES.contains(&last_two.as_str()) {
-        if labels.len() >= 3 {
-            return Some(format!(
-                "{}.{}.{}",
-                labels[labels.len() - 3],
-                labels[labels.len() - 2],
-                labels[labels.len() - 1]
-            ));
-        }
-        return None;
-    }
-    Some(last_two)
+    let domain = psl::List.domain(host.as_bytes())?;
+    std::str::from_utf8(domain.as_bytes())
+        .ok()
+        .map(|s| s.to_string())
 }
 
 pub fn can_autofill_origin(page_origin: &str, cred_origin: &str) -> bool {
@@ -643,6 +647,8 @@ pub fn can_autofill_origin(page_origin: &str, cred_origin: &str) -> bool {
     }
 }
 
+const FEROX_DPAPI_ENTROPY_V2: &[u8] = b"FeroxBrowser.DPAPI.VaultEntropy.v2";
+
 pub fn encrypt_secret_dpapi(plaintext: &str) -> Result<String, String> {
     let bytes = plaintext.as_bytes();
     let in_blob = CRYPT_INTEGER_BLOB {
@@ -653,12 +659,16 @@ pub fn encrypt_secret_dpapi(plaintext: &str) -> Result<String, String> {
             bytes.as_ptr() as *mut u8
         },
     };
+    let entropy_blob = CRYPT_INTEGER_BLOB {
+        cbData: FEROX_DPAPI_ENTROPY_V2.len() as u32,
+        pbData: FEROX_DPAPI_ENTROPY_V2.as_ptr() as *mut u8,
+    };
     let mut out_blob = CRYPT_INTEGER_BLOB::default();
     unsafe {
         CryptProtectData(
             &in_blob,
             None,
-            None,
+            Some(&entropy_blob),
             None,
             None,
             CRYPTPROTECT_UI_FORBIDDEN,
@@ -673,17 +683,11 @@ pub fn encrypt_secret_dpapi(plaintext: &str) -> Result<String, String> {
         if !out_blob.pbData.is_null() {
             let _ = LocalFree(Some(HLOCAL(out_blob.pbData as *mut _)));
         }
-        Ok(format!("dpapi:{}", B64.encode(encrypted)))
+        Ok(format!("dpapi:v2:{}", B64.encode(encrypted)))
     }
 }
 
-pub fn decrypt_secret_dpapi(encoded: &str) -> Result<String, String> {
-    let b64 = encoded
-        .strip_prefix("dpapi:")
-        .ok_or_else(|| "Unsupported secret format".to_string())?;
-    let raw = B64
-        .decode(b64)
-        .map_err(|e| format!("Base64 decode failed: {}", e))?;
+fn dpapi_unprotect_raw(raw: &[u8], with_entropy: bool) -> Result<String, String> {
     let in_blob = CRYPT_INTEGER_BLOB {
         cbData: raw.len() as u32,
         pbData: if raw.is_empty() {
@@ -692,19 +696,23 @@ pub fn decrypt_secret_dpapi(encoded: &str) -> Result<String, String> {
             raw.as_ptr() as *mut u8
         },
     };
+    let entropy_blob = CRYPT_INTEGER_BLOB {
+        cbData: FEROX_DPAPI_ENTROPY_V2.len() as u32,
+        pbData: FEROX_DPAPI_ENTROPY_V2.as_ptr() as *mut u8,
+    };
     let mut out_blob = CRYPT_INTEGER_BLOB::default();
     unsafe {
         CryptUnprotectData(
             &in_blob,
             None,
-            None,
+            if with_entropy { Some(&entropy_blob) } else { None },
             None,
             None,
             CRYPTPROTECT_UI_FORBIDDEN,
             &mut out_blob,
         )
         .map_err(|e| format!("DPAPI decrypt failed: {:?}", e))?;
-        let plain = if out_blob.pbData.is_null() || out_blob.cbData == 0 {
+        let mut plain = if out_blob.pbData.is_null() || out_blob.cbData == 0 {
             Vec::new()
         } else {
             std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize).to_vec()
@@ -712,20 +720,42 @@ pub fn decrypt_secret_dpapi(encoded: &str) -> Result<String, String> {
         if !out_blob.pbData.is_null() {
             let _ = LocalFree(Some(HLOCAL(out_blob.pbData as *mut _)));
         }
-        String::from_utf8(plain).map_err(|e| format!("UTF-8 decode failed: {}", e))
+        let decoded = String::from_utf8(plain.clone()).map_err(|e| format!("UTF-8 decode failed: {}", e));
+        plain.zeroize();
+        decoded
     }
+}
+
+pub fn decrypt_secret_dpapi(encoded: &str) -> Result<String, String> {
+    if let Some(b64) = encoded.strip_prefix("dpapi:v2:") {
+        let raw = B64
+            .decode(b64)
+            .map_err(|e| format!("Base64 decode failed: {}", e))?;
+        return dpapi_unprotect_raw(&raw, true);
+    }
+    let b64 = encoded
+        .strip_prefix("dpapi:")
+        .ok_or_else(|| "Unsupported secret format".to_string())?;
+    let raw = B64
+        .decode(b64)
+        .map_err(|e| format!("Base64 decode failed: {}", e))?;
+    dpapi_unprotect_raw(&raw, false)
 }
 
 pub const PASSWORD_BRIDGE_SCRIPT_TEMPLATE: &str = include_str!("scripts/password_bridge.js");
 
-pub fn build_password_bridge_script(bridge_token: &str) -> String {
-    PASSWORD_BRIDGE_SCRIPT_TEMPLATE.replace("__FEROX_BRIDGE_TOKEN__", bridge_token)
+pub fn build_password_bridge_script(bridge_token: &str, host_msg_token: &str) -> String {
+    PASSWORD_BRIDGE_SCRIPT_TEMPLATE
+        .replace("__FEROX_BRIDGE_TOKEN__", bridge_token)
+        .replace("__FEROX_HOST_TOKEN__", host_msg_token)
 }
 
 pub const POPUP_GUARD_SCRIPT_TEMPLATE: &str = include_str!("scripts/popup_guard.js");
 
-pub fn build_popup_guard_script(bridge_token: &str) -> String {
-    POPUP_GUARD_SCRIPT_TEMPLATE.replace("__FEROX_BRIDGE_TOKEN__", bridge_token)
+pub fn build_popup_guard_script(bridge_token: &str, host_msg_token: &str) -> String {
+    POPUP_GUARD_SCRIPT_TEMPLATE
+        .replace("__FEROX_BRIDGE_TOKEN__", bridge_token)
+        .replace("__FEROX_HOST_TOKEN__", host_msg_token)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -826,7 +856,15 @@ pub fn evaluate_popup_policy(
     {
         return PopupDecision::Block("blank_popup");
     }
+    let same_origin = match (
+        normalize_password_origin(source_url),
+        normalize_password_origin(target_url),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    };
     let same_site = is_internal_scheme_url(source_url)
+        || same_origin
         || (registrable_site_key(source_url).is_some()
             && registrable_site_key(source_url) == registrable_site_key(target_url));
     if !same_site {
@@ -849,7 +887,7 @@ pub fn evaluate_popup_policy(
 
 pub fn generate_bridge_token() -> String {
     let mut bytes = [0u8; 16];
-    let _ = getrandom::getrandom(&mut bytes);
+    fill_random_bytes(&mut bytes);
     let mut hex = String::with_capacity(32);
     for b in bytes {
         use std::fmt::Write as _;
@@ -858,8 +896,13 @@ pub fn generate_bridge_token() -> String {
     hex
 }
 
-const VAULT_FORMAT: &str = "ferox-vault-v1";
-const VAULT_PBKDF2_ITERS: u32 = 100_000;
+const VAULT_FORMAT_V1: &str = "ferox-vault-v1";
+const VAULT_FORMAT_V2: &str = "ferox-vault-v2";
+const VAULT_PBKDF2_ITERS_V2: u32 = 600_000;
+
+fn vault_v2_aad(format: &str, kdf: &str, iterations: u32, salt: &str, nonce: &str) -> String {
+    format!("{}|{}|{}|{}|{}", format, kdf, iterations, salt, nonce)
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct VaultEnvelope {
@@ -890,21 +933,38 @@ pub fn encrypt_vault_payload(plaintext: &[u8], passphrase: &str) -> Result<Strin
     getrandom::getrandom(&mut nonce_bytes)
         .map_err(|e| format!("Lỗi sinh nonce ngẫu nhiên: {}", e))?;
 
-    let mut key = [0u8; 32];
-    pbkdf2_hmac::<Sha256>(passphrase.as_bytes(), &salt, VAULT_PBKDF2_ITERS, &mut key);
+    let salt_b64 = B64.encode(salt);
+    let nonce_b64 = B64.encode(nonce_bytes);
+    let aad = vault_v2_aad(
+        VAULT_FORMAT_V2,
+        "pbkdf2-sha256",
+        VAULT_PBKDF2_ITERS_V2,
+        &salt_b64,
+        &nonce_b64,
+    );
 
-    let cipher =
-        Aes256Gcm::new_from_slice(&key).map_err(|e| format!("Không khởi tạo được AES-GCM: {}", e))?;
+    let mut key = [0u8; 32];
+    pbkdf2_hmac::<Sha256>(passphrase.as_bytes(), &salt, VAULT_PBKDF2_ITERS_V2, &mut key);
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|e| format!("Không khởi tạo được AES-GCM: {}", e));
+    key.zeroize();
+    let cipher = cipher?;
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext)
+        .encrypt(
+            Nonce::from_slice(&nonce_bytes),
+            Payload {
+                msg: plaintext,
+                aad: aad.as_bytes(),
+            },
+        )
         .map_err(|e| format!("Mã hóa vault thất bại: {}", e))?;
 
     let env = VaultEnvelope {
-        format: VAULT_FORMAT.to_string(),
+        format: VAULT_FORMAT_V2.to_string(),
         kdf: "pbkdf2-sha256".to_string(),
-        iterations: VAULT_PBKDF2_ITERS,
-        salt: B64.encode(salt),
-        nonce: B64.encode(nonce_bytes),
+        iterations: VAULT_PBKDF2_ITERS_V2,
+        salt: salt_b64,
+        nonce: nonce_b64,
         ciphertext: B64.encode(ciphertext),
     };
     serde_json::to_string_pretty(&env).map_err(|e| format!("Lỗi serialize vault: {}", e))
@@ -916,7 +976,8 @@ pub fn decrypt_vault_payload(encoded_json: &str, passphrase: &str) -> Result<Vec
     }
     let env: VaultEnvelope =
         serde_json::from_str(encoded_json).map_err(|_| "Định dạng tệp mã hóa không hợp lệ".to_string())?;
-    if env.format != VAULT_FORMAT || env.kdf != "pbkdf2-sha256" {
+    let is_v2 = env.format == VAULT_FORMAT_V2;
+    if (!is_v2 && env.format != VAULT_FORMAT_V1) || env.kdf != "pbkdf2-sha256" {
         return Err("Phiên bản hoặc thuật toán vault không được hỗ trợ".into());
     }
     if !(10_000..=2_000_000).contains(&env.iterations) {
@@ -937,11 +998,23 @@ pub fn decrypt_vault_payload(encoded_json: &str, passphrase: &str) -> Result<Vec
 
     let mut key = [0u8; 32];
     pbkdf2_hmac::<Sha256>(passphrase.as_bytes(), &salt, env.iterations, &mut key);
-    let cipher =
-        Aes256Gcm::new_from_slice(&key).map_err(|e| format!("Không khởi tạo được AES-GCM: {}", e))?;
-    cipher
-        .decrypt(Nonce::from_slice(&nonce_bytes), ciphertext.as_ref())
-        .map_err(|_| "Sai mật khẩu bảo vệ hoặc tệp dữ liệu đã bị chỉnh sửa".to_string())
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|e| format!("Không khởi tạo được AES-GCM: {}", e));
+    key.zeroize();
+    let cipher = cipher?;
+    let res = if is_v2 {
+        let aad = vault_v2_aad(&env.format, &env.kdf, env.iterations, env.salt.trim(), env.nonce.trim());
+        cipher.decrypt(
+            Nonce::from_slice(&nonce_bytes),
+            Payload {
+                msg: ciphertext.as_ref(),
+                aad: aad.as_bytes(),
+            },
+        )
+    } else {
+        cipher.decrypt(Nonce::from_slice(&nonce_bytes), ciphertext.as_ref())
+    };
+    res.map_err(|_| "Sai mật khẩu bảo vệ hoặc tệp dữ liệu đã bị chỉnh sửa".to_string())
 }
 
 fn detect_csv_separator(clean: &str) -> char {
@@ -1629,6 +1702,23 @@ mod tests {
             "https://portal.edu.vn",
             "https://sso.portal.edu.vn"
         ));
+        // PSL protects two-part ccTLDs and private multi-tenant PaaS domains
+        assert_eq!(
+            registrable_site_key("https://victim.co.id").as_deref(),
+            Some("victim.co.id")
+        );
+        assert!(!can_autofill_origin(
+            "https://attacker.co.id",
+            "https://victim.co.id"
+        ));
+        assert!(!can_autofill_origin(
+            "https://evil.onrender.com",
+            "https://app.onrender.com"
+        ));
+        assert!(!can_autofill_origin(
+            "https://evil.fly.dev",
+            "https://app.fly.dev"
+        ));
         assert!(can_autofill_origin(
             "https://user.github.io",
             "https://user.github.io"
@@ -1718,10 +1808,45 @@ mod tests {
             evaluate_popup_policy(true, false, true, src, "https://other.org/", false, 1, 1, false, false),
             PopupDecision::Block("burst")
         );
+        // Same-origin localhost popup with window features allowed
+        assert_eq!(
+            evaluate_popup_policy(
+                true,
+                false,
+                true,
+                "http://localhost:3000/app",
+                "http://localhost:3000/oauth",
+                true,
+                0,
+                0,
+                false,
+                false
+            ),
+            PopupDecision::Allow
+        );
+        // Trailing-dot executable risk detection
+        assert_eq!(
+            assess_download_risk("https://example.com/a", "C:\\Downloads\\payload.exe.").level,
+            "danger"
+        );
+        assert_eq!(
+            assess_download_risk("https://example.com/a", "C:\\Downloads\\disk.vhdx").level,
+            "danger"
+        );
         // Ad redirect path pattern blocked
         assert_eq!(
             evaluate_popup_policy(true, false, true, src, "https://redir.xyz/afu.php?zone=1", false, 0, 0, false, false),
             PopupDecision::Block("ad_redirect")
         );
+    }
+
+    #[test]
+    fn test_browser_security_args_disables_eco_qos() {
+        let settings = BrowserSettings::default();
+        let args = build_browser_security_args(&settings);
+        assert!(args.contains("UseEcoQoSForBackgroundProcess"));
+        assert!(args.contains("--disable-features=") && args.contains("UseEcoQoSForBackgroundProcess"));
+        assert!(!args.contains("--enable-features=BackForwardCache,UseEcoQoSForBackgroundProcess"));
+        assert!(args.contains("--enable-features=BackForwardCache"));
     }
 }

@@ -39,6 +39,11 @@ pub enum BrowserShortcut {
     ToggleFullscreen,
     GoBack,
     GoForward,
+    GoHome,
+    ClearBrowsingDataShortcut,
+    ViewSource,
+    FindNext,
+    FindPrev,
     Escape,
 }
 
@@ -78,8 +83,12 @@ pub fn match_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Bro
         (true, false, false, 0x31..=0x39) => {
             Some(BrowserShortcut::SwitchTabIndex((vk - 0x31) as usize))
         }
-        (true, false, false, 0x09) => Some(BrowserShortcut::CycleTab(1)),
-        (true, true, false, 0x09) => Some(BrowserShortcut::CycleTab(-1)),
+        (true, false, false, 0x09) | (true, false, false, 0x22) => {
+            Some(BrowserShortcut::CycleTab(1))
+        }
+        (true, true, false, 0x09) | (true, false, false, 0x21) => {
+            Some(BrowserShortcut::CycleTab(-1))
+        }
         (true, _, false, 0xBB | 0x6B) => Some(BrowserShortcut::ZoomIn),
         (true, _, false, 0xBD | 0x6D) => Some(BrowserShortcut::ZoomOut),
         (true, false, false, 0x30 | 0x60) => Some(BrowserShortcut::ZoomReset),
@@ -94,6 +103,11 @@ pub fn match_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Bro
         (false, false, false, 0x7A) => Some(BrowserShortcut::ToggleFullscreen),
         (false, false, true, 0x25) => Some(BrowserShortcut::GoBack),
         (false, false, true, 0x27) => Some(BrowserShortcut::GoForward),
+        (false, false, true, 0x24) => Some(BrowserShortcut::GoHome),
+        (true, true, false, 0x2E) => Some(BrowserShortcut::ClearBrowsingDataShortcut),
+        (true, false, false, 0x55) => Some(BrowserShortcut::ViewSource),
+        (false, false, false, 0x72) => Some(BrowserShortcut::FindNext),
+        (false, true, false, 0x72) => Some(BrowserShortcut::FindPrev),
         (false, false, false, 0x1B) => Some(BrowserShortcut::Escape),
         _ => None,
     }
@@ -116,6 +130,13 @@ mod tests {
         assert_eq!(match_shortcut(0x74, true, false, false), Some(BrowserShortcut::HardReload));
         assert_eq!(match_shortcut(0x4D, true, false, false), Some(BrowserShortcut::ToggleMuteActiveTab));
         assert_eq!(match_shortcut(0x44, true, true, false), Some(BrowserShortcut::BookmarkAllTabs));
+        assert_eq!(match_shortcut(0x21, true, false, false), Some(BrowserShortcut::CycleTab(-1)));
+        assert_eq!(match_shortcut(0x22, true, false, false), Some(BrowserShortcut::CycleTab(1)));
+        assert_eq!(match_shortcut(0x24, false, false, true), Some(BrowserShortcut::GoHome));
+        assert_eq!(match_shortcut(0x2E, true, true, false), Some(BrowserShortcut::ClearBrowsingDataShortcut));
+        assert_eq!(match_shortcut(0x55, true, false, false), Some(BrowserShortcut::ViewSource));
+        assert_eq!(match_shortcut(0x72, false, false, false), Some(BrowserShortcut::FindNext));
+        assert_eq!(match_shortcut(0x72, false, true, false), Some(BrowserShortcut::FindPrev));
         assert_eq!(match_shortcut(0x1B, false, false, false), Some(BrowserShortcut::Escape));
     }
 }

@@ -234,9 +234,11 @@ pub fn clear_site_cookies(webview: &ICoreWebView2, host: &str, tx: EventSender) 
         let Ok(cm) = wv2.CookieManager() else {
             return;
         };
-        let cm_cb = cm.clone();
+        let cm_cb_https = cm.clone();
+        let cm_cb_http = cm.clone();
         let host_cb = clean_host.clone();
-        let handler = GetCookiesCompletedHandler::create(Box::new(move |hr, list| {
+        let tx_http = tx.clone();
+        let handler_https = GetCookiesCompletedHandler::create(Box::new(move |hr, list| {
             let mut count = 0u32;
             if hr.is_ok() {
                 if let Some(list) = list {
@@ -244,21 +246,51 @@ pub fn clear_site_cookies(webview: &ICoreWebView2, host: &str, tx: EventSender) 
                     let _ = list.Count(&mut n);
                     for idx in 0..n {
                         if let Ok(cookie) = list.GetValueAtIndex(idx) {
-                            if cm_cb.DeleteCookie(&cookie).is_ok() {
+                            if cm_cb_https.DeleteCookie(&cookie).is_ok() {
                                 count += 1;
                             }
                         }
                     }
                 }
             }
-            tx.emit(AppEvent::SiteCookiesCleared {
-                host: host_cb.clone(),
-                count,
-            });
+            let cm_cb2 = cm_cb_http.clone();
+            let host_cb2 = host_cb.clone();
+            let tx2 = tx_http.clone();
+            let handler_http = GetCookiesCompletedHandler::create(Box::new(move |hr2, list2| {
+                let mut total = count;
+                if hr2.is_ok() {
+                    if let Some(list2) = list2 {
+                        let mut n2 = 0u32;
+                        let _ = list2.Count(&mut n2);
+                        for idx in 0..n2 {
+                            if let Ok(cookie) = list2.GetValueAtIndex(idx) {
+                                if cm_cb2.DeleteCookie(&cookie).is_ok() {
+                                    total += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                tx2.emit(AppEvent::SiteCookiesCleared {
+                    host: host_cb2.clone(),
+                    count: total,
+                });
+                Ok(())
+            }));
+            let http_uri = HSTRING::from(format!("http://{}/", host_cb));
+            if cm_cb_http
+                .GetCookies(PCWSTR(http_uri.as_ptr()), &handler_http)
+                .is_err()
+            {
+                tx_http.emit(AppEvent::SiteCookiesCleared {
+                    host: host_cb.clone(),
+                    count,
+                });
+            }
             Ok(())
         }));
         let uri = HSTRING::from(format!("https://{}/", clean_host));
-        let _ = cm.GetCookies(PCWSTR(uri.as_ptr()), &handler);
+        let _ = cm.GetCookies(PCWSTR(uri.as_ptr()), &handler_https);
     }
 }
 
@@ -343,6 +375,16 @@ pub fn add_document_created_script_fire_and_forget(webview: &ICoreWebView2, scri
     }
 }
 
+struct CloseControllerGuard(Option<ICoreWebView2Controller>);
+
+impl Drop for CloseControllerGuard {
+    fn drop(&mut self) {
+        if let Some(ctrl) = self.0.take() {
+            close_controller(ctrl);
+        }
+    }
+}
+
 fn execute_media_script_inner(
     webview: &ICoreWebView2,
     script: &str,
@@ -350,6 +392,7 @@ fn execute_media_script_inner(
     tx: EventSender,
     popup_ctrl: Option<ICoreWebView2Controller>,
 ) {
+    let mut guard = CloseControllerGuard(popup_ctrl);
     execute_script_with(
         webview,
         script,
@@ -361,7 +404,7 @@ fn execute_media_script_inner(
                     tx.emit(AppEvent::TabMediaSnapshot { tab_id, snapshot });
                 }
             }
-            if let Some(ctrl) = popup_ctrl {
+            if let Some(ctrl) = guard.0.take() {
                 close_controller(ctrl);
             }
             Ok(())

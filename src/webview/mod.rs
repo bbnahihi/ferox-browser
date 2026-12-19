@@ -17,7 +17,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use webview2_com::{
     take_pwstr, wait_with_pump, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    ExecuteScriptCompletedHandler, TrySuspendCompletedHandler,
+    ExecuteScriptCompletedHandler,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows_core::{HSTRING, Interface, PCWSTR, PWSTR};
@@ -28,8 +28,9 @@ use crate::security::{apply_doh_to_local_state, build_browser_security_args};
 use crate::util::{is_virtual_host_url, VIRTUAL_HOST};
 
 pub use self::events::{
-    attach_accelerator_handler, attach_internal_message_handler, wire_auxiliary_events,
-    wire_tab_events, AdblockEventRefs, AuxWebViewTarget, TabEventContext,
+    attach_accelerator_handler, attach_download_operation_handlers,
+    attach_internal_message_handler, wire_auxiliary_events, wire_tab_events, AdblockEventRefs,
+    AuxWebViewTarget, TabEventContext,
 };
 pub use self::extensions_privacy::{
     add_browser_extension, add_document_created_script,
@@ -45,17 +46,21 @@ pub struct RuntimeSecurityState {
     pub https_only_mode: bool,
     pub phishing_protection: bool,
     pub popup_blocker_enabled: bool,
+    pub download_guard_enabled: bool,
     pub gpc_enabled: bool,
     pub autofill_enabled: bool,
     pub password_autosave_enabled: bool,
     pub language_en: bool,
     pub search_engine: String,
+    pub download_dir: String,
+    pub ask_where_to_save: bool,
     pub https_exceptions: HashSet<String>,
     pub threat_bypass_hosts: HashSet<String>,
     pub cert_bypass_hosts: HashSet<String>,
     pub popup_allowed_hosts: HashSet<String>,
     pub pending_https_upgrades: HashMap<u64, String>,
     pub allowed_internal_nav: HashMap<u64, String>,
+    pub last_top_nav_url: HashMap<u64, String>,
 }
 
 impl RuntimeSecurityState {
@@ -64,17 +69,21 @@ impl RuntimeSecurityState {
             https_only_mode: s.https_only_mode,
             phishing_protection: s.phishing_protection,
             popup_blocker_enabled: s.popup_blocker_enabled,
+            download_guard_enabled: s.download_guard_enabled,
             gpc_enabled: s.gpc_enabled,
             autofill_enabled: s.autofill_enabled,
             password_autosave_enabled: s.password_autosave_enabled,
             language_en: s.language == "en",
             search_engine: s.search_engine.clone(),
+            download_dir: s.download_dir.clone(),
+            ask_where_to_save: s.ask_where_to_save,
             https_exceptions: HashSet::new(),
             threat_bypass_hosts: HashSet::new(),
             cert_bypass_hosts: HashSet::new(),
             popup_allowed_hosts: HashSet::new(),
             pending_https_upgrades: HashMap::new(),
             allowed_internal_nav: HashMap::new(),
+            last_top_nav_url: HashMap::new(),
         }
     }
 
@@ -82,11 +91,14 @@ impl RuntimeSecurityState {
         self.https_only_mode = s.https_only_mode;
         self.phishing_protection = s.phishing_protection;
         self.popup_blocker_enabled = s.popup_blocker_enabled;
+        self.download_guard_enabled = s.download_guard_enabled;
         self.gpc_enabled = s.gpc_enabled;
         self.autofill_enabled = s.autofill_enabled;
         self.password_autosave_enabled = s.password_autosave_enabled;
         self.language_en = s.language == "en";
         self.search_engine = s.search_engine.clone();
+        self.download_dir = s.download_dir.clone();
+        self.ask_where_to_save = s.ask_where_to_save;
     }
 }
 
@@ -170,17 +182,16 @@ unsafe fn create_controller_raw(
     handler: &ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
 ) -> windows_core::Result<()> {
     if private || profile_name.is_some() {
-        if let Ok(env10) = env.cast::<ICoreWebView2Environment10>() {
-            let opts = env10.CreateCoreWebView2ControllerOptions()?;
-            if private {
-                let _ = opts.SetIsInPrivateModeEnabled(true);
-            }
-            if let Some(pname) = profile_name {
-                let pw = HSTRING::from(pname);
-                let _ = opts.SetProfileName(PCWSTR(pw.as_ptr()));
-            }
-            return env10.CreateCoreWebView2ControllerWithOptions(parent, &opts, handler);
+        let env10 = env.cast::<ICoreWebView2Environment10>()?;
+        let opts = env10.CreateCoreWebView2ControllerOptions()?;
+        if private {
+            opts.SetIsInPrivateModeEnabled(true)?;
         }
+        if let Some(pname) = profile_name {
+            let pw = HSTRING::from(pname);
+            let _ = opts.SetProfileName(PCWSTR(pw.as_ptr()));
+        }
+        return env10.CreateCoreWebView2ControllerWithOptions(parent, &opts, handler);
     }
     env.CreateCoreWebView2Controller(parent, handler)
 }
@@ -451,12 +462,15 @@ pub fn set_memory_target_low(webview: &ICoreWebView2, low: bool) {
     }
 }
 
-pub fn try_suspend_webview(webview: &ICoreWebView2) {
+pub fn is_webview_suspended(webview: &ICoreWebView2) -> bool {
     unsafe {
         if let Ok(wv3) = webview.cast::<ICoreWebView2_3>() {
-            let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
-            let _ = wv3.TrySuspend(&handler);
+            let mut suspended = windows_core::BOOL(0);
+            if wv3.IsSuspended(&mut suspended).is_ok() {
+                return suspended.as_bool();
+            }
         }
+        false
     }
 }
 
@@ -465,6 +479,12 @@ pub fn resume_webview(webview: &ICoreWebView2) {
         if let Ok(wv3) = webview.cast::<ICoreWebView2_3>() {
             let _ = wv3.Resume();
         }
+    }
+}
+
+pub fn ensure_webview_resumed(webview: &ICoreWebView2) {
+    if is_webview_suspended(webview) {
+        resume_webview(webview);
     }
 }
 
@@ -498,6 +518,53 @@ pub fn execute_script(webview: &ICoreWebView2, script: &str) {
     execute_script_with(webview, script, Box::new(|_, _| Ok(())));
 }
 
+pub fn build_find_in_page_script(query: &str, forward: bool, match_case: bool) -> Option<String> {
+    let q_json = serde_json::to_string(query).ok()?;
+    let cs = if match_case { "true" } else { "false" };
+    let backwards = if forward { "false" } else { "true" };
+    Some(format!(
+        r#"(() => {{
+  const q = {q_json};
+  const cs = {cs};
+  const found = window.find(q, cs, {backwards}, true, false, true, false);
+  const needle = cs ? q : q.toLowerCase();
+  let total = 0;
+  let active = 0;
+  try {{
+    const root = document.body || document.documentElement;
+    if (root && needle.length > 0) {{
+      const sel = window.getSelection();
+      const selRange = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let node;
+      let scanned = 0;
+      const needleLen = needle.length;
+      while ((node = walker.nextNode()) && scanned < 12000 && total < 5000) {{
+        scanned++;
+        const p = node.parentElement;
+        if (!p) continue;
+        const tag = p.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') continue;
+        const raw = node.nodeValue || '';
+        if (!raw) continue;
+        const hay = cs ? raw : raw.toLowerCase();
+        let idx = 0;
+        while ((idx = hay.indexOf(needle, idx)) !== -1 && total < 5000) {{
+          total++;
+          if (selRange && !active && node === selRange.startContainer && idx === selRange.startOffset) {{
+            active = total;
+          }}
+          idx += needleLen;
+        }}
+      }}
+      if (found && total > 0 && active === 0) active = 1;
+    }}
+  }} catch (_) {{}}
+  return {{ found: !!found, active, total }};
+}})()"#
+    ))
+}
+
 pub fn execute_find_in_page(
     webview: &ICoreWebView2,
     script: &str,
@@ -509,10 +576,26 @@ pub fn execute_find_in_page(
         script,
         Box::new(move |hr, res_str| {
             if hr.is_ok() {
-                let found = res_str.trim() == "true";
+                let trimmed = res_str.trim();
+                let (found, active_match, total_matches) =
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                        if let Some(b) = val.as_bool() {
+                            (b, u32::from(b), u32::from(b))
+                        } else {
+                            let f = val.get("found").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let a = val.get("active").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                            let t = val.get("total").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                            (f, a, t)
+                        }
+                    } else {
+                        let f = trimmed == "true";
+                        (f, u32::from(f), u32::from(f))
+                    };
                 tx.emit(AppEvent::FindResult {
                     query: query.clone(),
                     found,
+                    active_match,
+                    total_matches,
                 });
             }
             Ok(())

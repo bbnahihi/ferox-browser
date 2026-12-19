@@ -8,17 +8,17 @@ use crate::events::AppEvent;
 use crate::media_bridge::{build_media_bridge_script, RawMediaSnapshot};
 use crate::security::{
     build_password_bridge_script, build_popup_guard_script, build_privacy_shield_script,
-    check_homograph_host,
+    check_homograph_host, generate_bridge_token,
 };
 use crate::storage::StoredSessionTab;
 use crate::urls::{to_display_url, to_real_url};
 use crate::webview::{
     add_document_created_script, add_document_created_script_fire_and_forget,
     allow_tab_internal_nav, close_controller, configure_virtual_host, create_controller_async,
-    create_controller_sync, move_focus_programmatic, navigate, resume_webview,
+    create_controller_sync, ensure_webview_resumed, move_focus_programmatic, navigate,
     set_controller_bounds, set_controller_bounds_rect, set_controller_parent,
-    set_controller_visible, set_memory_target_low, set_muted, set_zoom_factor, try_suspend_webview,
-    wire_tab_events, TabEventContext, TabScriptKind,
+    set_controller_visible, set_memory_target_low, set_muted, set_zoom_factor, wire_tab_events,
+    TabEventContext, TabScriptKind,
 };
 use crate::youtube_adblock::YOUTUBE_ADBLOCK_SCRIPT;
 
@@ -36,7 +36,6 @@ pub(super) struct TabState {
     pub is_muted: bool,
     pub is_playing_audio: bool,
     pub is_sleeping: bool,
-    pub is_suspended: bool,
     pub is_private: bool,
     pub zoom_factor: f64,
     pub workspace_id: String,
@@ -51,6 +50,10 @@ pub(super) struct TabState {
     pub error_original_url: Option<String>,
     pub media_snapshot: Option<RawMediaSnapshot>,
     pub reader_mode_active: bool,
+    pub bridge_token: Arc<str>,
+    pub host_msg_token: Arc<str>,
+    pub reader_token: Arc<str>,
+    pub controller_gen: u64,
     pub last_active: Instant,
     pub controller_pending: bool,
     pub is_visible: Cell<bool>,
@@ -136,9 +139,12 @@ impl TabState {
         self.error_original_url = None;
         self.media_snapshot = None;
         self.reader_mode_active = false;
+        self.can_go_back = false;
+        self.can_go_forward = false;
+        self.is_playing_audio = false;
         self.controller_pending = false;
+        self.controller_gen = self.controller_gen.wrapping_add(1);
         self.is_sleeping = true;
-        self.is_suspended = false;
         self.is_loading = false;
         self.reset_controller_cache();
     }
@@ -171,7 +177,6 @@ impl TabState {
             is_muted: false,
             is_playing_audio: false,
             is_sleeping,
-            is_suspended: false,
             is_private,
             zoom_factor: 1.0,
             workspace_id,
@@ -186,6 +191,10 @@ impl TabState {
             error_original_url: None,
             media_snapshot: None,
             reader_mode_active: false,
+            bridge_token: Arc::from(generate_bridge_token()),
+            host_msg_token: Arc::from(generate_bridge_token()),
+            reader_token: Arc::from(generate_bridge_token()),
+            controller_gen: 0,
             last_active: Instant::now(),
             controller_pending,
             is_visible: Cell::new(false),
@@ -198,11 +207,12 @@ impl TabState {
     }
 
     pub fn attach_controller_pair(&mut self, ctrl: ICoreWebView2Controller, wv: ICoreWebView2) {
-        self.controller = Some(ctrl);
+        if let Some(old_ctrl) = self.controller.replace(ctrl) {
+            close_controller(old_ctrl);
+        }
         self.webview = Some(wv);
         self.controller_pending = false;
         self.is_sleeping = false;
-        self.is_suspended = false;
         self.is_loading = true;
         self.yt_adblock_script_id = None;
         self.privacy_script_id = None;
@@ -211,15 +221,6 @@ impl TabState {
         self.reset_controller_cache();
         self.last_active = Instant::now();
     }
-}
-
-pub(super) struct ClosedTabEntry {
-    pub url: String,
-    pub title: String,
-    pub is_pinned: bool,
-    pub workspace_id: String,
-    pub group_name: String,
-    pub group_color: String,
 }
 
 impl BrowserApp {
@@ -330,6 +331,9 @@ impl BrowserApp {
         profile_name: Option<String>,
         zoom: f64,
         muted: bool,
+        tab_bridge_token: &Arc<str>,
+        tab_host_msg_token: &Arc<str>,
+        tab_reader_token: &Arc<str>,
     ) {
         configure_virtual_host(wv, &self.ui_dir);
         wire_tab_events(
@@ -344,7 +348,8 @@ impl BrowserApp {
                 miniplayer_pending: Arc::clone(&self.miniplayer_pending),
                 adblock: self.adblock_event_refs(),
                 security_state: self.security_state.clone(),
-                bridge_token: Arc::clone(&self.bridge_token),
+                bridge_token: Arc::clone(tab_bridge_token),
+                reader_token: Arc::clone(tab_reader_token),
                 site_permissions: self.site_permissions.clone(),
                 esc_intercept_active: Arc::clone(&self.esc_intercept_active),
                 tx: self.tx.clone(),
@@ -359,18 +364,12 @@ impl BrowserApp {
         if !self.settings.hover_miniplayer_btn {
             add_document_created_script_fire_and_forget(wv, "window.__feroxHoverPipEnabled = false;");
         }
-        let media_script = build_media_bridge_script(&self.bridge_token);
+        let media_script = build_media_bridge_script(tab_bridge_token, !private);
         add_document_created_script_fire_and_forget(wv, &media_script);
-        let popup_guard_script = build_popup_guard_script(&self.bridge_token);
+        let popup_guard_script = build_popup_guard_script(tab_bridge_token, tab_host_msg_token);
         add_document_created_script_fire_and_forget(wv, &popup_guard_script);
-        if !self.settings.popup_blocker_enabled {
-            add_document_created_script_fire_and_forget(
-                wv,
-                "window.__feroxPopupGuardEnabled = false;",
-            );
-        }
         if !private {
-            let pw_script = build_password_bridge_script(&self.bridge_token);
+            let pw_script = build_password_bridge_script(tab_bridge_token, tab_host_msg_token);
             add_document_created_script_fire_and_forget(wv, &pw_script);
         }
         if self.should_enable_youtube_adblock() {
@@ -401,6 +400,7 @@ impl BrowserApp {
     fn spawn_tab_controller_async(
         &self,
         tab_id: u64,
+        gen: u64,
         private: bool,
         profile_name: Option<&str>,
     ) {
@@ -411,7 +411,11 @@ impl BrowserApp {
             private,
             profile_name,
             move |result| {
-                tx.emit(AppEvent::TabControllerReady { tab_id, result });
+                tx.emit(AppEvent::TabControllerReady {
+                    tab_id,
+                    gen,
+                    result,
+                });
             },
         );
     }
@@ -419,28 +423,46 @@ impl BrowserApp {
     pub(super) fn finish_tab_controller_ready(
         &mut self,
         tab_id: u64,
+        gen: u64,
         result: Result<(ICoreWebView2Controller, ICoreWebView2), String>,
     ) {
-        let Some((url, private, zoom, muted, pinned, ws_id)) = self
-            .tabs
-            .iter()
-            .find(|t| t.id == tab_id)
-            .map(|t| {
-                (
-                    t.url.clone(),
-                    t.is_private,
-                    t.zoom_factor,
-                    t.is_muted,
-                    t.is_pinned,
-                    t.workspace_id.clone(),
-                )
-            })
-        else {
+        let Some((
+            url,
+            private,
+            zoom,
+            muted,
+            pinned,
+            ws_id,
+            bridge_token,
+            host_msg_token,
+            reader_token,
+            valid,
+        )) = self.tabs.iter().find(|t| t.id == tab_id).map(|t| {
+            (
+                t.url.clone(),
+                t.is_private,
+                t.zoom_factor,
+                t.is_muted,
+                t.is_pinned,
+                t.workspace_id.clone(),
+                Arc::clone(&t.bridge_token),
+                Arc::clone(&t.host_msg_token),
+                Arc::clone(&t.reader_token),
+                t.controller_pending && !t.is_sleeping && t.controller_gen == gen,
+            )
+        }) else {
             if let Ok((ctrl, _wv)) = result {
                 close_controller(ctrl);
             }
             return;
         };
+
+        if !valid {
+            if let Ok((ctrl, _wv)) = result {
+                close_controller(ctrl);
+            }
+            return;
+        }
 
         let (ctrl, wv) = match result {
             Ok(pair) => pair,
@@ -457,13 +479,24 @@ impl BrowserApp {
         };
 
         let profile_name = self.effective_profile_name(private, pinned, &ws_id);
-        self.attach_controller_to_tab(tab_id, &ctrl, &wv, private, profile_name, zoom, muted);
+        self.attach_controller_to_tab(
+            tab_id,
+            &ctrl,
+            &wv,
+            private,
+            profile_name,
+            zoom,
+            muted,
+            &bridge_token,
+            &host_msg_token,
+            &reader_token,
+        );
         set_controller_visible(&ctrl, false);
         let real_url = to_real_url(&url);
         allow_tab_internal_nav(&self.security_state, tab_id, &real_url);
         navigate(&wv, &real_url);
 
-        let is_visible = self.is_tab_visible_in_main(tab_id);
+        let is_visible = self.is_tab_visible_in_main(tab_id) && !self.is_locked;
         let mut focus_ctrl = None;
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             t.attach_controller_pair(ctrl, wv);
@@ -480,6 +513,8 @@ impl BrowserApp {
             if let Some(c) = focus_ctrl {
                 move_focus_programmatic(&c);
             }
+        } else if self.is_locked {
+            self.window.set_lock_screen(true);
         }
         self.mark_shell_dirty();
     }
@@ -507,17 +542,8 @@ impl BrowserApp {
                 None
             };
 
-        let (ctrl_opt, wv_opt) = if let Some((ctrl, wv)) = prewarm_pair {
-            used_prewarm = true;
-            self.attach_controller_to_tab(id, &ctrl, &wv, private, profile_name.clone(), 1.0, false);
-            set_controller_visible(&ctrl, false);
-            (Some(ctrl), Some(wv))
-        } else {
-            (None, None)
-        };
-
-        let async_pending = ctrl_opt.is_none();
-        let tab = TabState::new(
+        let async_pending = prewarm_pair.is_none();
+        let mut tab = TabState::new(
             id,
             if display.starts_with("ferox://newtab") {
                 self.tr("Tab mới", "New Tab").to_string()
@@ -529,18 +555,41 @@ impl BrowserApp {
             false,
             private,
             workspace_id.to_string(),
-            !used_prewarm,
             async_pending,
-            used_prewarm,
-            ctrl_opt,
-            wv_opt,
+            async_pending,
+            !async_pending,
+            None,
+            None,
         );
+        let tab_gen = tab.controller_gen;
+        if let Some((ctrl, wv)) = prewarm_pair {
+            used_prewarm = true;
+            let bt = Arc::clone(&tab.bridge_token);
+            let ht = Arc::clone(&tab.host_msg_token);
+            let rt = Arc::clone(&tab.reader_token);
+            self.attach_controller_to_tab(
+                id,
+                &ctrl,
+                &wv,
+                private,
+                profile_name.clone(),
+                1.0,
+                false,
+                &bt,
+                &ht,
+                &rt,
+            );
+            set_controller_visible(&ctrl, false);
+            tab.controller = Some(ctrl);
+            tab.webview = Some(wv);
+            tab.is_loading = false;
+        }
         self.insert_tab_ordered(tab);
 
         if used_prewarm {
             self.push_internal_page_data(id, "newtab");
         } else {
-            self.spawn_tab_controller_async(id, private, profile_name.as_deref());
+            self.spawn_tab_controller_async(id, tab_gen, private, profile_name.as_deref());
         }
         self.session_dirty = true;
 
@@ -567,9 +616,22 @@ impl BrowserApp {
 
         let prev_tab_id = self.active_tab_id;
         if prev_tab_id != tab_id {
+            if self.html_fullscreen {
+                self.html_fullscreen = false;
+                if self.window.is_fullscreen() {
+                    self.window.set_fullscreen(false);
+                }
+                self.sync_esc_intercept();
+            }
+            let staying_visible_in_split = self
+                .split_pair
+                .is_some_and(|(l, r)| (l == prev_tab_id && r == tab_id) || (r == prev_tab_id && l == tab_id));
             if self.miniplayer_tab_id == Some(tab_id) && self.miniplayer_auto_opened {
                 self.exit_miniplayer(false, false);
-            } else if self.settings.auto_pip_on_tab_switch && self.miniplayer_tab_id.is_none() {
+            } else if self.settings.auto_pip_on_tab_switch
+                && self.miniplayer_tab_id.is_none()
+                && !staying_visible_in_split
+            {
                 let should_auto_pip = self.tabs.iter().any(|t| {
                     t.id == prev_tab_id
                         && !t.is_sleeping
@@ -601,8 +663,12 @@ impl BrowserApp {
 
         let visible_pair = self.active_split_pair();
 
+        let now = Instant::now();
         for t in &mut self.tabs {
             if !Self::tab_matches_visible(t.id, tab_id, visible_pair) {
+                if t.is_visible.get() || t.id == prev_tab_id {
+                    t.last_active = now;
+                }
                 if self.miniplayer_tab_id == Some(t.id) {
                     if !self.miniplayer_reparented {
                         t.move_to_miniplayer_bg(&self.window);
@@ -637,15 +703,12 @@ impl BrowserApp {
                     }
                     t.restore_from_miniplayer_bg(&self.window);
                 }
-                t.last_active = Instant::now();
-                if let Some(wv) = &t.webview {
-                    if t.is_suspended {
-                        resume_webview(wv);
-                        t.is_suspended = false;
-                    }
-                }
+                t.last_active = now;
                 t.set_low_memory_cached(false);
                 t.set_visible_cached(true);
+                if let Some(wv) = &t.webview {
+                    ensure_webview_resumed(wv);
+                }
             }
         }
 
@@ -681,20 +744,36 @@ impl BrowserApp {
             return;
         }
         let profile_name = self.effective_profile_name(private, pinned, &ws_id);
+        let mut next_gen = 0;
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            t.controller_gen = t.controller_gen.wrapping_add(1);
+            next_gen = t.controller_gen;
             t.controller_pending = true;
             t.is_sleeping = false;
             t.is_loading = true;
         }
-        self.spawn_tab_controller_async(tab_id, private, profile_name.as_deref());
+        self.spawn_tab_controller_async(tab_id, next_gen, private, profile_name.as_deref());
     }
 
     pub(super) fn wake_tab_sync(&mut self, tab_id: u64) {
-        let Some((url, private, zoom, muted, pinned, ws_id)) = self
+        let Some((
+            url,
+            private,
+            zoom,
+            muted,
+            pinned,
+            ws_id,
+            bridge_token,
+            host_msg_token,
+            reader_token,
+        )) = self
             .tabs
-            .iter()
+            .iter_mut()
             .find(|t| t.id == tab_id)
             .map(|t| {
+                // Invalidate any in-flight async controller creation for this tab
+                t.controller_gen = t.controller_gen.wrapping_add(1);
+                t.controller_pending = false;
                 (
                     t.url.clone(),
                     t.is_private,
@@ -702,6 +781,9 @@ impl BrowserApp {
                     t.is_muted,
                     t.is_pinned,
                     t.workspace_id.clone(),
+                    Arc::clone(&t.bridge_token),
+                    Arc::clone(&t.host_msg_token),
+                    Arc::clone(&t.reader_token),
                 )
             })
         else {
@@ -717,7 +799,18 @@ impl BrowserApp {
         ) else {
             return;
         };
-        self.attach_controller_to_tab(tab_id, &ctrl, &wv, private, profile_name, zoom, muted);
+        self.attach_controller_to_tab(
+            tab_id,
+            &ctrl,
+            &wv,
+            private,
+            profile_name,
+            zoom,
+            muted,
+            &bridge_token,
+            &host_msg_token,
+            &reader_token,
+        );
         let real_url = to_real_url(&url);
         allow_tab_internal_nav(&self.security_state, tab_id, &real_url);
         navigate(&wv, &real_url);
@@ -756,6 +849,11 @@ impl BrowserApp {
     }
 
     pub(super) fn sleep_idle_tabs(&mut self) {
+        let mins = self.settings.tab_sleep_minutes;
+        if mins == 0 {
+            return;
+        }
+
         let split = self.active_split_pair();
         let mp_id = self.miniplayer_tab_id;
         let is_protected = |id: u64| -> bool {
@@ -764,38 +862,20 @@ impl BrowserApp {
                 || split.is_some_and(|(l, r)| id == l || id == r)
         };
 
-        // Tier 1: Move background tabs idle >= 10s to low memory target off the tab-switch path
+        // Tier 1: Gently hint low memory target for idle non-pinned background tabs
+        // (avoids WebView2 TrySuspend which can permanently hang tabs on resume)
         for t in &mut self.tabs {
             if !is_protected(t.id)
+                && !t.is_pinned
                 && !t.is_sleeping
                 && !t.is_playing_audio
-                && t.last_active.elapsed().as_secs() >= 10
+                && t.last_active.elapsed().as_secs() >= 30
             {
                 t.set_low_memory_cached(true);
             }
         }
 
-        // Tier 2: Soft-suspend background tabs idle >= 120s (keeps DOM/scroll instant-wake)
-        for t in &mut self.tabs {
-            if !is_protected(t.id)
-                && !t.is_sleeping
-                && !t.is_suspended
-                && !t.is_playing_audio
-                && !t.url.starts_with("ferox://")
-                && t.last_active.elapsed().as_secs() >= 120
-            {
-                if let Some(wv) = &t.webview {
-                    try_suspend_webview(wv);
-                    t.is_suspended = true;
-                }
-            }
-        }
-
-        // Tier 3: Full controller close after configured tab_sleep_minutes
-        let mins = self.settings.tab_sleep_minutes;
-        if mins == 0 {
-            return;
-        }
+        // Tier 2: Full controller close after configured tab_sleep_minutes
         let threshold_secs = (mins as u64) * 60;
         let ids: Vec<u64> = self
             .tabs
@@ -840,20 +920,32 @@ impl BrowserApp {
         if let Some(ctrl) = removed.controller.take() {
             close_controller(ctrl);
         }
-        self.adblock.write().unwrap().remove_tab_count(tab_id);
+        self.adblock
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove_tab_count(tab_id);
+        {
+            let mut sec = self
+                .security_state
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            sec.pending_https_upgrades.remove(&tab_id);
+            sec.allowed_internal_nav.remove(&tab_id);
+            sec.last_top_nav_url.remove(&tab_id);
+        }
 
-        if !removed.is_private && !removed.url.is_empty() {
-            self.closed_tabs.push(ClosedTabEntry {
+        if !removed.is_private && !removed.url.is_empty() && removed.url != "ferox://newtab" {
+            let _ = self.storage.push_closed_tab(&crate::storage::StoredClosedTab {
+                id: 0,
                 url: removed.url,
                 title: removed.title,
                 is_pinned: removed.is_pinned,
                 workspace_id: removed.workspace_id.clone(),
                 group_name: removed.group_name,
                 group_color: removed.group_color,
+                closed_at: chrono::Utc::now().timestamp(),
             });
-            if self.closed_tabs.len() > 25 {
-                self.closed_tabs.remove(0);
-            }
+            self.refresh_open_internal_pages("history");
         }
 
         let active_ws_has_tabs = self
@@ -884,23 +976,39 @@ impl BrowserApp {
         }
     }
 
-    pub(super) fn reopen_closed_tab(&mut self) {
-        if let Some(entry) = self.closed_tabs.pop() {
-            let ws = if self.workspaces.iter().any(|w| w.id == entry.workspace_id) {
-                entry.workspace_id
-            } else {
-                self.active_workspace_id.clone()
-            };
-            let id = self.create_tab_in_workspace(&entry.url, false, true, entry.is_pinned, &ws);
-            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
-                t.title = entry.title;
-                if !entry.is_pinned {
-                    t.group_name = entry.group_name;
-                    t.group_color = entry.group_color;
-                }
+    fn reopen_stored_closed_tab(&mut self, entry: crate::storage::StoredClosedTab) {
+        let ws = if self.workspaces.iter().any(|w| w.id == entry.workspace_id) {
+            entry.workspace_id
+        } else {
+            self.active_workspace_id.clone()
+        };
+        let id = self.create_tab_in_workspace(&entry.url, false, true, entry.is_pinned, &ws);
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+            t.title = entry.title;
+            if !entry.is_pinned {
+                t.group_name = entry.group_name;
+                t.group_color = entry.group_color;
             }
-            self.mark_shell_dirty();
         }
+        self.mark_shell_dirty();
+        self.refresh_open_internal_pages("history");
+    }
+
+    pub(super) fn reopen_closed_tab(&mut self) {
+        if let Some(entry) = self.storage.pop_closed_tab() {
+            self.reopen_stored_closed_tab(entry);
+        }
+    }
+
+    pub(super) fn reopen_closed_tab_by_id(&mut self, id: i64) {
+        if let Some(entry) = self.storage.take_closed_tab(id) {
+            self.reopen_stored_closed_tab(entry);
+        }
+    }
+
+    pub(super) fn clear_closed_tabs(&mut self) {
+        let _ = self.storage.clear_closed_tabs();
+        self.refresh_open_internal_pages("history");
     }
 
     fn visible_tab_ids(&self) -> Vec<u64> {
@@ -950,13 +1058,18 @@ impl BrowserApp {
     }
 
     pub(super) fn close_other_tabs(&mut self, keep_tab_id: u64) {
-        let Some(ws_id) = self
+        let Some((is_pinned, tab_ws)) = self
             .tabs
             .iter()
             .find(|t| t.id == keep_tab_id)
-            .map(|t| t.workspace_id.clone())
+            .map(|t| (t.is_pinned, t.workspace_id.clone()))
         else {
             return;
+        };
+        let ws_id = if is_pinned {
+            self.active_workspace_id.clone()
+        } else {
+            tab_ws
         };
         let ids: Vec<u64> = self
             .tabs
@@ -985,14 +1098,19 @@ impl BrowserApp {
     }
 
     pub(super) fn close_tabs_below(&mut self, from_tab_id: u64) {
-        let Some((pos, ws_id)) = self
+        let Some((pos, is_pinned, tab_ws)) = self
             .tabs
             .iter()
             .enumerate()
             .find(|(_, t)| t.id == from_tab_id)
-            .map(|(i, t)| (i, t.workspace_id.clone()))
+            .map(|(i, t)| (i, t.is_pinned, t.workspace_id.clone()))
         else {
             return;
+        };
+        let ws_id = if is_pinned {
+            self.active_workspace_id.clone()
+        } else {
+            tab_ws
         };
         let ids: Vec<u64> = self
             .tabs

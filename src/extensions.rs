@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
@@ -14,7 +15,70 @@ use crate::util::USER_AGENT_BROWSER;
 const MAX_EXTENSION_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_EXTENSION_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_EXTENSION_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_EXTENSION_ENTRIES: usize = 4096;
 const MAX_EXTENSION_ICON_BYTES: u64 = 2 * 1024 * 1024;
+
+static EXT_UNPACK_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn sanitize_manifest_rel_path(raw: String) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path_part = trimmed.split(['?', '#']).next().unwrap_or("");
+    if path_part.is_empty() || path_part.contains('\\') {
+        return None;
+    }
+    if Path::new(path_part).components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn has_windows_reserved_component(path: &Path) -> bool {
+    for comp in path.components() {
+        if let Component::Normal(os_name) = comp {
+            let name = os_name.to_string_lossy();
+            if name.ends_with('.') || name.ends_with(' ') {
+                return true;
+            }
+            let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+            if matches!(
+                stem.as_str(),
+                "CON"
+                    | "PRN"
+                    | "AUX"
+                    | "NUL"
+                    | "COM1"
+                    | "COM2"
+                    | "COM3"
+                    | "COM4"
+                    | "COM5"
+                    | "COM6"
+                    | "COM7"
+                    | "COM8"
+                    | "COM9"
+                    | "LPT1"
+                    | "LPT2"
+                    | "LPT3"
+                    | "LPT4"
+                    | "LPT5"
+                    | "LPT6"
+                    | "LPT7"
+                    | "LPT8"
+                    | "LPT9"
+            ) {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 #[derive(Debug, Clone)]
 struct ParsedManifest {
@@ -89,13 +153,13 @@ fn parse_manifest(ext_dir: &Path) -> Result<ParsedManifest, String> {
 
     let popup_path = action
         .and_then(|a| a.default_popup.clone())
-        .map(|p| p.trim_start_matches('/').to_string());
+        .and_then(sanitize_manifest_rel_path);
 
     let options_path = raw
         .options_page
         .clone()
         .or_else(|| raw.options_ui.and_then(|u| u.page))
-        .map(|p| p.trim_start_matches('/').to_string());
+        .and_then(sanitize_manifest_rel_path);
 
     let icon_rel = pick_best_icon(action.and_then(|a| a.default_icon.as_ref()), raw.icons.as_ref());
     let icon_data_url = icon_rel.and_then(|rel| load_icon_data_url(ext_dir, &rel));
@@ -218,8 +282,9 @@ pub fn unpack_extension_package(package_path: &Path, extensions_root: &Path) -> 
 
     let mut dest_dir = extensions_root.join(&slug);
     if dest_dir.exists() {
-        let ts = chrono::Utc::now().timestamp();
-        dest_dir = extensions_root.join(format!("{}_{}", slug, ts));
+        let ts = chrono::Utc::now().timestamp_millis();
+        let seq = EXT_UNPACK_SEQ.fetch_add(1, Ordering::Relaxed);
+        dest_dir = extensions_root.join(format!("{}_{}_{}", slug, ts, seq));
     }
     std::fs::create_dir_all(&dest_dir)
         .map_err(|e| format!("Không tạo được thư mục extension: {}", e))?;
@@ -228,6 +293,9 @@ pub fn unpack_extension_package(package_path: &Path, extensions_root: &Path) -> 
         let cursor = Cursor::new(zip_bytes);
         let mut archive = ZipArchive::new(cursor)
             .map_err(|e| format!("File nén extension không hợp lệ: {}", e))?;
+        if archive.len() > MAX_EXTENSION_ENTRIES {
+            return Err("Gói extension chứa quá nhiều tệp (tối đa 4096 mục)".into());
+        }
         let mut total_bytes: u64 = 0;
 
         for i in 0..archive.len() {
@@ -242,6 +310,7 @@ pub fn unpack_extension_package(package_path: &Path, extensions_root: &Path) -> 
             if enclosed
                 .components()
                 .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+                || has_windows_reserved_component(&enclosed)
             {
                 return Err("Đường dẫn không hợp lệ trong gói extension".into());
             }

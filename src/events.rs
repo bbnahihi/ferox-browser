@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2BrowserExtension, ICoreWebView2Controller,
-    ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
+    ICoreWebView2Deferral, ICoreWebView2DownloadOperation, ICoreWebView2DownloadStartingEventArgs,
     ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2ScriptDialogOpeningEventArgs,
 };
 use windows::Win32::Foundation::HWND;
@@ -38,6 +38,22 @@ pub enum PanelAction {
     Close,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageContextAction {
+    OpenLinkBgTab,
+    OpenLinkPrivateTab,
+    OpenLinkSidePanel,
+    OpenImageNewTab,
+    CopyCleanLink,
+    GoToUrlNewTab,
+    BookmarkPage,
+    CopyPageCleanUrl,
+    CopyPageMarkdown,
+    ToggleReaderMode,
+    CaptureScreenshot,
+    DuplicateTab,
+}
+
 pub struct ExtensionRuntime {
     pub id: String,
     pub wv_name: String,
@@ -49,6 +65,10 @@ pub enum AppEvent {
     WindowMinimized(bool),
     WindowMoved,
     WindowClosing,
+    WindowGeometryChanged,
+    BrowserMouseNav {
+        forward: bool,
+    },
     SidebarHoverEnter,
     TopChromeHoverEnter,
     TimerTick(usize),
@@ -92,6 +112,11 @@ pub enum AppEvent {
         query: String,
         from_tab_id: u64,
     },
+    PageContextCommand {
+        action: PageContextAction,
+        url: String,
+        tab_id: u64,
+    },
     TriggerSystemPrint {
         tab_id: u64,
     },
@@ -133,16 +158,30 @@ pub enum AppEvent {
         is_muted: Option<bool>,
         is_playing: Option<bool>,
     },
+    TabZoomChanged {
+        tab_id: u64,
+        zoom: f64,
+    },
     OpenUrlInNewTab {
         url: String,
         from_tab_id: u64,
     },
     HtmlFullscreenChanged(bool),
+    DownloadSavePromptRequested {
+        is_private: bool,
+        url: String,
+        default_name: String,
+        initial_dir: String,
+        operation: ICoreWebView2DownloadOperation,
+        args: ICoreWebView2DownloadStartingEventArgs,
+        deferral: ICoreWebView2Deferral,
+    },
     DownloadStarted {
         id: u64,
         url: String,
         save_path: String,
         total_bytes: i64,
+        is_private: bool,
         operation: ICoreWebView2DownloadOperation,
     },
     DownloadProgress {
@@ -167,6 +206,8 @@ pub enum AppEvent {
     FindResult {
         query: String,
         found: bool,
+        active_match: u32,
+        total_matches: u32,
     },
     ExternalOpenUrls(Vec<String>),
     TabGotFocus(u64),
@@ -215,6 +256,7 @@ pub enum AppEvent {
     PrewarmReady(Result<(ICoreWebView2Controller, ICoreWebView2), String>),
     TabControllerReady {
         tab_id: u64,
+        gen: u64,
         result: Result<(ICoreWebView2Controller, ICoreWebView2), String>,
     },
     TabPrivacyScriptRegistered {

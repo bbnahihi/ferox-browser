@@ -18,7 +18,8 @@ function applyDarkBoost(enabled) {
 }
 
 chrome.storage.local.get(["darkBoostEnabled"], (res) => {
-  applyDarkBoost(Boolean(res.darkBoostEnabled));
+  if (chrome.runtime.lastError) return;
+  applyDarkBoost(Boolean(res && res.darkBoostEnabled));
 });
 
 chrome.runtime.onMessage.addListener((msg) => {

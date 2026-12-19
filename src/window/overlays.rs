@@ -14,16 +14,31 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_LBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
-    IsChild, IsWindowVisible, PostMessageW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, CREATESTRUCTW, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-    HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_BOTTOM,
-    HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, MINMAXINFO, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE, WM_ACTIVATE,
-    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_GETMINMAXINFO, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN,
-    WM_PAINT, WM_SIZE,
+    DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, IsChild, IsWindowVisible, PostMessageW, SendMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, GWLP_USERDATA, GW_OWNER, HTBOTTOM,
+    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
+    HTTOPRIGHT, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, MINMAXINFO, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+    WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_GETMINMAXINFO,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCCREATE,
+    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_SIZE,
 };
+
+unsafe fn is_child_or_owned_popup(parent: HWND, other: HWND) -> bool {
+    if other.0.is_null() {
+        return false;
+    }
+    if other == parent || IsChild(parent, other).as_bool() {
+        return true;
+    }
+    if let Ok(owner) = GetWindow(other, GW_OWNER) {
+        if owner == parent || IsChild(parent, owner).as_bool() {
+            return true;
+        }
+    }
+    false
+}
 
 use super::chrome_header::{
     create_ui_font, draw_header_button, fill_solid_rect, hit_test_rects, parse_hex_colorref,
@@ -94,6 +109,23 @@ pub(super) struct SplitterState {
 }
 
 impl BrowserWindow {
+    fn popup_work_rect(&self) -> RECT {
+        unsafe {
+            let monitor = MonitorFromWindow(self.hwnd_main, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+                mi.rcWork
+            } else {
+                let mut main_rc = RECT::default();
+                let _ = GetWindowRect(self.hwnd_main, &mut main_rc);
+                main_rc
+            }
+        }
+    }
+
     pub fn show_popup(
         &self,
         anchor_x_css: f64,
@@ -103,8 +135,10 @@ impl BrowserWindow {
         focus_popup: bool,
     ) -> (i32, i32) {
         let scale = self.dpi_scale();
+        let work_rc = self.popup_work_rect();
+        let max_h = (work_rc.bottom - work_rc.top - 16).max(80);
         let w = (width_css * scale).round().max(120.0) as i32;
-        let h = (height_css * scale).round().max(80.0) as i32;
+        let h = ((height_css * scale).round().max(80.0) as i32).min(max_h);
         let mut pt = POINT {
             x: (anchor_x_css * scale).round() as i32,
             y: (anchor_y_css * scale).round() as i32,
@@ -114,11 +148,19 @@ impl BrowserWindow {
 
             let mut main_rc = RECT::default();
             let _ = GetWindowRect(self.hwnd_main, &mut main_rc);
-            if pt.x + w > main_rc.right - 8 {
-                pt.x = (main_rc.right - 8 - w).max(main_rc.left + 8);
+            let right_lim = main_rc.right.min(work_rc.right) - 8;
+            let left_lim = main_rc.left.max(work_rc.left) + 8;
+            if pt.x + w > right_lim {
+                pt.x = (right_lim - w).max(left_lim);
             }
-            if pt.x < main_rc.left + 8 {
-                pt.x = main_rc.left + 8;
+            if pt.x < left_lim {
+                pt.x = left_lim;
+            }
+            if pt.y + h > work_rc.bottom - 8 {
+                pt.y = (work_rc.bottom - 8 - h).max(work_rc.top + 8);
+            }
+            if pt.y < work_rc.top + 8 {
+                pt.y = work_rc.top + 8;
             }
 
             let _ = SetWindowPos(
@@ -144,22 +186,36 @@ impl BrowserWindow {
 
     pub fn resize_popup(&self, width_css: f64, height_css: f64) -> (i32, i32) {
         let scale = self.dpi_scale();
+        let work_rc = self.popup_work_rect();
+        let max_h = (work_rc.bottom - work_rc.top - 16).max(80);
         let w = (width_css * scale).round().max(120.0) as i32;
-        let h = (height_css * scale).round().max(80.0) as i32;
+        let h = ((height_css * scale).round().max(80.0) as i32).min(max_h);
         unsafe {
             let mut rc = RECT::default();
             let _ = GetWindowRect(self.hwnd_popup, &mut rc);
             let mut main_rc = RECT::default();
             let _ = GetWindowRect(self.hwnd_main, &mut main_rc);
+            let right_lim = main_rc.right.min(work_rc.right) - 8;
+            let left_lim = main_rc.left.max(work_rc.left) + 8;
             let mut x = rc.left;
-            if x + w > main_rc.right - 8 {
-                x = (main_rc.right - 8 - w).max(main_rc.left + 8);
+            let mut y = rc.top;
+            if x + w > right_lim {
+                x = (right_lim - w).max(left_lim);
+            }
+            if x < left_lim {
+                x = left_lim;
+            }
+            if y + h > work_rc.bottom - 8 {
+                y = (work_rc.bottom - 8 - h).max(work_rc.top + 8);
+            }
+            if y < work_rc.top + 8 {
+                y = work_rc.top + 8;
             }
             let _ = SetWindowPos(
                 self.hwnd_popup,
                 Some(HWND_TOP),
                 x,
-                rc.top,
+                y,
                 w,
                 h,
                 SWP_NOACTIVATE | SWP_NOZORDER,
@@ -930,7 +986,7 @@ pub(super) unsafe extern "system" fn popup_wnd_proc(
                 let active_flag = (wparam.0 & 0xFFFF) as u32;
                 if active_flag == WA_INACTIVE {
                     let other = HWND(lparam.0 as *mut _);
-                    if other != hwnd && !IsChild(hwnd, other).as_bool() {
+                    if !is_child_or_owned_popup(hwnd, other) {
                         let _ = ShowWindow(hwnd, SW_HIDE);
                         state.tx.emit(AppEvent::PopupLostFocus);
                     }
@@ -1183,7 +1239,7 @@ pub(super) unsafe extern "system" fn glance_wnd_proc(
             let active_flag = (wparam.0 & 0xFFFF) as u32;
             if active_flag == WA_INACTIVE {
                 let other = HWND(lparam.0 as *mut _);
-                if other != hwnd && !IsChild(hwnd, other).as_bool() {
+                if !is_child_or_owned_popup(hwnd, other) {
                     let st = state_rc.borrow();
                     let _ = ShowWindow(hwnd, SW_HIDE);
                     st.tx.emit(AppEvent::GlanceCommand(GlanceAction::Close));

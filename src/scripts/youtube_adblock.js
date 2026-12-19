@@ -64,7 +64,7 @@
     const seen = new WeakSet();
 
     function walk(node, depth) {
-      if (!node || typeof node !== 'object' || depth > 8 || seen.has(node)) {
+      if (!node || typeof node !== 'object' || depth > 16 || seen.has(node)) {
         return;
       }
       seen.add(node);
@@ -264,23 +264,29 @@
           rate: video.playbackRate > 0 && video.playbackRate <= 4 ? video.playbackRate : 1
         };
       }
-      video.muted = true;
+      try {
+        video.muted = true;
+      } catch (_) {}
       const skipBtn = document.querySelector(
         '.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button-slot button'
       );
       if (skipBtn) {
         skipBtn.click();
       }
-      if (Number.isFinite(video.duration) && video.duration > 0 && video.duration < 300) {
-        if (video.currentTime < video.duration - 0.15) {
-          video.currentTime = video.duration;
+      try {
+        if (Number.isFinite(video.duration) && video.duration > 0 && video.duration < 300) {
+          if (video.currentTime < video.duration - 0.15) {
+            video.currentTime = video.duration;
+          }
+        } else if (video.playbackRate < 16) {
+          video.playbackRate = 16;
         }
-      } else if (video.playbackRate < 16) {
-        video.playbackRate = 16;
-      }
+      } catch (_) {}
     } else if (savedAudioState && video) {
-      video.muted = savedAudioState.muted;
-      video.playbackRate = savedAudioState.rate;
+      try {
+        video.muted = savedAudioState.muted;
+        video.playbackRate = savedAudioState.rate;
+      } catch (_) {}
       savedAudioState = null;
     }
   }
@@ -313,8 +319,11 @@
   }
 
   window.addEventListener('yt-navigate-finish', scheduleCheck);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) scheduleCheck();
+  });
   setInterval(() => {
-    if (document.getElementById('movie_player')) {
+    if (!document.hidden && document.getElementById('movie_player')) {
       enforceYouTubeShield();
     }
   }, 350);

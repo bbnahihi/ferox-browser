@@ -11,7 +11,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2_11, ICoreWebView2_14, ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_4,
     ICoreWebView2_8,
     COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
-    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU, COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE,
+    COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
     COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_NAVIGATION_KIND_BACK_OR_FORWARD,
     COREWEBVIEW2_NAVIGATION_KIND_RELOAD, COREWEBVIEW2_PERMISSION_KIND,
@@ -49,26 +50,30 @@ use webview2_com::{
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
     ScriptDialogOpeningEventHandler, ServerCertificateErrorDetectedEventHandler,
     SourceChangedEventHandler, StateChangedEventHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler,
+    WebResourceRequestedEventHandler, ZoomFactorChangedEventHandler,
 };
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VK_CONTROL, VK_MENU, VK_RMENU, VK_SHIFT,
+};
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows_core::{w, HSTRING, Interface, PCWSTR, PWSTR};
 
 use super::extensions_privacy::{apply_autofill_settings, url_origin};
 use super::{
-    apply_de_edge_settings, configure_chrome_webview_settings, create_controller_raw,
-    execute_script, get_source_url, get_title, set_controller_bounds, set_controller_visible,
-    RuntimeSecurityState,
+    apply_de_edge_settings, close_controller, configure_chrome_webview_settings,
+    create_controller_raw, execute_script, get_source_url, get_title, set_controller_bounds,
+    set_controller_visible, RuntimeSecurityState,
 };
 use crate::adblock_engine::AdblockEngine;
-use crate::events::{AppEvent, EventSender};
+use crate::events::{AppEvent, EventSender, PageContextAction};
 use crate::security::{
-    evaluate_popup_policy, registrable_site_key, should_upgrade_to_https, PopupDecision,
+    assess_download_risk, evaluate_popup_policy, registrable_site_key, should_upgrade_to_https,
+    PopupDecision,
 };
 use crate::shortcuts::is_browser_shortcut;
-use crate::urls::{map_browser_internal_scheme, search_engine_label};
+use crate::urls::{looks_like_url, map_browser_internal_scheme, search_engine_label};
 use crate::util::{
     extract_host, is_allowed_tab_virtual_host_url, is_internal_scheme_url, is_virtual_host_url,
 };
@@ -76,9 +81,14 @@ use crate::youtube_adblock::is_youtube_host;
 
 fn modifier_state() -> (bool, bool, bool) {
     unsafe {
+        let rmenu = (GetKeyState(VK_RMENU.0 as i32) as u16 & 0x8000) != 0;
         let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
         let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
         let alt = (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+        // On Windows international keyboards, AltGr sets both LCtrl + RAlt; do not hijack it as Ctrl+Alt.
+        if rmenu && ctrl {
+            return (false, shift, false);
+        }
         (ctrl, shift, alt)
     }
 }
@@ -123,6 +133,7 @@ pub struct TabEventContext {
     pub adblock: AdblockEventRefs,
     pub security_state: Arc<RwLock<RuntimeSecurityState>>,
     pub bridge_token: Arc<str>,
+    pub reader_token: Arc<str>,
     pub site_permissions: Arc<RwLock<HashMap<(String, String), String>>>,
     pub esc_intercept_active: Arc<AtomicBool>,
     pub tx: EventSender,
@@ -131,6 +142,8 @@ pub struct TabEventContext {
 #[derive(serde::Deserialize)]
 struct MiniplayerBridgeMsg {
     ferox_mp_nonce: u64,
+    #[serde(default)]
+    ferox_token: String,
     act: String,
 }
 
@@ -262,9 +275,11 @@ pub fn attach_accelerator_handler(
 
 fn attach_tab_message_handler(
     tab_id: u64,
+    is_private: bool,
     webview: &ICoreWebView2,
     tx: EventSender,
     bridge_token: Arc<str>,
+    reader_token: Arc<str>,
 ) {
     let handler = WebMessageReceivedEventHandler::create(Box::new(move |sender, args| {
         let Some(args) = args else { return Ok(()) };
@@ -281,7 +296,9 @@ fn attach_tab_message_handler(
                         json,
                     });
                 } else if let Ok(msg) = serde_json::from_str::<MiniplayerBridgeMsg>(&json) {
-                    if msg.ferox_mp_nonce != 0 {
+                    if msg.ferox_mp_nonce != 0
+                        && constant_time_token_eq(&bridge_token, &msg.ferox_token)
+                    {
                         tx.emit(AppEvent::MiniplayerBridge {
                             tab_id,
                             nonce: msg.ferox_mp_nonce,
@@ -289,9 +306,10 @@ fn attach_tab_message_handler(
                         });
                     }
                 } else if let Ok(msg) = serde_json::from_str::<GlanceBridgeMsg>(&json) {
-                    if constant_time_token_eq(&bridge_token, &msg.ferox_token) {
+                    if !is_private && constant_time_token_eq(&bridge_token, &msg.ferox_token) {
                         let clean = msg.ferox_glance_url.trim();
                         if (clean.starts_with("http://") || clean.starts_with("https://"))
+                            && !is_virtual_host_url(clean)
                             && clean.len() <= 4096
                         {
                             tx.emit(AppEvent::OpenGlance {
@@ -300,21 +318,23 @@ fn attach_tab_message_handler(
                         }
                     }
                 } else if let Ok(msg) = serde_json::from_str::<ReaderModeBridgeMsg>(&json) {
-                    if msg.ferox_reader && constant_time_token_eq(&bridge_token, &msg.ferox_token) {
+                    if msg.ferox_reader && constant_time_token_eq(&reader_token, &msg.ferox_token) {
                         tx.emit(AppEvent::ReaderModeState {
                             tab_id,
                             active: msg.active,
                         });
                     }
                 } else if let Ok(msg) = serde_json::from_str::<PasswordSaveBridgeMsg>(&json) {
-                    if msg.ferox_pw_save
+                    if !is_private
+                        && msg.ferox_pw_save
                         && constant_time_token_eq(&bridge_token, &msg.ferox_token)
                         && !msg.password.is_empty()
                         && msg.password.len() <= 2048
                         && msg.username.len() <= 512
                     {
                         let origin = url_origin(&msg_src);
-                        if !origin.is_empty() && origin.len() <= 512 {
+                        let top_origin = url_origin(&top_src);
+                        if !origin.is_empty() && origin == top_origin && origin.len() <= 512 {
                             tx.emit(AppEvent::PasswordCaptureCandidate {
                                 tab_id,
                                 origin,
@@ -324,7 +344,8 @@ fn attach_tab_message_handler(
                         }
                     }
                 } else if let Ok(msg) = serde_json::from_str::<PasswordQueryBridgeMsg>(&json) {
-                    if msg.ferox_pw_query
+                    if !is_private
+                        && msg.ferox_pw_query
                         && constant_time_token_eq(&bridge_token, &msg.ferox_token)
                     {
                         let origin = url_origin(&msg_src);
@@ -334,7 +355,8 @@ fn attach_tab_message_handler(
                         }
                     }
                 } else if let Ok(msg) = serde_json::from_str::<PasswordFillBridgeMsg>(&json) {
-                    if msg.ferox_pw_fill
+                    if !is_private
+                        && msg.ferox_pw_fill
                         && msg.id > 0
                         && constant_time_token_eq(&bridge_token, &msg.ferox_token)
                     {
@@ -407,6 +429,7 @@ pub fn attach_internal_message_handler(
 
 fn attach_adblock_handlers(
     tab_id: u64,
+    is_private: bool,
     webview: &ICoreWebView2,
     env: &ICoreWebView2Environment,
     ab: &AdblockEventRefs,
@@ -449,11 +472,6 @@ fn attach_adblock_handlers(
             }
             let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
             let _ = args.ResourceContext(&mut ctx);
-            if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
-                return Ok(());
-            }
-
-            let res_type = map_resource_context(ctx);
             let source_url = sender
                 .as_ref()
                 .map(get_source_url)
@@ -462,11 +480,32 @@ fn attach_adblock_handlers(
                 return Ok(());
             }
 
+            let res_type = if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+                // Allow top-level navigations, but check third-party ad iframes as subdocument.
+                let src_host = extract_host(&source_url);
+                let req_host = extract_host(&uri);
+                if source_url.is_empty()
+                    || src_host.is_empty()
+                    || req_host.is_empty()
+                    || req_host == src_host
+                    || uri == source_url
+                {
+                    return Ok(());
+                }
+                "subdocument"
+            } else {
+                map_resource_context(ctx)
+            };
+
             let matched = {
                 let guard = ab_req.read().unwrap_or_else(|e| e.into_inner());
                 let matched_filter = guard.check_request_readonly(&uri, &source_url, res_type);
                 if let Some(filter_str) = matched_filter {
-                    guard.record_blocked(tab_id, &uri, &source_url, res_type, filter_str);
+                    if is_private {
+                        guard.record_blocked_count_only(tab_id);
+                    } else {
+                        guard.record_blocked(tab_id, &uri, &source_url, res_type, filter_str);
+                    }
                     true
                 } else {
                     false
@@ -476,12 +515,17 @@ fn attach_adblock_handlers(
             if matched {
                 let src_host = extract_host(&source_url);
                 let resp_res = if is_youtube_host(&src_host) {
-                    let headers = match res_type {
-                        "script" => w!("Content-Type: application/javascript\r\n"),
-                        "xhr" | "fetch" => w!("Content-Type: application/json\r\n"),
-                        _ => w!("Content-Type: text/plain\r\n"),
+                    let (headers, body_bytes): (_, &[u8]) = match res_type {
+                        "script" => (w!("Content-Type: application/javascript\r\n"), b""),
+                        "xhr" | "fetch" => (w!("Content-Type: application/json\r\n"), b"{}"),
+                        _ => (w!("Content-Type: text/plain\r\n"), b""),
                     };
-                    env_req.CreateWebResourceResponse(None, 200, w!("OK"), headers)
+                    let stream = if body_bytes.is_empty() {
+                        None
+                    } else {
+                        SHCreateMemStream(Some(body_bytes))
+                    };
+                    env_req.CreateWebResourceResponse(stream.as_ref(), 200, w!("OK"), headers)
                 } else {
                     env_req.CreateWebResourceResponse(
                         None,
@@ -537,10 +581,10 @@ pub fn wire_auxiliary_events(
     tx: EventSender,
 ) {
     attach_accelerator_handler(controller, tx.clone(), None);
-    attach_adblock_handlers(0, webview, env, ab, tx.clone());
+    attach_adblock_handlers(0, false, webview, env, ab, tx.clone());
     apply_de_edge_settings(webview, false);
     unsafe {
-        attach_context_menu_handler(webview, env, 0, None, tx.clone());
+        attach_context_menu_handler(webview, env, 0, false, None, tx.clone());
     }
 
     unsafe {
@@ -601,11 +645,20 @@ pub fn wire_tab_events(
     );
     attach_tab_message_handler(
         ctx.tab_id,
+        ctx.is_private,
         webview,
         ctx.tx.clone(),
         Arc::clone(&ctx.bridge_token),
+        Arc::clone(&ctx.reader_token),
     );
-    attach_adblock_handlers(ctx.tab_id, webview, env, &ctx.adblock, ctx.tx.clone());
+    attach_adblock_handlers(
+        ctx.tab_id,
+        ctx.is_private,
+        webview,
+        env,
+        &ctx.adblock,
+        ctx.tx.clone(),
+    );
 
     unsafe {
         attach_focus_and_permissions(webview, controller, &ctx);
@@ -618,6 +671,7 @@ pub fn wire_tab_events(
             webview,
             env,
             ctx.tab_id,
+            ctx.is_private,
             Some(Arc::clone(&ctx.security_state)),
             ctx.tx.clone(),
         );
@@ -639,6 +693,21 @@ unsafe fn attach_focus_and_permissions(
     }));
     let mut tok = 0i64;
     let _ = controller.add_GotFocus(&focus_handler, &mut tok);
+
+    let tx_zoom = ctx.tx.clone();
+    let zoom_handler = ZoomFactorChangedEventHandler::create(Box::new(move |sender, _| {
+        if let Some(ctrl) = sender {
+            let mut factor = 1.0f64;
+            if ctrl.ZoomFactor(&mut factor).is_ok() && factor.is_finite() {
+                tx_zoom.emit(AppEvent::TabZoomChanged {
+                    tab_id,
+                    zoom: factor,
+                });
+            }
+        }
+        Ok(())
+    }));
+    let _ = controller.add_ZoomFactorChanged(&zoom_handler, &mut tok);
 
     let perms_req = ctx.site_permissions.clone();
     let tx_perm = ctx.tx.clone();
@@ -705,6 +774,13 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
         } else {
             String::new()
         };
+        if !uri.is_empty() {
+            sec_ns
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .last_top_nav_url
+                .insert(tab_id, uri.clone());
+        }
 
         if let Some(mapped) = map_browser_internal_scheme(&uri) {
             let _ = a.SetCancel(true);
@@ -760,21 +836,6 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
             let origin = url_origin(&uri);
             let host = extract_host(&uri);
 
-            let js_enabled = if !origin.is_empty() {
-                let guard = perms_ns.read().unwrap_or_else(|e| e.into_inner());
-                guard
-                    .get(&(origin, "javascript".to_string()))
-                    .map(|v| v != "deny")
-                    .unwrap_or(true)
-            } else {
-                true
-            };
-            if let Some(wv) = sender.as_ref() {
-                if let Ok(s) = wv.Settings() {
-                    let _ = s.SetIsScriptEnabled(js_enabled);
-                }
-            }
-
             let (check_threat, upgrade_target) = {
                 let sec = sec_ns.read().unwrap_or_else(|e| e.into_inner());
                 let threat = sec.phishing_protection && !sec.threat_bypass_hosts.contains(&host);
@@ -810,6 +871,21 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
                 tx_ns.emit(AppEvent::HttpsUpgradeRedirect { tab_id, https_url });
                 return Ok(());
             }
+
+            let js_enabled = if !origin.is_empty() {
+                let guard = perms_ns.read().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .get(&(origin, "javascript".to_string()))
+                    .map(|v| v != "deny")
+                    .unwrap_or(true)
+            } else {
+                true
+            };
+            if let Some(wv) = sender.as_ref() {
+                if let Ok(s) = wv.Settings() {
+                    let _ = s.SetIsScriptEnabled(js_enabled);
+                }
+            }
         } else if let Some(wv) = sender.as_ref() {
             if let Ok(s) = wv.Settings() {
                 let _ = s.SetIsScriptEnabled(true);
@@ -820,6 +896,25 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
         Ok(())
     }));
     let _ = webview.add_NavigationStarting(&ns_handler, &mut tok);
+
+    // Block untrusted webpages from framing internal ferox.app pages
+    let fns_handler = NavigationStartingEventHandler::create(Box::new(move |sender, args| {
+        let Some(a) = args else { return Ok(()) };
+        let mut pw = PWSTR::null();
+        let uri = if a.Uri(&mut pw).is_ok() {
+            take_pwstr(pw)
+        } else {
+            String::new()
+        };
+        if is_virtual_host_url(&uri) {
+            let top_src = sender.as_ref().map(get_source_url).unwrap_or_default();
+            if !is_virtual_host_url(&top_src) {
+                let _ = a.SetCancel(true);
+            }
+        }
+        Ok(())
+    }));
+    let _ = webview.add_FrameNavigationStarting(&fns_handler, &mut tok);
 
     let tx_nc = ctx.tx.clone();
     let nc_handler = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
@@ -1059,6 +1154,8 @@ unsafe fn attach_new_window_handler(
                                             nonce: mp_nonce,
                                             controller: ctrl,
                                         });
+                                    } else {
+                                        close_controller(ctrl);
                                     }
                                 }
                             }
@@ -1116,7 +1213,7 @@ unsafe fn attach_cert_error_handler(webview: &ICoreWebView2, ctx: &TabEventConte
     let tab_id = ctx.tab_id;
     let tx_cert = ctx.tx.clone();
     let sec_cert = ctx.security_state.clone();
-    let cert_handler = ServerCertificateErrorDetectedEventHandler::create(Box::new(move |_, args| {
+    let cert_handler = ServerCertificateErrorDetectedEventHandler::create(Box::new(move |sender, args| {
         let Some(a) = args else { return Ok(()) };
         let mut status = Default::default();
         let _ = a.ErrorStatus(&mut status);
@@ -1126,31 +1223,42 @@ unsafe fn attach_cert_error_handler(webview: &ICoreWebView2, ctx: &TabEventConte
         } else {
             String::new()
         };
-        let issuer = if let Ok(cert) = a.ServerCertificate() {
-            let mut iss_pw = PWSTR::null();
-            if cert.Issuer(&mut iss_pw).is_ok() {
-                take_pwstr(iss_pw)
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        };
         let host = extract_host(&req_uri);
-        let allow = {
+        let (allow, last_top_nav) = {
             let sec = sec_cert.read().unwrap_or_else(|e| e.into_inner());
-            sec.cert_bypass_hosts.contains(&host)
+            (
+                sec.cert_bypass_hosts.contains(&host),
+                sec.last_top_nav_url.get(&tab_id).cloned().unwrap_or_default(),
+            )
         };
+        let cur_src = sender.as_ref().map(get_source_url).unwrap_or_default();
+        let is_top_level = last_top_nav.is_empty()
+            || req_uri == last_top_nav
+            || (!host.is_empty() && extract_host(&last_top_nav) == host)
+            || (!cur_src.is_empty() && req_uri == cur_src);
         if allow {
             let _ = a.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW);
         } else {
             let _ = a.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL);
-            tx_cert.emit(AppEvent::CertErrorDetected {
-                tab_id,
-                url: req_uri,
-                error_status: format!("{:?}", status),
-                issuer,
-            });
+            // Only replace the page with a full-screen cert warning for top-level navigations.
+            if is_top_level {
+                let issuer = if let Ok(cert) = a.ServerCertificate() {
+                    let mut iss_pw = PWSTR::null();
+                    if cert.Issuer(&mut iss_pw).is_ok() {
+                        take_pwstr(iss_pw)
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                };
+                tx_cert.emit(AppEvent::CertErrorDetected {
+                    tab_id,
+                    url: req_uri,
+                    error_status: format!("{:?}", status),
+                    issuer,
+                });
+            }
         }
         Ok(())
     }));
@@ -1370,10 +1478,72 @@ unsafe fn clean_menu_collection(items: &ICoreWebView2ContextMenuItemCollection) 
     removed_print
 }
 
+unsafe fn insert_custom_menu_item(
+    env9: &ICoreWebView2Environment9,
+    items: &ICoreWebView2ContextMenuItemCollection,
+    insert_idx: &mut u32,
+    label: &str,
+    on_select: impl Fn() + 'static,
+) {
+    let label_w = HSTRING::from(label);
+    if let Ok(item) = env9.CreateContextMenuItem(
+        PCWSTR(label_w.as_ptr()),
+        None,
+        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+    ) {
+        let handler = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+            on_select();
+            Ok(())
+        }));
+        let mut tok = 0i64;
+        if item.add_CustomItemSelected(&handler, &mut tok).is_ok()
+            && items.InsertValueAtIndex(*insert_idx, &item).is_ok()
+        {
+            *insert_idx += 1;
+        }
+    }
+}
+
+unsafe fn insert_menu_separator(
+    env9: &ICoreWebView2Environment9,
+    items: &ICoreWebView2ContextMenuItemCollection,
+    insert_idx: &mut u32,
+) {
+    let empty = HSTRING::new();
+    if let Ok(sep) = env9.CreateContextMenuItem(
+        PCWSTR(empty.as_ptr()),
+        None,
+        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+    ) {
+        if items.InsertValueAtIndex(*insert_idx, &sep).is_ok() {
+            *insert_idx += 1;
+        }
+    }
+}
+
+fn is_navigable_selected_url(sel: &str) -> bool {
+    let trimmed = sel.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if trimmed.contains("://") {
+        if let Ok(parsed) = url::Url::parse(trimmed) {
+            if matches!(parsed.scheme(), "http" | "https")
+                && parsed.host_str().is_some_and(|h| !h.is_empty())
+            {
+                return !is_virtual_host_url(trimmed);
+            }
+        }
+        return false;
+    }
+    looks_like_url(trimmed)
+}
+
 unsafe fn attach_context_menu_handler(
     webview: &ICoreWebView2,
     env: &ICoreWebView2Environment,
     tab_id: u64,
+    is_private: bool,
     security_state: Option<Arc<RwLock<RuntimeSecurityState>>>,
     tx: EventSender,
 ) {
@@ -1400,7 +1570,9 @@ unsafe fn attach_context_menu_handler(
                 let mut insert_idx = 0u32;
 
                 let mut has_sel = windows_core::BOOL(0);
-                if target.HasSelection(&mut has_sel).is_ok() && has_sel.as_bool() {
+                let has_selection =
+                    target.HasSelection(&mut has_sel).is_ok() && has_sel.as_bool();
+                if has_selection {
                     let mut sel_pw = PWSTR::null();
                     if target.SelectionText(&mut sel_pw).is_ok() {
                         let sel = take_pwstr(sel_pw).trim().to_string();
@@ -1413,63 +1585,207 @@ unsafe fn attach_context_menu_handler(
                             } else {
                                 format!("Tìm kiếm \"{}{}\" với {}", snippet, ellipsis, engine_lbl)
                             };
-                            let label_w = HSTRING::from(label);
-                            if let Ok(item) = env9_ref.CreateContextMenuItem(
-                                PCWSTR(label_w.as_ptr()),
-                                None,
-                                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
-                            ) {
-                                let tx_s = tx.clone();
-                                let query: String = sel.chars().take(500).collect();
-                                let sel_handler =
-                                    CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
-                                        tx_s.emit(AppEvent::ContextMenuSearch {
-                                            query: query.clone(),
-                                            from_tab_id: tab_id,
+                            let tx_s = tx.clone();
+                            let query: String = sel.chars().take(500).collect();
+                            insert_custom_menu_item(env9_ref, &items, &mut insert_idx, &label, move || {
+                                tx_s.emit(AppEvent::ContextMenuSearch {
+                                    query: query.clone(),
+                                    from_tab_id: tab_id,
+                                });
+                            });
+
+                            if is_navigable_selected_url(&sel) {
+                                let go_label = if is_en {
+                                    format!("Go to \"{}{}\"", snippet, ellipsis)
+                                } else {
+                                    format!("Đi tới \"{}{}\"", snippet, ellipsis)
+                                };
+                                let tx_go = tx.clone();
+                                let url_go: String = sel.chars().take(500).collect();
+                                insert_custom_menu_item(
+                                    env9_ref,
+                                    &items,
+                                    &mut insert_idx,
+                                    &go_label,
+                                    move || {
+                                        tx_go.emit(AppEvent::PageContextCommand {
+                                            action: PageContextAction::GoToUrlNewTab,
+                                            url: url_go.clone(),
+                                            tab_id,
                                         });
-                                        Ok(())
-                                    }));
-                                let mut t = 0i64;
-                                if item.add_CustomItemSelected(&sel_handler, &mut t).is_ok()
-                                    && items.InsertValueAtIndex(insert_idx, &item).is_ok()
-                                {
-                                    insert_idx += 1;
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+
+                let mut has_link_b = windows_core::BOOL(0);
+                let has_link = target.HasLinkUri(&mut has_link_b).is_ok() && has_link_b.as_bool();
+                if has_link {
+                    let mut link_pw = PWSTR::null();
+                    if target.LinkUri(&mut link_pw).is_ok() {
+                        let link_uri = take_pwstr(link_pw);
+                        if (link_uri.starts_with("http://") || link_uri.starts_with("https://"))
+                            && !is_virtual_host_url(&link_uri)
+                        {
+                            let mut link_actions: Vec<(&str, &str, PageContextAction)> = vec![
+                                (
+                                    "Open link in background tab",
+                                    "Mở liên kết trong tab nền",
+                                    PageContextAction::OpenLinkBgTab,
+                                ),
+                                (
+                                    "Open link in private tab",
+                                    "Mở liên kết trong tab riêng tư",
+                                    PageContextAction::OpenLinkPrivateTab,
+                                ),
+                            ];
+                            if !is_private {
+                                link_actions.push((
+                                    "Open link in Side Panel",
+                                    "Mở liên kết trong Bảng web",
+                                    PageContextAction::OpenLinkSidePanel,
+                                ));
+                            }
+                            link_actions.push((
+                                "Copy clean link",
+                                "Sao chép liên kết sạch",
+                                PageContextAction::CopyCleanLink,
+                            ));
+                            // Insert Glance right after Private tab (non-private tabs only)
+                            for (idx_a, (en_lbl, vi_lbl, action)) in link_actions.iter().enumerate() {
+                                let lbl = if is_en { *en_lbl } else { *vi_lbl };
+                                let tx_c = tx.clone();
+                                let u_c = link_uri.clone();
+                                let act = *action;
+                                insert_custom_menu_item(env9_ref, &items, &mut insert_idx, lbl, move || {
+                                    tx_c.emit(AppEvent::PageContextCommand {
+                                        action: act,
+                                        url: u_c.clone(),
+                                        tab_id,
+                                    });
+                                });
+                                if idx_a == 1 && !is_private {
+                                    let glance_lbl = if is_en {
+                                        "Open link in Glance"
+                                    } else {
+                                        "Mở liên kết trong Glance"
+                                    };
+                                    let tx_g = tx.clone();
+                                    let u_g = link_uri.clone();
+                                    insert_custom_menu_item(
+                                        env9_ref,
+                                        &items,
+                                        &mut insert_idx,
+                                        glance_lbl,
+                                        move || {
+                                            tx_g.emit(AppEvent::OpenGlance { url: u_g.clone() });
+                                        },
+                                    );
                                 }
                             }
                         }
                     }
                 }
 
-                let mut has_link = windows_core::BOOL(0);
-                if target.HasLinkUri(&mut has_link).is_ok() && has_link.as_bool() {
-                    let mut link_pw = PWSTR::null();
-                    if target.LinkUri(&mut link_pw).is_ok() {
-                        let link_uri = take_pwstr(link_pw);
-                        if link_uri.starts_with("http://") || link_uri.starts_with("https://") {
-                            let label = if is_en {
-                                "Open link in Glance"
-                            } else {
-                                "Mở liên kết trong Glance"
-                            };
-                            let label_w = HSTRING::from(label);
-                            if let Ok(item) = env9_ref.CreateContextMenuItem(
-                                PCWSTR(label_w.as_ptr()),
-                                None,
-                                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
-                            ) {
-                                let tx_g = tx.clone();
-                                let url_g = link_uri;
-                                let g_handler =
-                                    CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
-                                        tx_g.emit(AppEvent::OpenGlance { url: url_g.clone() });
-                                        Ok(())
-                                    }));
-                                let mut t = 0i64;
-                                if item.add_CustomItemSelected(&g_handler, &mut t).is_ok() {
-                                    let _ = items.InsertValueAtIndex(insert_idx, &item);
-                                }
+                let mut target_kind = Default::default();
+                let _ = target.Kind(&mut target_kind);
+                if target_kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE {
+                    let mut has_src = windows_core::BOOL(0);
+                    if target.HasSourceUri(&mut has_src).is_ok() && has_src.as_bool() {
+                        let mut src_pw = PWSTR::null();
+                        if target.SourceUri(&mut src_pw).is_ok() {
+                            let src_uri = take_pwstr(src_pw);
+                            if (src_uri.starts_with("http://") || src_uri.starts_with("https://"))
+                                && !is_virtual_host_url(&src_uri)
+                            {
+                                let lbl = if is_en {
+                                    "Open image in new tab"
+                                } else {
+                                    "Mở ảnh trong tab mới"
+                                };
+                                let tx_img = tx.clone();
+                                insert_custom_menu_item(env9_ref, &items, &mut insert_idx, lbl, move || {
+                                    tx_img.emit(AppEvent::PageContextCommand {
+                                        action: PageContextAction::OpenImageNewTab,
+                                        url: src_uri.clone(),
+                                        tab_id,
+                                    });
+                                });
                             }
                         }
+                    }
+                }
+
+                let mut is_editable_b = windows_core::BOOL(0);
+                let is_editable =
+                    target.IsEditable(&mut is_editable_b).is_ok() && is_editable_b.as_bool();
+                if target_kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE
+                    && !is_editable
+                    && !has_link
+                    && !has_selection
+                {
+                    let mut page_pw = PWSTR::null();
+                    let page_uri = if target.PageUri(&mut page_pw).is_ok() {
+                        take_pwstr(page_pw)
+                    } else {
+                        String::new()
+                    };
+                    if (page_uri.starts_with("http://") || page_uri.starts_with("https://"))
+                        && !is_virtual_host_url(&page_uri)
+                    {
+                        let page_actions: [(&str, &str, PageContextAction); 6] = [
+                            (
+                                "Bookmark this page",
+                                "Lưu / bỏ dấu trang này",
+                                PageContextAction::BookmarkPage,
+                            ),
+                            (
+                                "Copy clean page URL",
+                                "Sao chép URL sạch",
+                                PageContextAction::CopyPageCleanUrl,
+                            ),
+                            (
+                                "Copy Markdown link",
+                                "Sao chép liên kết Markdown",
+                                PageContextAction::CopyPageMarkdown,
+                            ),
+                            (
+                                "Reader Mode",
+                                "Chế độ đọc",
+                                PageContextAction::ToggleReaderMode,
+                            ),
+                            (
+                                "Capture screenshot",
+                                "Chụp ảnh màn hình",
+                                PageContextAction::CaptureScreenshot,
+                            ),
+                            (
+                                "Duplicate tab",
+                                "Nhân đôi tab",
+                                PageContextAction::DuplicateTab,
+                            ),
+                        ];
+                        for (en_lbl, vi_lbl, action) in page_actions {
+                            let lbl = if is_en { en_lbl } else { vi_lbl };
+                            let tx_p = tx.clone();
+                            let u_p = page_uri.clone();
+                            insert_custom_menu_item(env9_ref, &items, &mut insert_idx, lbl, move || {
+                                tx_p.emit(AppEvent::PageContextCommand {
+                                    action,
+                                    url: u_p.clone(),
+                                    tab_id,
+                                });
+                            });
+                        }
+                    }
+                }
+
+                if insert_idx > 0 {
+                    let mut cnt = 0u32;
+                    if items.Count(&mut cnt).is_ok() && cnt > insert_idx {
+                        insert_menu_separator(env9_ref, &items, &mut insert_idx);
                     }
                 }
 
@@ -1578,11 +1894,71 @@ unsafe fn attach_media_favicon_handlers(webview: &ICoreWebView2, ctx: &TabEventC
     }
 }
 
+fn unique_download_path(dir: &std::path::Path, filename: &str) -> std::path::PathBuf {
+    let clean = std::path::Path::new(filename)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download");
+    let candidate = dir.join(clean);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let stem = std::path::Path::new(clean)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let ext = std::path::Path::new(clean)
+        .extension()
+        .and_then(|s| s.to_str());
+    for i in 1..1000u32 {
+        let name = match ext {
+            Some(e) if !e.is_empty() => format!("{} ({}).{}", stem, i, e),
+            _ => format!("{} ({})", stem, i),
+        };
+        let p = dir.join(name);
+        if !p.exists() {
+            return p;
+        }
+    }
+    candidate
+}
+
+pub fn attach_download_operation_handlers(
+    op: &ICoreWebView2DownloadOperation,
+    tx: EventSender,
+) -> (u64, i64) {
+    static NEXT_DL_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let dl_id = NEXT_DL_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut total = 0i64;
+    unsafe {
+        let _ = op.TotalBytesToReceive(&mut total);
+
+        let tx_bytes = tx.clone();
+        let bytes_handler = BytesReceivedChangedEventHandler::create(Box::new(move |sender, _| {
+            emit_download_progress(dl_id, sender.as_ref(), &tx_bytes);
+            Ok(())
+        }));
+        let mut t1 = 0i64;
+        let _ = op.add_BytesReceivedChanged(&bytes_handler, &mut t1);
+
+        let tx_state = tx;
+        let state_handler = StateChangedEventHandler::create(Box::new(move |sender, _| {
+            emit_download_progress(dl_id, sender.as_ref(), &tx_state);
+            Ok(())
+        }));
+        let mut t2 = 0i64;
+        let _ = op.add_StateChanged(&state_handler, &mut t2);
+    }
+    (dl_id, total)
+}
+
 unsafe fn attach_download_handler(webview: &ICoreWebView2, ctx: &TabEventContext) {
     let Ok(wv4) = webview.cast::<ICoreWebView2_4>() else {
         return;
     };
     let tx_dl = ctx.tx.clone();
+    let is_private = ctx.is_private;
+    let sec_dl = Arc::clone(&ctx.security_state);
     let dl_handler = DownloadStartingEventHandler::create(Box::new(move |_, args| {
         let Some(a) = args else { return Ok(()) };
         let _ = a.SetHandled(true);
@@ -1594,35 +1970,60 @@ unsafe fn attach_download_handler(webview: &ICoreWebView2, ctx: &TabEventContext
 
         let mut path_pw = PWSTR::null();
         let _ = a.ResultFilePath(&mut path_pw);
-        let save_path = take_pwstr(path_pw);
+        let mut save_path = take_pwstr(path_pw);
 
-        let mut total = 0i64;
-        let _ = op.TotalBytesToReceive(&mut total);
+        let (guard_enabled, custom_dir, ask_save) = {
+            let guard = sec_dl.read().unwrap_or_else(|e| e.into_inner());
+            (
+                guard.download_guard_enabled,
+                guard.download_dir.clone(),
+                guard.ask_where_to_save,
+            )
+        };
 
-        static NEXT_DL_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let dl_id = NEXT_DL_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let orig_fname = std::path::Path::new(&save_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("download")
+            .to_string();
 
-        let tx_bytes = tx_dl.clone();
-        let bytes_handler = BytesReceivedChangedEventHandler::create(Box::new(move |sender, _| {
-            emit_download_progress(dl_id, sender.as_ref(), &tx_bytes);
-            Ok(())
-        }));
-        let mut t1 = 0i64;
-        let _ = op.add_BytesReceivedChanged(&bytes_handler, &mut t1);
+        if ask_save {
+            if let Ok(deferral) = a.GetDeferral() {
+                tx_dl.emit(AppEvent::DownloadSavePromptRequested {
+                    is_private,
+                    url,
+                    default_name: orig_fname,
+                    initial_dir: custom_dir,
+                    operation: op,
+                    args: a,
+                    deferral,
+                });
+                return Ok(());
+            }
+        } else if !custom_dir.trim().is_empty() {
+            let dir_path = std::path::Path::new(custom_dir.trim());
+            if dir_path.is_dir() {
+                let target = unique_download_path(dir_path, &orig_fname);
+                let w = HSTRING::from(target.to_string_lossy().as_ref());
+                if a.SetResultFilePath(PCWSTR(w.as_ptr())).is_ok() {
+                    save_path = target.to_string_lossy().to_string();
+                }
+            }
+        }
 
-        let tx_state = tx_dl.clone();
-        let state_handler = StateChangedEventHandler::create(Box::new(move |sender, _| {
-            emit_download_progress(dl_id, sender.as_ref(), &tx_state);
-            Ok(())
-        }));
-        let mut t2 = 0i64;
-        let _ = op.add_StateChanged(&state_handler, &mut t2);
+        // Synchronously pause risky downloads inside DownloadStarting so small payloads cannot finish first
+        let risk = assess_download_risk(&url, &save_path);
+        if guard_enabled && risk.level != "safe" {
+            let _ = op.Pause();
+        }
 
+        let (dl_id, total) = attach_download_operation_handlers(&op, tx_dl.clone());
         tx_dl.emit(AppEvent::DownloadStarted {
             id: dl_id,
             url,
             save_path,
             total_bytes: total,
+            is_private,
             operation: op,
         });
         Ok(())
@@ -1719,5 +2120,22 @@ fn map_resource_context(ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str 
         "ping"
     } else {
         "other"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_navigable_selected_url;
+
+    #[test]
+    fn test_is_navigable_selected_url() {
+        assert!(is_navigable_selected_url("https://github.com/rust-lang/rust"));
+        assert!(is_navigable_selected_url("http://example.com/test?a=1"));
+        assert!(is_navigable_selected_url("github.com/rust-lang/rust"));
+        assert!(!is_navigable_selected_url("https://ferox.app/settings.html"));
+        assert!(!is_navigable_selected_url("file:///C:/Windows/System32"));
+        assert!(!is_navigable_selected_url("javascript:alert(1)"));
+        assert!(!is_navigable_selected_url("hello world"));
+        assert!(!is_navigable_selected_url(""));
     }
 }

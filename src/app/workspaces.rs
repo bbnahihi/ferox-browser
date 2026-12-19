@@ -266,10 +266,24 @@ impl BrowserApp {
         if !self.tabs.iter().any(|t| t.id == tab_id) {
             return;
         }
-        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-            if !t.is_pinned {
-                t.workspace_id = self.active_workspace_id.clone();
+        let active_ws = self.active_workspace_id.clone();
+        let move_info = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .filter(|t| !t.is_pinned && t.workspace_id != active_ws)
+            .map(|t| (t.is_private, t.workspace_id.clone()));
+        let mut profile_changed = false;
+        if let Some((is_private, old_ws)) = move_info {
+            let prev_p = self.effective_profile_name(is_private, false, &old_ws);
+            let next_p = self.effective_profile_name(is_private, false, &active_ws);
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                t.workspace_id = active_ws;
             }
+            profile_changed = prev_p != next_p;
+        }
+        if profile_changed {
+            self.reset_tab_for_profile_change(tab_id);
         }
         self.split_pair = Some((self.active_tab_id, tab_id));
         self.switch_tab(self.active_tab_id);

@@ -9,7 +9,7 @@ mod popups;
 mod tabs;
 mod workspaces;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -25,12 +25,13 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 
 use crate::adblock_engine::AdblockEngine;
 use crate::events::{BgEvent, BgEventSender, EventSender, ExtensionRuntime};
+use crate::importer::DetectedBrowser;
 use crate::ipc::{
     BookmarkItem, BrowserSettings, DownloadItem, ExtensionInfo, OmniboxSuggestion,
     UpdateStatusInfo, WebPanelItem, WorkspaceInfo,
 };
-use crate::security::{generate_bridge_token, generate_session_seed};
-use crate::storage::{ExtensionMeta, Storage};
+use crate::security::generate_session_seed;
+use crate::storage::{ExtensionMeta, Storage, StoredPassword};
 use crate::updater::{UpdateReleaseInfo, VerifiedInstaller};
 use crate::url_cleaner::clean_tracking_url;
 use crate::util::{DEFAULT_WORKSPACE_ID, VIRTUAL_HOST};
@@ -45,7 +46,7 @@ use crate::window::BrowserWindow;
 use self::overlay_anim::FloatingOverlayState;
 use self::panels::load_web_panel_items;
 use self::popups::PopupKind;
-use self::tabs::{ClosedTabEntry, TabState};
+use self::tabs::TabState;
 
 pub(super) struct PendingPasswordSave {
     pub tab_id: u64,
@@ -100,7 +101,12 @@ pub struct BrowserApp {
     tabs: Vec<TabState>,
     active_tab_id: u64,
     next_tab_id: u64,
-    closed_tabs: Vec<ClosedTabEntry>,
+    pub(super) site_zooms: HashMap<String, f64>,
+    pub(super) saved_passwords_cache: Vec<StoredPassword>,
+    pub(super) detected_browsers_cache: RefCell<Option<Vec<DetectedBrowser>>>,
+    pub(super) filter_update_manual: bool,
+    pub(super) last_find_query: String,
+    pub(super) last_find_match_case: bool,
 
     pub(super) workspaces: Vec<WorkspaceInfo>,
     pub(super) active_workspace_id: String,
@@ -110,6 +116,7 @@ pub struct BrowserApp {
     pub(super) site_permissions: Arc<RwLock<HashMap<(String, String), String>>>,
 
     pub(super) downloads: Vec<DownloadItem>,
+    pub(super) private_download_ids: std::collections::HashSet<u64>,
     pub(super) download_ops: HashMap<u64, ICoreWebView2DownloadOperation>,
 
     pub(super) extensions_runtime: Vec<ExtensionRuntime>,
@@ -123,7 +130,6 @@ pub struct BrowserApp {
     pub(super) chrome_input_focused: bool,
     pub(super) miniplayer_tab_id: Option<u64>,
     pub(super) miniplayer_nonce: u64,
-    pub(super) miniplayer_nonce_seq: u64,
     pub(super) miniplayer_popup_ctrl: Option<ICoreWebView2Controller>,
     pub(super) miniplayer_reparented: bool,
     pub(super) miniplayer_auto_opened: bool,
@@ -141,7 +147,6 @@ pub struct BrowserApp {
     pub(super) side_panel_title: String,
     pub(super) side_panel_ctrl: Option<ICoreWebView2Controller>,
     pub(super) side_panel_wv: Option<ICoreWebView2>,
-    pub(super) side_panel_suspended: bool,
     pub(super) prewarm_newtab: Option<(ICoreWebView2Controller, ICoreWebView2)>,
     pub(super) prewarm_in_flight: bool,
     pub(super) update_status: UpdateStatusInfo,
@@ -175,10 +180,11 @@ pub struct BrowserApp {
     pub(super) bg_rx: Receiver<BgEvent>,
     pub(super) adblock_rebuild_gen: u64,
     pub(super) security_state: Arc<RwLock<RuntimeSecurityState>>,
-    pub(super) bridge_token: Arc<str>,
     pub(super) gpc_enabled_flag: Arc<AtomicBool>,
     pub(super) privacy_seed: u64,
     pub(super) pin_hash: Option<String>,
+    pub(super) pin_failed_attempts: u32,
+    pub(super) pin_locked_until: Option<Instant>,
     pub(super) pending_password_save: Option<PendingPasswordSave>,
     pub(super) pending_permission_prompts: VecDeque<PendingPermissionPrompt>,
     pub(super) pending_script_dialogs: VecDeque<PendingScriptDialog>,
@@ -196,6 +202,7 @@ pub struct BrowserApp {
     pub(super) restart_requested: Arc<AtomicBool>,
     pub(super) dev_mode: bool,
     pub(super) is_secondary_window: bool,
+    pub(super) closing_started: bool,
 }
 
 impl BrowserApp {
@@ -213,9 +220,12 @@ impl BrowserApp {
         restart_requested: Arc<AtomicBool>,
         dev_mode: bool,
         is_secondary_window: bool,
+        start_private: bool,
     ) -> Result<Self, String> {
         let downloads = storage.list_downloads();
         let bookmarks_cache = storage.list_bookmarks();
+        let site_zooms = storage.list_site_zooms();
+        let saved_passwords_cache = storage.list_saved_passwords();
         let favicon_cache: HashMap<String, String> =
             storage.list_favicons(500).unwrap_or_default().into_iter().collect();
         let web_panels = load_web_panel_items(&storage);
@@ -256,11 +266,20 @@ impl BrowserApp {
         let profile7 = get_profile7(&shell_wv);
         apply_tracking_prevention(&shell_wv, &settings.tracking_prevention);
         window.set_window_theme(settings.theme == "light");
+        if !is_secondary_window {
+            if let (Some(x), Some(y), Some(w), Some(h)) = (
+                settings.window_x,
+                settings.window_y,
+                settings.window_w,
+                settings.window_h,
+            ) {
+                window.apply_saved_window_placement(x, y, w, h, settings.window_maximized);
+            }
+        }
         let pin_hash = storage.get_pin_hash();
         let has_sync_passphrase = storage.get_sync_passphrase_enc().is_some();
-        let initial_locked = !is_secondary_window && settings.pin_lock_on_startup && pin_hash.is_some();
+        let initial_locked = settings.pin_lock_on_startup && pin_hash.is_some();
         let security_state = Arc::new(RwLock::new(RuntimeSecurityState::from_settings(&settings)));
-        let bridge_token: Arc<str> = Arc::from(generate_bridge_token());
         let gpc_enabled_flag = Arc::new(AtomicBool::new(settings.gpc_enabled));
         let privacy_seed = generate_session_seed();
         let (bg_tx, bg_rx) = tx.background_channel();
@@ -289,7 +308,12 @@ impl BrowserApp {
             tabs: Vec::new(),
             active_tab_id: 0,
             next_tab_id: 1,
-            closed_tabs: Vec::new(),
+            site_zooms,
+            saved_passwords_cache,
+            detected_browsers_cache: RefCell::new(None),
+            filter_update_manual: false,
+            last_find_query: String::new(),
+            last_find_match_case: false,
             workspaces,
             active_workspace_id,
             workspace_last_tab: HashMap::new(),
@@ -297,6 +321,7 @@ impl BrowserApp {
             split_ratio: 0.5,
             site_permissions,
             downloads,
+            private_download_ids: std::collections::HashSet::new(),
             download_ops: HashMap::new(),
             extensions_runtime: Vec::new(),
             extensions_meta,
@@ -308,7 +333,6 @@ impl BrowserApp {
             chrome_input_focused: false,
             miniplayer_tab_id: None,
             miniplayer_nonce: 0,
-            miniplayer_nonce_seq: 1,
             miniplayer_popup_ctrl: None,
             miniplayer_reparented: false,
             miniplayer_auto_opened: false,
@@ -326,7 +350,6 @@ impl BrowserApp {
             side_panel_title: default_panel_title,
             side_panel_ctrl: None,
             side_panel_wv: None,
-            side_panel_suspended: false,
             prewarm_newtab: None,
             prewarm_in_flight: false,
             update_status: UpdateStatusInfo::default(),
@@ -360,10 +383,11 @@ impl BrowserApp {
             bg_rx,
             adblock_rebuild_gen: 0,
             security_state,
-            bridge_token,
             gpc_enabled_flag,
             privacy_seed,
             pin_hash,
+            pin_failed_attempts: 0,
+            pin_locked_until: None,
             pending_password_save: None,
             pending_permission_prompts: VecDeque::new(),
             pending_script_dialogs: VecDeque::new(),
@@ -381,13 +405,25 @@ impl BrowserApp {
             restart_requested,
             dev_mode,
             is_secondary_window,
+            closing_started: false,
         };
 
         app.update_layout();
         if app.is_locked {
             app.window.set_lock_screen(true);
         }
-        app.restore_or_open_initial_tabs(&startup_urls);
+        if start_private {
+            if startup_urls.is_empty() {
+                let home = app.settings.home_url.clone();
+                app.create_tab(&home, true, true, false);
+            } else {
+                for u in &startup_urls {
+                    app.create_tab(u, true, true, false);
+                }
+            }
+        } else {
+            app.restore_or_open_initial_tabs(&startup_urls);
+        }
 
         if let Some(p7) = &app.profile7 {
             refresh_extensions(p7, app.tx.clone());
@@ -395,8 +431,9 @@ impl BrowserApp {
 
         if !app.is_secondary_window {
             let should_fetch = {
-                let guard = app.adblock.read().unwrap();
-                app.settings.auto_update_lists && !guard.has_cached_lists()
+                let guard = app.adblock.read().unwrap_or_else(|e| e.into_inner());
+                app.settings.auto_update_lists
+                    && (!guard.has_cached_lists() || guard.has_stale_lists(86_400))
             };
             if should_fetch {
                 app.start_filter_list_update();

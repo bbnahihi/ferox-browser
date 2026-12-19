@@ -16,8 +16,8 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CombineRgn, CreateRectRgn, CreateSolidBrush, DeleteObject, GetMonitorInfoW,
-    MonitorFromWindow, SetWindowRgn, HBRUSH, HGDIOBJ, HRGN, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    RGN_OR,
+    MonitorFromRect, MonitorFromWindow, SetWindowRgn, HBRUSH, HGDIOBJ, HRGN, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, RGN_OR,
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -28,6 +28,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetSystemMetrics,
     GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed, KillTimer,
@@ -38,10 +39,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ICON_SMALL, IDC_ARROW, IDC_SIZEWE, IMAGE_ICON, LR_SHARED, MINMAXINFO, NCCALCSIZE_PARAMS,
     SIZE_MINIMIZED, SM_CXICON, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CXSMICON, SM_CYICON,
     SM_CYSIZEFRAME, SM_CYSMICON, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
-    WINDOWPLACEMENT, WM_CLOSE, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_EXITSIZEMOVE,
-    WM_GETMINMAXINFO, WM_MOVE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN,
-    WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDCLASS_STYLES, WNDPROC, WS_CHILD,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOWNORMAL, WINDOWPLACEMENT, WM_APPCOMMAND, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
+    WM_DPICHANGED, WM_DROPFILES, WM_ENDSESSION, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE,
+    WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_QUERYENDSESSION, WM_SETICON,
+    WM_SIZE, WM_TIMER, WM_XBUTTONUP, WNDCLASSEXW, WNDCLASS_STYLES, WNDPROC, WS_CHILD,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_OVERLAPPEDWINDOW, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
 };
@@ -61,12 +63,13 @@ use crate::os_integration::COPYDATA_OPEN_URLS;
 use crate::util::{MAIN_WINDOW_CLASS, MAIN_WINDOW_CLASS_DEV};
 
 pub use self::dialogs::{
-    clear_clipboard_if_matches, copy_text_to_clipboard, open_shell_path, set_process_eco_qos,
-    show_in_explorer,
+    clear_clipboard_if_matches, copy_text_to_clipboard, open_shell_path, pick_download_save_path,
+    read_text_from_clipboard, set_process_eco_qos, show_in_explorer,
 };
 pub use self::overlays::{clear_miniplayer_resize_callback, set_miniplayer_resize_callback};
 
 const WM_APP_START_MP_DRAG: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
+const WM_APP_START_MAIN_DRAG: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;
 pub const TIMER_TAB_SLEEP: usize = 1001;
 pub const TIMER_SESSION_SAVE: usize = 1002;
 pub const TIMER_SIDEBAR_HOVER: usize = 1003;
@@ -383,6 +386,7 @@ impl BrowserWindow {
                 Some(hinstance),
                 Some(Box::into_raw(state) as *const _),
             )?;
+            DragAcceptFiles(hwnd_main, true);
             if !hicon_big.is_invalid() {
                 let _ = SendMessageW(
                     hwnd_main,
@@ -1146,14 +1150,88 @@ impl BrowserWindow {
         }
     }
 
+    pub fn hide_main(&self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd_main, SW_HIDE);
+        }
+    }
+
+    pub fn destroy(&self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd_main);
+        }
+    }
+
+    pub fn get_window_placement_rect(&self) -> Option<(i32, i32, i32, i32, bool)> {
+        unsafe {
+            let mut wp = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            if GetWindowPlacement(self.hwnd_main, &mut wp).is_ok() {
+                let rc = wp.rcNormalPosition;
+                let w = rc.right - rc.left;
+                let h = rc.bottom - rc.top;
+                if w >= 480 && h >= 360 {
+                    return Some((rc.left, rc.top, w, h, IsZoomed(self.hwnd_main).as_bool()));
+                }
+            }
+            None
+        }
+    }
+
+    pub fn apply_saved_window_placement(&self, x: i32, y: i32, w: i32, h: i32, maximized: bool) {
+        if w < 480 || h < 360 {
+            return;
+        }
+        unsafe {
+            let desired = RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            };
+            let monitor = MonitorFromRect(&desired, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let (mut nx, mut ny, nw, nh) = if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+                let work = mi.rcWork;
+                let max_w = (work.right - work.left).max(480);
+                let max_h = (work.bottom - work.top).max(360);
+                let cw = w.min(max_w);
+                let ch = h.min(max_h);
+                let cx = x.clamp(work.left, (work.right - cw).max(work.left));
+                let cy = y.clamp(work.top, (work.bottom - ch).max(work.top));
+                (cx, cy, cw, ch)
+            } else {
+                (x, y, w, h)
+            };
+            nx = nx.max(-16000);
+            ny = ny.max(-16000);
+            let _ = SetWindowPos(
+                self.hwnd_main,
+                None,
+                nx,
+                ny,
+                nw,
+                nh,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            if maximized {
+                let _ = ShowWindow(self.hwnd_main, SW_MAXIMIZE);
+            }
+        }
+    }
+
     pub fn start_drag(&self) {
         unsafe {
-            let _ = ReleaseCapture();
-            SendMessageW(
-                self.hwnd_main,
-                WM_NCLBUTTONDOWN,
-                Some(WPARAM(HTCAPTION as usize)),
-                Some(LPARAM(0)),
+            let _ = PostMessageW(
+                Some(self.hwnd_main),
+                WM_APP_START_MAIN_DRAG,
+                WPARAM(0),
+                LPARAM(0),
             );
         }
     }
@@ -1266,7 +1344,7 @@ impl BrowserWindow {
         }];
         pick_open_file_dialog(
             self.hwnd_main,
-            w!("Chọn tệp dấu trang HTML"),
+            w!("Select Bookmarks HTML file"),
             false,
             &filters,
         )
@@ -1275,7 +1353,7 @@ impl BrowserWindow {
     pub fn pick_extension_folder(&self) -> Option<PathBuf> {
         pick_open_file_dialog(
             self.hwnd_main,
-            w!("Chọn thư mục Extension (chứa manifest.json)"),
+            w!("Select Extension folder (containing manifest.json)"),
             true,
             &[],
         )
@@ -1288,7 +1366,7 @@ impl BrowserWindow {
         }];
         pick_open_file_dialog(
             self.hwnd_main,
-            w!("Chọn file Extension (.zip hoặc .crx)"),
+            w!("Select Extension package (.zip or .crx)"),
             false,
             &filters,
         )
@@ -1301,7 +1379,7 @@ impl BrowserWindow {
         }];
         pick_save_file_dialog(
             self.hwnd_main,
-            w!("Lưu bản sao lưu mật khẩu mã hóa"),
+            w!("Save Encrypted Password Backup"),
             w!("ferox-passwords-backup.feroxpass"),
             w!("feroxpass"),
             &filters,
@@ -1315,7 +1393,7 @@ impl BrowserWindow {
         }];
         pick_open_file_dialog(
             self.hwnd_main,
-            w!("Chọn tệp sao lưu mật khẩu (.feroxpass)"),
+            w!("Select Encrypted Password Backup (.feroxpass)"),
             false,
             &filters,
         )
@@ -1328,7 +1406,7 @@ impl BrowserWindow {
         }];
         pick_open_file_dialog(
             self.hwnd_main,
-            w!("Chọn tệp mật khẩu đã xuất (.csv hoặc .json)"),
+            w!("Select Password Export File (.csv or .json)"),
             false,
             &filters,
         )
@@ -1341,10 +1419,19 @@ impl BrowserWindow {
         }];
         pick_save_file_dialog(
             self.hwnd_main,
-            w!("Xuất mật khẩu ra tệp CSV"),
+            w!("Export Passwords to CSV"),
             w!("ferox-passwords.csv"),
             w!("csv"),
             &filters,
+        )
+    }
+
+    pub fn pick_download_folder(&self) -> Option<PathBuf> {
+        pick_open_file_dialog(
+            self.hwnd_main,
+            w!("Select Default Downloads Folder"),
+            true,
+            &[],
         )
     }
 
@@ -1404,7 +1491,9 @@ unsafe extern "system" fn main_wnd_proc(
 
     if msg == WM_NCHITTEST {
         let res = DefWindowProcW(hwnd, msg, wparam, lparam);
+        let has_thickframe = (GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME.0) != 0;
         if res.0 == windows::Win32::UI::WindowsAndMessaging::HTCLIENT as isize
+            && has_thickframe
             && !IsZoomed(hwnd).as_bool()
         {
             let (x, y) = unpack_lparam_xy(lparam);
@@ -1443,11 +1532,86 @@ unsafe extern "system" fn main_wnd_proc(
                     invoke_resize_callback(false);
                 }
             }
-            WM_DPICHANGED | WM_EXITSIZEMOVE => {
+            WM_DPICHANGED => {
+                if lparam.0 != 0 {
+                    let suggested = &*(lparam.0 as *const RECT);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        suggested.left,
+                        suggested.top,
+                        (suggested.right - suggested.left).max(480),
+                        (suggested.bottom - suggested.top).max(360),
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
                 invoke_resize_callback(true);
+                return LRESULT(0);
+            }
+            WM_EXITSIZEMOVE => {
+                invoke_resize_callback(true);
+                state.tx.emit(AppEvent::WindowGeometryChanged);
             }
             WM_MOVE => {
                 state.tx.emit(AppEvent::WindowMoved);
+            }
+            WM_APP_START_MAIN_DRAG => {
+                let _ = ReleaseCapture();
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_NCLBUTTONDOWN,
+                    Some(WPARAM(HTCAPTION as usize)),
+                    Some(LPARAM(0)),
+                );
+                return LRESULT(0);
+            }
+            WM_XBUTTONUP => {
+                let btn = ((wparam.0 >> 16) & 0xFFFF) as u16;
+                if btn == 1 {
+                    state.tx.emit(AppEvent::BrowserMouseNav { forward: false });
+                    return LRESULT(1);
+                } else if btn == 2 {
+                    state.tx.emit(AppEvent::BrowserMouseNav { forward: true });
+                    return LRESULT(1);
+                }
+            }
+            WM_APPCOMMAND => {
+                let cmd = ((lparam.0 >> 16) & 0x0FFF) as u32;
+                if cmd == 1 {
+                    state.tx.emit(AppEvent::BrowserMouseNav { forward: false });
+                    return LRESULT(1);
+                } else if cmd == 2 {
+                    state.tx.emit(AppEvent::BrowserMouseNav { forward: true });
+                    return LRESULT(1);
+                }
+            }
+            WM_DROPFILES => {
+                let hdrop = HDROP(wparam.0 as *mut _);
+                let count = DragQueryFileW(hdrop, u32::MAX, None).min(12);
+                let mut urls = Vec::new();
+                for idx in 0..count {
+                    let len = DragQueryFileW(hdrop, idx, None);
+                    if len == 0 || len > 4096 {
+                        continue;
+                    }
+                    let mut buf = vec![0u16; (len + 1) as usize];
+                    let copied = DragQueryFileW(hdrop, idx, Some(&mut buf));
+                    if copied > 0 {
+                        let path_str = String::from_utf16_lossy(&buf[..copied as usize]);
+                        let p = std::path::Path::new(&path_str);
+                        if p.is_file() {
+                            if let Some(file_url) = crate::os_integration::normalize_local_file_url(p)
+                            {
+                                urls.push(file_url);
+                            }
+                        }
+                    }
+                }
+                DragFinish(hdrop);
+                if !urls.is_empty() {
+                    state.tx.emit(AppEvent::ExternalOpenUrls(urls));
+                }
+                return LRESULT(0);
             }
             WM_TIMER => {
                 if wparam.0 == TIMER_SIDEBAR_ANIM || wparam.0 == TIMER_TOP_CHROME_ANIM {
@@ -1462,19 +1626,40 @@ unsafe extern "system" fn main_wnd_proc(
                 {
                     let slice =
                         std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
-                    if let Ok(urls) = serde_json::from_slice::<Vec<String>>(slice) {
+                    if let Ok(raw_urls) = serde_json::from_slice::<Vec<String>>(slice) {
+                        let safe_urls: Vec<String> = raw_urls
+                            .into_iter()
+                            .filter(|u| {
+                                let l = u.trim().to_ascii_lowercase();
+                                !l.is_empty()
+                                    && l.len() <= 4096
+                                    && (l.starts_with("http://")
+                                        || l.starts_with("https://")
+                                        || l.starts_with("ferox://")
+                                        || l.starts_with("file:///"))
+                            })
+                            .take(20)
+                            .collect();
                         if IsIconic(hwnd).as_bool() {
                             let _ = ShowWindow(hwnd, SW_RESTORE);
                         }
                         let _ = SetForegroundWindow(hwnd);
-                        state.tx.emit(AppEvent::ExternalOpenUrls(urls));
+                        state.tx.emit(AppEvent::ExternalOpenUrls(safe_urls));
                         return LRESULT(1);
                     }
                 }
             }
+            WM_QUERYENDSESSION => {
+                return LRESULT(1);
+            }
+            WM_ENDSESSION => {
+                if wparam.0 != 0 {
+                    state.tx.emit(AppEvent::WindowClosing);
+                }
+                return LRESULT(0);
+            }
             WM_CLOSE => {
                 state.tx.emit(AppEvent::WindowClosing);
-                let _ = DestroyWindow(hwnd);
                 return LRESULT(0);
             }
             WM_DESTROY => {

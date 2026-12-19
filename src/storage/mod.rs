@@ -19,6 +19,18 @@ pub struct StoredSessionTab {
 }
 
 #[derive(Debug, Clone)]
+pub struct StoredClosedTab {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+    pub is_pinned: bool,
+    pub workspace_id: String,
+    pub group_name: String,
+    pub group_color: String,
+    pub closed_at: i64,
+}
+
+#[derive(Debug, Clone)]
 pub struct ExtensionMeta {
     pub id: String,
     pub install_path: String,
@@ -121,7 +133,8 @@ impl Storage {
     }
 
     pub fn save_settings(&self, settings: &BrowserSettings) -> Result<()> {
-        let json = serde_json::to_string(settings).unwrap_or_default();
+        let json = serde_json::to_string(settings)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         self.set_kv("browser_settings", &json)
     }
 
@@ -608,5 +621,46 @@ mod tests {
         // HTTP page must NOT receive HTTPS credentials
         let http_only = db.list_saved_passwords_matching_origin("http://login.example.com");
         assert!(http_only.is_empty());
+    }
+
+    #[test]
+    fn test_site_zoom_and_closed_tabs_persistence() {
+        let db = Storage::open_in_memory().unwrap();
+        db.set_site_zoom("Example.COM", 1.25).unwrap();
+        let zooms = db.list_site_zooms();
+        assert_eq!(zooms.get("example.com"), Some(&1.25));
+        db.set_site_zoom("example.com", 1.0).unwrap();
+        assert!(db.list_site_zooms().is_empty());
+
+        let id1 = db
+            .push_closed_tab(&StoredClosedTab {
+                id: 0,
+                url: "https://one.example.com".into(),
+                title: "One".into(),
+                is_pinned: false,
+                workspace_id: "default".into(),
+                group_name: "Dev".into(),
+                group_color: "#3b82f6".into(),
+                closed_at: 1000,
+            })
+            .unwrap();
+        let id2 = db
+            .push_closed_tab(&StoredClosedTab {
+                id: 0,
+                url: "https://two.example.com".into(),
+                title: "Two".into(),
+                is_pinned: false,
+                workspace_id: "default".into(),
+                group_name: String::new(),
+                group_color: String::new(),
+                closed_at: 1001,
+            })
+            .unwrap();
+        assert_eq!(db.list_closed_tabs(10).len(), 2);
+        let popped = db.pop_closed_tab().unwrap();
+        assert_eq!(popped.id, id2);
+        let taken = db.take_closed_tab(id1).unwrap();
+        assert_eq!(taken.url, "https://one.example.com");
+        assert!(db.list_closed_tabs(10).is_empty());
     }
 }

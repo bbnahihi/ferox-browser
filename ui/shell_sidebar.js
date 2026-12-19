@@ -7,6 +7,7 @@ let selectedMediaTabId = null;
 let zmSeekScrubbing = false;
 let zmVolScrubbing = false;
 let zmDom = null;
+let lastWsStripSig = "";
 const essentialNodes = new Map();
 const vtabNodes = new Map();
 const vtabGroupNodes = new Map();
@@ -61,14 +62,29 @@ function getOrCreateGroupBox(groupKey, groupName, groupColor) {
       if (collapsedGroups.has(groupKey)) collapsedGroups.delete(groupKey);
       else collapsedGroups.add(groupKey);
       saveCollapsedGroups();
-      wrap.classList.toggle("collapsed", collapsedGroups.has(groupKey));
+      const isCollapsed = collapsedGroups.has(groupKey);
+      wrap.classList.toggle("collapsed", isCollapsed);
+      header.setAttribute("aria-expanded", String(!isCollapsed));
+    });
+    header.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const r = header.getBoundingClientRect();
+      send("OpenPopup", {
+        kind: `groupctx:${encodeURIComponent(header._groupName || groupName)}`,
+        anchor_x: Math.max(8, e.clientX),
+        anchor_y: r.bottom + 2,
+        width: 248,
+        height: 205,
+      });
     });
 
     wrap.appendChild(header);
     wrap.appendChild(body);
-    box = { wrap, dot, titleEl, countEl, body };
+    box = { wrap, header, dot, titleEl, countEl, body };
     vtabGroupNodes.set(groupKey, box);
   }
+  box.header._groupName = groupName;
   box.dot.style.background = groupColor || "#3b82f6";
   if (box.titleEl.textContent !== groupName) box.titleEl.textContent = groupName;
   return box;
@@ -146,13 +162,14 @@ function createEssentialEntry(tab) {
   });
   btn.addEventListener("contextmenu", (e) => {
     e.preventDefault();
+    e.stopPropagation();
     const r = btn.getBoundingClientRect();
     send("OpenPopup", {
       kind: `tabctx:${btn._tab.id}`,
       anchor_x: Math.max(8, e.clientX),
       anchor_y: r.bottom + 2,
-      width: 230,
-      height: 236,
+      width: 266,
+      height: 460,
     });
   });
   return { btn, fav };
@@ -163,10 +180,36 @@ function createVtabEntry(tab) {
   item.className = "vtab";
   item.draggable = true;
 
-  item.addEventListener("dragstart", () => { dragTabId = item._tab.id; });
-  item.addEventListener("dragover", (e) => e.preventDefault());
+  const clearDropClasses = () => {
+    item.classList.remove("drag-over-top", "drag-over-bottom");
+  };
+  item.addEventListener("dragstart", (e) => {
+    dragTabId = item._tab.id;
+    item.classList.add("dragging");
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", String(item._tab.id));
+    }
+  });
+  item.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    if (dragTabId === null || dragTabId === item._tab.id) return;
+    const rect = item.getBoundingClientRect();
+    const isTop = e.clientY < rect.top + rect.height / 2;
+    item.classList.toggle("drag-over-top", isTop);
+    item.classList.toggle("drag-over-bottom", !isTop);
+  });
+  item.addEventListener("dragleave", clearDropClasses);
+  item.addEventListener("dragend", () => {
+    dragTabId = null;
+    item.classList.remove("dragging");
+    dom.vtabsList.querySelectorAll(".drag-over-top, .drag-over-bottom").forEach((elNode) => {
+      elNode.classList.remove("drag-over-top", "drag-over-bottom");
+    });
+  });
   item.addEventListener("drop", (e) => {
     e.preventDefault();
+    clearDropClasses();
     if (dragTabId !== null && dragTabId !== item._tab.id) {
       send("ReorderTab", { tab_id: dragTabId, to_index: item._globalIdx });
     }
@@ -180,13 +223,14 @@ function createVtabEntry(tab) {
   });
   item.addEventListener("contextmenu", (e) => {
     e.preventDefault();
+    e.stopPropagation();
     const r = item.getBoundingClientRect();
     send("OpenPopup", {
       kind: `tabctx:${item._tab.id}`,
       anchor_x: Math.max(8, e.clientX),
       anchor_y: r.bottom + 2,
-      width: 230,
-      height: 236,
+      width: 266,
+      height: 460,
     });
   });
 
@@ -195,8 +239,11 @@ function createVtabEntry(tab) {
   mainBtn.className = "vtab-main";
   mainBtn.addEventListener("click", () => send("SwitchTab", { tab_id: item._tab.id }));
   mainBtn.addEventListener("keydown", (e) => {
-    const btns = Array.from(dom.vtabsList.querySelectorAll(".vtab-main"));
+    const btns = Array.from(dom.vtabsList.querySelectorAll(".vtab-main")).filter(
+      (b) => !b.closest(".vtab-group.collapsed")
+    );
     const curIdx = btns.indexOf(mainBtn);
+    if (curIdx < 0 || btns.length === 0) return;
     let nextBtn = null;
     if (e.key === "ArrowDown") nextBtn = btns[(curIdx + 1) % btns.length];
     else if (e.key === "ArrowUp") nextBtn = btns[(curIdx - 1 + btns.length) % btns.length];
@@ -261,6 +308,13 @@ function renderWorkspaceChrome(s) {
     const wsTabCount = (s.tabs || []).filter((x) => !x.is_pinned && (x.workspace_id || "default") === activeWsId).length;
     dom.wsTabCount.textContent = String(wsTabCount);
   }
+
+  const wsStripSig =
+    (s.active_workspace_id || "default") + "::" +
+    workspaces.map((w) => `${w.id}|${w.name}|${w.icon}|${w.color}|${w.isolated ? 1 : 0}`).join(",") + "::" +
+    (s.settings?.language || "en");
+  if (wsStripSig === lastWsStripSig) return;
+  lastWsStripSig = wsStripSig;
 
   dom.wsStrip.innerHTML = "";
   const frag = document.createDocumentFragment();
@@ -548,7 +602,7 @@ function renderZenMediaBar(s) {
     zmDom.playKey = playKey;
     zmDom.playBtn.innerHTML = chosen.is_playing ? ICONS.pause : ICONS.play;
   }
-  const playTip = chosen.is_playing ? t("mediaPausedBadge") : t("mediaPlayingBadge");
+  const playTip = chosen.is_playing ? t("mediaPauseAction") : t("mediaPlayAction");
   if (zmDom.playBtn.title !== playTip) {
     zmDom.playBtn.title = playTip;
     zmDom.playBtn.setAttribute("aria-label", playTip);
@@ -634,8 +688,9 @@ function renderSidebar(s, lang) {
 
   const essentials = dom.essentialsGrid;
   const list = dom.vtabsList;
-  const hadFocusInList = list.contains(document.activeElement);
-  const hadFocusInEss = essentials.contains(document.activeElement);
+  const activeElBefore = document.activeElement;
+  const hadFocusInList = list.contains(activeElBefore);
+  const hadFocusInEss = essentials.contains(activeElBefore);
 
   const activeWsId = s.active_workspace_id || "default";
   const pinned = s.tabs.filter((x) => x.is_pinned);
@@ -796,7 +851,9 @@ function renderSidebar(s, lang) {
           collapsedGroups.delete(gk);
           saveCollapsedGroups();
         }
-        box.wrap.classList.toggle("collapsed", collapsedGroups.has(gk));
+        const isCollapsed = collapsedGroups.has(gk);
+        box.wrap.classList.toggle("collapsed", isCollapsed);
+        box.header.setAttribute("aria-expanded", String(!isCollapsed));
         arr = [];
         groupBuckets.set(gk, arr);
         desiredList.push(box.wrap);
@@ -812,9 +869,9 @@ function renderSidebar(s, lang) {
   }
   syncOrder(list, desiredList);
 
-  if (hadFocusInList) {
+  if (hadFocusInList && !list.contains(document.activeElement)) {
     list.querySelector('.vtab-main[aria-current="page"]')?.focus();
-  } else if (hadFocusInEss) {
+  } else if (hadFocusInEss && !essentials.contains(document.activeElement)) {
     essentials.querySelector('.essential-tile[aria-current="page"]')?.focus();
   }
   knownTabIds = new Set(s.tabs.map((x) => x.id));
@@ -825,6 +882,19 @@ dom.vtabsList?.addEventListener("dblclick", (e) => {
   if (e.target === dom.vtabsList) {
     send("NewTab", { url: null, private: false });
   }
+});
+
+document.querySelector(".sidebar-scroll")?.addEventListener("contextmenu", (e) => {
+  if (e.target.closest(".vtab, .essential-tile, .vtab-group-header, .ws-header-btn")) return;
+  e.preventDefault();
+  e.stopPropagation();
+  send("OpenPopup", {
+    kind: "sidebarctx",
+    anchor_x: Math.max(8, e.clientX),
+    anchor_y: Math.max(8, e.clientY),
+    width: 264,
+    height: 325,
+  });
 });
 
 send("ShellReady");

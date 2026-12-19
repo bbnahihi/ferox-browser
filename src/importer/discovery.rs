@@ -768,7 +768,18 @@ pub(super) fn discover_gecko_profiles(root_dir: &Path) -> Vec<DiscoveredProfile>
     for ini in parse_gecko_profiles_ini(root_dir) {
         let rel_normalized = ini.path.replace('/', r"\");
         let prof_dir = if ini.is_relative {
-            root_dir.join(rel_normalized)
+            let rel_path = Path::new(&rel_normalized);
+            if rel_path.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            }) {
+                continue;
+            }
+            root_dir.join(rel_path)
         } else {
             PathBuf::from(rel_normalized)
         };

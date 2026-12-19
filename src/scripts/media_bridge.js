@@ -8,6 +8,13 @@
   const feroxPostMsg = (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
     ? window.chrome.webview.postMessage.bind(window.chrome.webview)
     : null;
+  const safePost = (fields) => {
+    if (!feroxPostMsg) return;
+    const obj = Object.create(null);
+    const keys = Object.keys(fields);
+    for (let i = 0; i < keys.length; i++) obj[keys[i]] = fields[keys[i]];
+    feroxPostMsg(obj);
+  };
   const nativeWindowOpen = typeof window.open === 'function' ? window.open.bind(window) : null;
 
   let lastActiveEl = null;
@@ -397,7 +404,7 @@
   function postMp(act) {
     try {
       if (mpNonce && feroxPostMsg) {
-        feroxPostMsg({ ferox_mp_nonce: mpNonce, act: String(act) });
+        safePost({ ferox_mp_nonce: mpNonce, ferox_token: FEROX_BRIDGE_TOKEN, act: String(act) });
       }
     } catch(_) {}
   }
@@ -1413,7 +1420,12 @@
               };
               mirrorVid.onplaying = hidePosterWhenLive;
               mirrorVid.onloadeddata = hidePosterWhenLive;
-              srcVid.onpause = showPosterOnPause;
+              srcVid.addEventListener('pause', showPosterOnPause);
+              const prevCleanup = mpPageCleanup;
+              mpPageCleanup = () => {
+                try { srcVid.removeEventListener('pause', showPosterOnPause); } catch(_) {}
+                if (typeof prevCleanup === 'function') prevCleanup();
+              };
               const p = mirrorVid.play();
               if (p && typeof p.catch === 'function') p.catch(() => {});
               return true;
@@ -1834,9 +1846,7 @@
       }
       hideHoverPipButton();
       try {
-        if (feroxPostMsg) {
-          feroxPostMsg({ __feroxOpenMiniplayer: true, ferox_token: FEROX_BRIDGE_TOKEN });
-        }
+        safePost({ __feroxOpenMiniplayer: true, ferox_token: FEROX_BRIDGE_TOKEN });
       } catch(_) {}
     });
 

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -44,7 +45,7 @@ const BUILTIN_LISTS: &[BuiltinListDef] = &[
     BuiltinListDef {
         id: "easylist",
         name: "EasyList",
-        description: "Bộ lọc quảng cáo quốc tế chuẩn (banner, popup, video ads)",
+        description: "Primary international ad-blocking filter list (banners, popups, video ads)",
         url: "https://easylist.to/easylist/easylist.txt",
         default_enabled: true,
         is_threat: false,
@@ -52,7 +53,7 @@ const BUILTIN_LISTS: &[BuiltinListDef] = &[
     BuiltinListDef {
         id: "easyprivacy",
         name: "EasyPrivacy",
-        description: "Chặn trình theo dõi, analytics, telemetry bên thứ ba",
+        description: "Blocks third-party trackers, analytics, and telemetry beacons",
         url: "https://easylist.to/easylist/easyprivacy.txt",
         default_enabled: true,
         is_threat: false,
@@ -60,7 +61,7 @@ const BUILTIN_LISTS: &[BuiltinListDef] = &[
     BuiltinListDef {
         id: "peterlowe",
         name: "Peter Lowe's Ad & Tracking List",
-        description: "Danh sách tên miền quảng cáo & theo dõi nhẹ, độ chính xác cao",
+        description: "Lightweight, high-accuracy ad and tracking server blocklist",
         url: "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext",
         default_enabled: true,
         is_threat: false,
@@ -68,15 +69,15 @@ const BUILTIN_LISTS: &[BuiltinListDef] = &[
     BuiltinListDef {
         id: "ublock_quick_fixes",
         name: "uBlock Origin — Quick Fixes (YouTube & Anti-Adblock)",
-        description: "Bộ lọc cập nhật nhanh chuyên trị quảng cáo YouTube & popup chặn trình chặn quảng cáo",
+        description: "Rapidly updated fixes for YouTube ads and anti-adblock overlays",
         url: "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt",
         default_enabled: true,
         is_threat: false,
     },
     BuiltinListDef {
         id: "easylist_cookie",
-        name: "EasyList Cookie (Chặn thông báo Cookie)",
-        description: "Tự động ẩn popup xin chấp nhận Cookie / GDPR trên các trang web",
+        name: "EasyList Cookie (Cookie Banner Blocker)",
+        description: "Automatically hides Cookie / GDPR consent banners across websites",
         url: "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
         default_enabled: true,
         is_threat: false,
@@ -84,7 +85,7 @@ const BUILTIN_LISTS: &[BuiltinListDef] = &[
     BuiltinListDef {
         id: "urlhaus_malware",
         name: "URLHaus Malware Filter",
-        description: "Chặn tên miền phát tán mã độc (abuse.ch URLHaus)",
+        description: "Blocks domains distributing malware (abuse.ch URLHaus)",
         url: "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-online.txt",
         default_enabled: true,
         is_threat: true,
@@ -92,7 +93,7 @@ const BUILTIN_LISTS: &[BuiltinListDef] = &[
     BuiltinListDef {
         id: "phishing_army",
         name: "Phishing Army Blocklist",
-        description: "Chặn trang web lừa đảo đánh cắp tài khoản",
+        description: "Blocks known credential-stealing and phishing websites",
         url: "https://phishing.army/download/phishing_army_blocklist.txt",
         default_enabled: true,
         is_threat: true,
@@ -100,7 +101,7 @@ const BUILTIN_LISTS: &[BuiltinListDef] = &[
     BuiltinListDef {
         id: "ublock_badware",
         name: "uBlock Origin — Badware Risks",
-        description: "Cảnh báo trang chứa phần mềm nguy hiểm & đào coin",
+        description: "Protects against badware, scams, and cryptojacking sites",
         url: "https://ublockorigin.github.io/uAssets/filters/badware.txt",
         default_enabled: true,
         is_threat: true,
@@ -247,6 +248,15 @@ impl AdblockEngine {
             .any(|l| self.list_cache_path(&l.id).exists())
     }
 
+    pub fn has_stale_lists(&self, max_age_secs: i64) -> bool {
+        let now = Utc::now().timestamp();
+        self.filter_lists.iter().filter(|l| l.enabled).any(|l| {
+            !self.list_cache_path(&l.id).exists()
+                || l.updated_at <= 0
+                || now.saturating_sub(l.updated_at) > max_age_secs
+        })
+    }
+
     fn list_cache_path(&self, id: &str) -> PathBuf {
         self.cache_dir.join(format!("{}.txt", id))
     }
@@ -304,6 +314,15 @@ impl AdblockEngine {
         } else {
             self.whitelist.remove(&clean);
         }
+        self.clear_cosmetic_cache();
+    }
+
+    pub fn replace_whitelist(&mut self, hosts: &[String]) {
+        self.whitelist = hosts
+            .iter()
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect();
         self.clear_cosmetic_cache();
     }
 
@@ -484,6 +503,12 @@ impl AdblockEngine {
         None
     }
 
+    pub fn record_blocked_count_only(&self, tab_id: u64) {
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
+        stats.total_blocked += 1;
+        *stats.tab_blocked.entry(tab_id).or_insert(0) += 1;
+    }
+
     pub fn record_blocked(
         &self,
         tab_id: u64,
@@ -551,19 +576,34 @@ impl AdblockEngine {
         let computed = if resources.hide_selectors.is_empty() {
             None
         } else {
-            let mut selectors: Vec<&str> = resources
-                .hide_selectors
-                .iter()
-                .map(|s| s.as_str())
-                .collect();
-            selectors.sort_unstable();
+            let mut std_selectors: Vec<&str> = Vec::new();
+            let mut pseudo_el_selectors: Vec<&str> = Vec::new();
+            for raw in &resources.hide_selectors {
+                let s = raw.trim();
+                if s.is_empty() || !is_safe_standard_css_selector(s) {
+                    continue;
+                }
+                if s.contains("::") {
+                    pseudo_el_selectors.push(s);
+                } else {
+                    std_selectors.push(s);
+                }
+            }
+            std_selectors.sort_unstable();
+            pseudo_el_selectors.sort_unstable();
 
             let mut css = String::new();
-            for chunk in selectors.chunks(200) {
+            // Forgiving `:is(...)` ensures one unsupported selector never drops siblings.
+            for chunk in std_selectors.chunks(100) {
+                css.push_str(":is(");
                 css.push_str(&chunk.join(", "));
+                css.push_str(") { display: none !important; }\n");
+            }
+            for sel in pseudo_el_selectors {
+                css.push_str(sel);
                 css.push_str(" { display: none !important; }\n");
             }
-            Some(css)
+            if css.is_empty() { None } else { Some(css) }
         };
 
         if let Ok(mut cache) = self.cosmetic_cache.lock() {
@@ -657,12 +697,38 @@ fn fnv1a_hex(chunks: &[&[u8]]) -> String {
     format!("{:016x}", h)
 }
 
+fn is_safe_standard_css_selector(sel: &str) -> bool {
+    if sel.contains('\n') || sel.contains('\r') || sel.contains('{') || sel.contains('}') {
+        return false;
+    }
+    let lower = sel.to_ascii_lowercase();
+    for bad in [
+        ":has-text(",
+        ":-abp-",
+        ":xpath(",
+        ":upward(",
+        ":matches-css",
+        ":matches-path(",
+        ":min-text-length(",
+        ":watch-attr(",
+        ":remove(",
+        ":style(",
+        ":others(",
+        "+js(",
+    ] {
+        if lower.contains(bad) {
+            return false;
+        }
+    }
+    true
+}
+
 fn compute_snapshot_signature(
     cache_dir: &Path,
     filter_lists: &[(String, bool)],
     custom_rules: &[String],
 ) -> String {
-    let mut sig = String::from("v4|");
+    let mut sig = String::from("v5|");
     sig.push_str(&fnv1a_hex(&[
         DEFAULT_FILTERS.as_bytes(),
         DEFAULT_THREAT_FILTERS.as_bytes(),
@@ -688,10 +754,8 @@ fn compute_snapshot_signature(
         }
     }
     sig.push('|');
-    for r in custom_rules {
-        sig.push_str(r);
-        sig.push('\n');
-    }
+    let custom_chunks: Vec<&[u8]> = custom_rules.iter().map(|r| r.as_bytes()).collect();
+    sig.push_str(&fnv1a_hex(&custom_chunks));
     sig
 }
 
@@ -779,6 +843,18 @@ pub fn compile_engine_off_thread(inputs: RebuildInputs) -> CompiledEngine {
     }
 }
 
+const MAX_FILTER_LIST_BYTES: u64 = 32 * 1024 * 1024;
+
+fn looks_like_html_error_page(text: &str) -> bool {
+    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+    let prefix: String = trimmed.chars().take(64).collect();
+    let lower = prefix.to_ascii_lowercase();
+    lower.starts_with("<!doctype html")
+        || lower.starts_with("<html")
+        || lower.starts_with("<head")
+        || lower.starts_with("<?xml")
+}
+
 pub fn download_filter_lists(targets: Vec<(String, String, PathBuf)>) -> Vec<(String, usize, i64)> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
@@ -792,17 +868,29 @@ pub fn download_filter_lists(targets: Vec<(String, String, PathBuf)>) -> Vec<(St
             .set("User-Agent", USER_AGENT_BROWSER)
             .call()
         {
-            Ok(r) => r,
-            Err(_) => continue,
+            Ok(r) if (200..300).contains(&r.status()) => r,
+            _ => continue,
         };
-        let text = match resp.into_string() {
-            Ok(t) => t,
-            Err(_) => continue,
-        };
-        if text.trim().is_empty() {
+        let mut buf = Vec::new();
+        if resp
+            .into_reader()
+            .take(MAX_FILTER_LIST_BYTES + 1)
+            .read_to_end(&mut buf)
+            .is_err()
+        {
+            continue;
+        }
+        if buf.is_empty() || (buf.len() as u64) > MAX_FILTER_LIST_BYTES {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&buf);
+        if text.trim().is_empty() || looks_like_html_error_page(&text) {
             continue;
         }
         let count = count_effective_rules_str(&text);
+        if count == 0 {
+            continue;
+        }
         if write_atomic(&dest, text.as_bytes()).is_ok() {
             results.push((id, count, Utc::now().timestamp()));
         }
@@ -1071,6 +1159,32 @@ mod tests {
         assert!(engine
             .check_popup_target("https://popads.net/pop?id=123", "https://example.com/watch")
             .is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_snapshot_signature_single_line_with_custom_rules() {
+        let dir = temp_cache_dir("sig_custom");
+        let _ = std::fs::remove_dir_all(&dir);
+        let rules = vec![
+            CustomRuleItem {
+                id: 1,
+                rule: "||ads1.example^".into(),
+            },
+            CustomRuleItem {
+                id: 2,
+                rule: "||ads2.example^".into(),
+            },
+        ];
+        let first = AdblockEngine::new(dir.clone(), true, true, vec![], rules.clone(), vec![], 0);
+        let sig_text = std::fs::read_to_string(dir.join("engine.sig")).unwrap();
+        assert_eq!(sig_text.lines().count(), 2, "engine.sig must always have exactly 2 lines");
+        let second = AdblockEngine::new(dir.clone(), true, true, vec![], rules, vec![], 0);
+        assert_eq!(second.compiled_rules_count, first.compiled_rules_count);
+        assert!(!is_safe_standard_css_selector("div:has-text(Sponsored)"));
+        assert!(is_safe_standard_css_selector("div.ad-banner"));
+        assert!(looks_like_html_error_page("  <!DOCTYPE html><html><body>502</body></html>"));
+        assert!(!looks_like_html_error_page("[Adblock Plus 2.0]\n||ads.example^"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

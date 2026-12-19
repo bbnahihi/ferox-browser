@@ -8,7 +8,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -36,7 +36,7 @@ pub enum StartupInstance {
     ForwardedToExisting,
 }
 
-fn normalize_local_file_url(path: &Path) -> Option<String> {
+pub fn normalize_local_file_url(path: &Path) -> Option<String> {
     let canonical = std::fs::canonicalize(path).ok()?;
     let raw = canonical.to_string_lossy();
     let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
@@ -47,12 +47,14 @@ fn normalize_local_file_url(path: &Path) -> Option<String> {
 pub struct CliArgs {
     pub dev_mode: bool,
     pub new_window: bool,
+    pub private: bool,
     pub urls: Vec<String>,
 }
 
 pub fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> CliArgs {
     let mut dev_mode = false;
     let mut new_window = false;
+    let mut private = false;
     let mut urls = Vec::new();
     for raw in args {
         let trimmed = raw.trim().trim_matches('"').trim();
@@ -69,6 +71,10 @@ pub fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> CliArgs {
         }
         if trimmed.eq_ignore_ascii_case("--new-window") {
             new_window = true;
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("--private") || trimmed.eq_ignore_ascii_case("--incognito") {
+            private = true;
             continue;
         }
         if trimmed.starts_with('-') {
@@ -93,16 +99,20 @@ pub fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> CliArgs {
     CliArgs {
         dev_mode,
         new_window,
+        private,
         urls,
     }
 }
 
-pub fn spawn_new_window(urls: &[String], dev_mode: bool) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("Không tìm thấy tệp thực thi: {}", e))?;
+pub fn spawn_new_window_opts(urls: &[String], dev_mode: bool, private: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Could not find executable: {}", e))?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--new-window");
     if dev_mode {
         cmd.arg("--dev");
+    }
+    if private {
+        cmd.arg("--private");
     }
     for u in urls {
         if !u.trim().is_empty() {
@@ -111,7 +121,11 @@ pub fn spawn_new_window(urls: &[String], dev_mode: bool) -> Result<(), String> {
     }
     cmd.spawn()
         .map(|_| ())
-        .map_err(|e| format!("Không thể mở cửa sổ mới: {}", e))
+        .map_err(|e| format!("Could not open new window: {}", e))
+}
+
+pub fn spawn_new_window(urls: &[String], dev_mode: bool) -> Result<(), String> {
+    spawn_new_window_opts(urls, dev_mode, false)
 }
 
 #[cfg(test)]
@@ -218,13 +232,13 @@ fn write_reg_sz(subkey: &str, value_name: Option<&str>, data: &str) -> Result<()
     Ok(())
 }
 
-pub fn is_registered_browser() -> bool {
+fn check_registered_in_root(root: HKEY) -> bool {
     let subkey_w = HSTRING::from(r"Software\RegisteredApplications");
     let val_w = HSTRING::from("FeroxBrowser");
     let mut hkey = HKEY::default();
     let open_err = unsafe {
         RegOpenKeyExW(
-            HKEY_CURRENT_USER,
+            root,
             PCWSTR(subkey_w.as_ptr()),
             None,
             KEY_READ,
@@ -242,6 +256,10 @@ pub fn is_registered_browser() -> bool {
         let _ = RegCloseKey(hkey);
     }
     query_err == ERROR_SUCCESS && size > 2
+}
+
+pub fn is_registered_browser() -> bool {
+    check_registered_in_root(HKEY_CURRENT_USER) || check_registered_in_root(HKEY_LOCAL_MACHINE)
 }
 
 pub fn register_default_browser() -> Result<(), String> {
@@ -273,7 +291,7 @@ pub fn register_default_browser() -> Result<(), String> {
     write_reg_sz(
         caps,
         Some("ApplicationDescription"),
-        "Trình duyệt web Ferox viết bằng Rust với AdBlock tích hợp",
+        "Lightweight Chromium (WebView2) web browser in Rust with native AdBlock",
     )?;
     write_reg_sz(caps, Some("ApplicationIcon"), &icon_val)?;
 
@@ -349,6 +367,7 @@ mod tests {
             CliArgs {
                 dev_mode: true,
                 new_window: false,
+                private: false,
                 urls: vec![
                     "https://example.com".to_string(),
                     "ferox://settings".to_string(),
@@ -358,10 +377,12 @@ mod tests {
 
         let parsed_win = parse_cli_args(vec![
             "--new-window".to_string(),
+            "--private".to_string(),
             "--dev".to_string(),
             "https://example.org".to_string(),
         ]);
         assert!(parsed_win.new_window);
+        assert!(parsed_win.private);
         assert!(parsed_win.dev_mode);
         assert_eq!(parsed_win.urls, vec!["https://example.org".to_string()]);
 

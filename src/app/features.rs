@@ -3,20 +3,24 @@ use std::sync::atomic::Ordering;
 use crate::adblock_engine::{compile_engine_off_thread, download_filter_lists};
 use crate::events::BgEvent;
 use crate::extensions::build_extension_info;
-use crate::importer::{detect_installed_browsers, import_from_detected_browser, BrowserEngineKind};
+use crate::importer::{
+    detect_installed_browsers, import_from_detected_browser, BrowserEngineKind, DetectedBrowser,
+};
 use crate::ipc::{
-    BrowserStateSnapshot, DetectedBrowserInfo, HostEvent, PendingPasswordPrompt, SavedPasswordItem,
-    SiteCredentialSummary, SitePermissionItem, TabSummary,
+    BrowserStateSnapshot, DetectedBrowserInfo, HostEvent, PendingPasswordPrompt,
+    RecentlyClosedTabItem, SavedPasswordItem, SiteCredentialSummary, SitePermissionItem,
+    TabSummary,
 };
 use crate::security::{build_privacy_shield_script, decrypt_secret_dpapi};
 use crate::sync::sync_with_folder;
 use crate::urls::{internal_page_name, to_display_url, to_real_url, INTERNAL_PAGES};
-use crate::util::{extract_host, PERMISSION_KINDS};
+use crate::util::{extract_host, is_http_url, PERMISSION_KINDS};
 use crate::webview::{
     add_document_created_script, allow_tab_internal_nav, apply_tab_security_settings,
-    clear_browsing_data, close_controller, execute_script, go_back, go_forward, hard_reload,
-    navigate, open_devtools, post_json, reload, remove_document_created_script, set_muted,
-    set_zoom_factor, show_system_print_ui, stop, url_origin, TabScriptKind,
+    build_find_in_page_script, clear_browsing_data, close_controller, execute_find_in_page,
+    execute_script, go_back, go_forward, hard_reload, move_focus_programmatic, navigate,
+    open_devtools, post_json, reload, remove_document_created_script, set_controller_visible,
+    set_muted, set_zoom_factor, show_system_print_ui, stop, url_origin, TabScriptKind,
 };
 use crate::window::{clear_clipboard_if_matches, copy_text_to_clipboard};
 use crate::youtube_adblock::YOUTUBE_ADBLOCK_SCRIPT;
@@ -26,7 +30,11 @@ use super::BrowserApp;
 impl BrowserApp {
     pub(super) fn should_enable_youtube_adblock(&self) -> bool {
         self.settings.adblock_enabled
-            && !self.adblock.read().unwrap().is_host_whitelisted("youtube.com")
+            && !self
+                .adblock
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_host_whitelisted("youtube.com")
     }
 
     pub(super) fn should_enable_privacy_script(&self) -> bool {
@@ -65,7 +73,10 @@ impl BrowserApp {
     }
 
     pub(super) fn sync_tab_security_settings(&self) {
-        let perms = self.site_permissions.read().unwrap();
+        let perms = self
+            .site_permissions
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
         for t in &self.tabs {
             if let Some(wv) = &t.webview {
                 let origin = url_origin(&t.url);
@@ -120,14 +131,24 @@ impl BrowserApp {
         if self.is_locked {
             return;
         }
+        self.is_locked = true;
         self.clear_saved_password_clipboard();
-        self.close_popup();
+        self.dismiss_all_pending_dialogs();
+        self.dismiss_floating_overlays();
+        self.close_popup_with_opts(true, false);
         self.close_glance();
         if self.miniplayer_tab_id.is_some() {
             self.exit_miniplayer(true, false);
         }
-        self.is_locked = true;
+        for t in &self.tabs {
+            t.set_visible_cached(false);
+        }
+        if let Some(ctrl) = &self.side_panel_ctrl {
+            set_controller_visible(ctrl, false);
+        }
         self.window.set_lock_screen(true);
+        set_controller_visible(&self.shell_ctrl, true);
+        move_focus_programmatic(&self.shell_ctrl);
         self.mark_shell_dirty();
         self.flush_ui_updates();
     }
@@ -137,7 +158,17 @@ impl BrowserApp {
             return;
         }
         self.is_locked = false;
+        self.pin_failed_attempts = 0;
+        self.pin_locked_until = None;
         self.window.set_lock_screen(false);
+        let visible_pair = self.active_split_pair();
+        for t in &self.tabs {
+            if Self::tab_matches_visible(t.id, self.active_tab_id, visible_pair)
+                && !(self.miniplayer_reparented && self.miniplayer_tab_id == Some(t.id))
+            {
+                t.set_visible_cached(true);
+            }
+        }
         self.update_layout();
         self.mark_shell_dirty();
         self.flush_ui_updates();
@@ -148,21 +179,40 @@ impl BrowserApp {
     }
 
     pub(super) fn burn_session(&mut self) {
+        self.dismiss_all_pending_dialogs();
+        self.clear_saved_password_clipboard();
+        self.pending_password_save = None;
         if self.miniplayer_tab_id.is_some() {
             self.exit_miniplayer(true, false);
         }
         self.close_glance();
         self.close_side_panel();
         self.split_pair = None;
-        self.closed_tabs.clear();
+        let _ = self.storage.clear_closed_tabs();
         for mut t in self.tabs.drain(..) {
             if let Some(ctrl) = t.controller.take() {
                 close_controller(ctrl);
             }
         }
+        {
+            let mut sec = self
+                .security_state
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            sec.pending_https_upgrades.clear();
+            sec.allowed_internal_nav.clear();
+            sec.last_top_nav_url.clear();
+            sec.https_exceptions.clear();
+            sec.threat_bypass_hosts.clear();
+            sec.cert_bypass_hosts.clear();
+            sec.popup_allowed_hosts.clear();
+        }
+        self.favicon_cache.clear();
+        self.shell_dirty_favicons = true;
         self.active_tab_id = 0;
         self.clear_downloads_list();
         let _ = self.storage.clear_history();
+        let _ = self.storage.clear_favicons();
         let _ = self.storage.clear_session_tabs();
         if let Some(p7) = &self.profile7 {
             clear_browsing_data(p7, true, true, true, self.tx.clone());
@@ -221,6 +271,14 @@ impl BrowserApp {
 
     pub(super) fn toggle_fullscreen_mode(&mut self) {
         self.dismiss_floating_overlays();
+        if self.html_fullscreen {
+            if let Some(wv) = self.active_tab_webview() {
+                execute_script(
+                    wv,
+                    "if (document.fullscreenElement && document.exitFullscreen) { document.exitFullscreen().catch(()=>{}); }",
+                );
+            }
+        }
         self.html_fullscreen = false;
         self.window.toggle_fullscreen();
         self.update_layout();
@@ -479,7 +537,8 @@ impl BrowserApp {
             .tabs
             .iter()
             .filter(|t| {
-                (t.is_pinned || t.workspace_id == ws_id)
+                !t.is_private
+                    && (t.is_pinned || t.workspace_id == ws_id)
                     && (t.url.starts_with("http://") || t.url.starts_with("https://"))
                     && !existing_urls.contains(&t.url)
             })
@@ -532,14 +591,70 @@ impl BrowserApp {
     }
 
     pub(super) fn set_zoom(&mut self, zoom: f64) {
-        let rounded = (zoom * 100.0).round() / 100.0;
+        let rounded = (zoom.clamp(0.25, 3.0) * 100.0).round() / 100.0;
+        let mut persist_host = None;
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == self.active_tab_id) {
             t.zoom_factor = rounded;
             if let Some(ctrl) = &t.controller {
                 set_zoom_factor(ctrl, rounded);
             }
+            if !t.is_private && is_http_url(&t.url) {
+                let h = extract_host(&t.url);
+                if !h.is_empty() {
+                    persist_host = Some(h);
+                }
+            }
+        }
+        if let Some(host) = persist_host {
+            if (rounded - 1.0).abs() < 0.005 {
+                self.site_zooms.remove(&host);
+            } else {
+                self.site_zooms.insert(host.clone(), rounded);
+            }
+            let _ = self.storage.set_site_zoom(&host, rounded);
         }
         self.mark_shell_dirty();
+    }
+
+    pub(super) fn run_find_in_page(&mut self, query: String, forward: bool, match_case: bool) {
+        self.last_find_query = query.clone();
+        self.last_find_match_case = match_case;
+        if query.trim().is_empty() {
+            self.send_chrome_event(&HostEvent::FindResult {
+                query,
+                found: true,
+                active_match: 0,
+                total_matches: 0,
+            });
+            return;
+        }
+        if let Some(tab) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
+            if let Some(wv) = &tab.webview {
+                if let Some(js) = build_find_in_page_script(&query, forward, match_case) {
+                    execute_find_in_page(wv, &js, query, self.tx.clone());
+                }
+            }
+        }
+    }
+
+    pub(super) fn refresh_saved_passwords_cache(&mut self) {
+        self.saved_passwords_cache = self.storage.list_saved_passwords();
+    }
+
+    pub(super) fn get_detected_browsers_cached(&self) -> Vec<DetectedBrowser> {
+        let mut guard = self.detected_browsers_cache.borrow_mut();
+        if let Some(cached) = guard.as_ref() {
+            return cached.clone();
+        }
+        let detected = detect_installed_browsers();
+        *guard = Some(detected.clone());
+        detected
+    }
+
+    pub(super) fn rescan_detected_browsers(&self) -> Vec<DetectedBrowser> {
+        let detected = detect_installed_browsers();
+        *self.detected_browsers_cache.borrow_mut() = Some(detected.clone());
+        detected
     }
 
     pub(super) fn open_devtools(&self) {
@@ -600,8 +715,11 @@ impl BrowserApp {
     }
 
     pub(super) fn build_state_snapshot(&self, force_all: bool) -> BrowserStateSnapshot {
-        let ab = self.adblock.read().unwrap();
-        let perms_for_tabs = self.site_permissions.read().unwrap();
+        let ab = self.adblock.read().unwrap_or_else(|e| e.into_inner());
+        let perms_for_tabs = self
+            .site_permissions
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
         let tabs: Vec<TabSummary> = self
             .tabs
             .iter()
@@ -661,16 +779,27 @@ impl BrowserApp {
         let origin = url_origin(active_url);
         let active_site_passwords: Vec<SiteCredentialSummary> =
             if !active_is_priv && !origin.is_empty() {
-                self.storage
-                    .list_saved_passwords_matching_origin(&origin)
-                    .into_iter()
-                    .map(|(p, exact)| SiteCredentialSummary {
-                        id: p.id,
-                        origin: p.origin,
-                        username: p.username,
-                        exact,
-                    })
-                    .collect()
+                let mut exact_list = Vec::new();
+                let mut same_site_list = Vec::new();
+                for p in &self.saved_passwords_cache {
+                    if p.origin == origin {
+                        exact_list.push(SiteCredentialSummary {
+                            id: p.id,
+                            origin: p.origin.clone(),
+                            username: p.username.clone(),
+                            exact: true,
+                        });
+                    } else if crate::security::can_autofill_origin(&origin, &p.origin) {
+                        same_site_list.push(SiteCredentialSummary {
+                            id: p.id,
+                            origin: p.origin.clone(),
+                            username: p.username.clone(),
+                            exact: false,
+                        });
+                    }
+                }
+                exact_list.extend(same_site_list);
+                exact_list
             } else {
                 Vec::new()
             };
@@ -687,7 +816,10 @@ impl BrowserApp {
         let current_is_bookmarked =
             !active_url.is_empty() && self.bookmarks_cache.iter().any(|b| b.url == active_url);
         let current_site_whitelisted = ab.is_host_whitelisted(&active_host);
-        let perms_map = self.site_permissions.read().unwrap();
+        let perms_map = self
+            .site_permissions
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
         let active_site_permissions = PERMISSION_KINDS
             .iter()
             .map(|&kind| SitePermissionItem {
@@ -781,7 +913,11 @@ impl BrowserApp {
     pub(super) fn spawn_adblock_rebuild(&mut self) {
         self.adblock_rebuild_gen = self.adblock_rebuild_gen.wrapping_add(1);
         let generation = self.adblock_rebuild_gen;
-        let inputs = self.adblock.read().unwrap().prepare_rebuild_inputs();
+        let inputs = self
+            .adblock
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .prepare_rebuild_inputs();
         let tx = self.bg_tx.clone();
         std::thread::spawn(move || {
             let compiled = compile_engine_off_thread(inputs);
@@ -815,8 +951,12 @@ impl BrowserApp {
         let ev = HostEvent::PageData {
             page: page.to_string(),
             settings: self.settings.clone(),
-            adblock: (page == "adblock" || page == "newtab")
-                .then(|| self.adblock.read().unwrap().snapshot(tab_id, &active_host)),
+            adblock: (page == "adblock" || page == "newtab").then(|| {
+                self.adblock
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .snapshot(tab_id, &active_host)
+            }),
             extensions: (page == "extensions").then(|| self.extensions_cache.clone()),
             history: (page == "history" || page == "newtab").then(|| {
                 if page == "newtab" {
@@ -825,6 +965,18 @@ impl BrowserApp {
                     self.storage.list_history(250)
                 }
             }),
+            recently_closed: (page == "history" || page == "newtab").then(|| {
+                self.storage
+                    .list_closed_tabs(15)
+                    .into_iter()
+                    .map(|c| RecentlyClosedTabItem {
+                        id: c.id,
+                        url: c.url,
+                        title: c.title,
+                        closed_at: c.closed_at,
+                    })
+                    .collect()
+            }),
             bookmarks: (page == "bookmarks" || page == "newtab" || page == "settings")
                 .then(|| self.bookmarks_cache.clone()),
             downloads: (page == "downloads").then(|| self.downloads.clone()),
@@ -832,7 +984,7 @@ impl BrowserApp {
                 .then(crate::os_integration::is_registered_browser),
             detected_browsers: (page == "bookmarks" || page == "history" || page == "settings")
                 .then(|| {
-                    detect_installed_browsers()
+                    self.get_detected_browsers_cached()
                         .into_iter()
                         .map(|b| DetectedBrowserInfo {
                             id: b.id,
@@ -858,16 +1010,15 @@ impl BrowserApp {
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             update_status: (page == "settings").then(|| self.update_status.clone()),
             passwords: (page == "passwords").then(|| {
-                self.storage
-                    .list_saved_passwords()
-                    .into_iter()
+                self.saved_passwords_cache
+                    .iter()
                     .map(|p| {
                         let host = extract_host(&p.origin);
                         SavedPasswordItem {
                             id: p.id,
-                            origin: p.origin,
+                            origin: p.origin.clone(),
                             host,
-                            username: p.username,
+                            username: p.username.clone(),
                             updated_at: p.updated_at,
                         }
                     })
@@ -908,7 +1059,7 @@ impl BrowserApp {
         if !want_bookmarks && !want_history {
             return;
         }
-        let detected = detect_installed_browsers();
+        let detected = self.get_detected_browsers_cached();
         let Some(browser) = detected.into_iter().find(|x| x.id == browser_id) else {
             self.send_toast(
                 self.tr(
@@ -1017,7 +1168,7 @@ impl BrowserApp {
 
     pub(super) fn start_filter_list_update(&mut self) {
         let targets = {
-            let mut ab = self.adblock.write().unwrap();
+            let mut ab = self.adblock.write().unwrap_or_else(|e| e.into_inner());
             if ab.is_updating {
                 return;
             }
@@ -1070,8 +1221,23 @@ impl BrowserApp {
         };
 
         let prev_bm_count = self.bookmarks_cache.len();
-        let prev_rule_count = self.storage.list_custom_rules().len();
-        let prev_wl_count = self.storage.list_whitelist().len();
+        let prev_rules: Vec<String> = self
+            .storage
+            .list_custom_rules()
+            .into_iter()
+            .map(|r| r.rule)
+            .collect();
+        let prev_wl = self.storage.list_whitelist();
+        let prev_adblock = self.settings.adblock_enabled;
+        let prev_cosmetic = self.settings.cosmetic_filtering;
+        let prev_gpc = self.settings.gpc_enabled;
+        let prev_fp = self.settings.anti_fingerprint.clone();
+        let prev_doh = (
+            self.settings.doh_mode.clone(),
+            self.settings.doh_provider.clone(),
+            self.settings.doh_custom_url.clone(),
+        );
+        let prev_theme = self.settings.theme.clone();
 
         match sync_with_folder(
             &self.storage,
@@ -1081,6 +1247,7 @@ impl BrowserApp {
         ) {
             Ok(summary) => {
                 self.refresh_bookmarks_cache();
+                self.refresh_saved_passwords_cache();
                 self.workspaces = self.storage.list_workspaces();
                 let panels = self.storage.list_web_panels().unwrap_or_default();
                 self.web_panels = panels
@@ -1093,22 +1260,66 @@ impl BrowserApp {
                     })
                     .collect();
                 self.shell_dirty_web_panels = true;
-                if self.storage.list_custom_rules().len() != prev_rule_count
-                    || self.storage.list_whitelist().len() != prev_wl_count
+
+                // Propagate synced settings into live runtime guards and engines
                 {
-                    let rules = self.storage.list_custom_rules();
-                    let wl = self.storage.list_whitelist();
-                    {
-                        let mut ab = self.adblock.write().unwrap();
-                        ab.set_custom_rules_no_rebuild(rules);
-                        for h in wl {
-                            ab.set_whitelisted(&h, true);
-                        }
+                    let mut sec = self.security_state.write().unwrap_or_else(|e| e.into_inner());
+                    sec.update_from_settings(&self.settings);
+                }
+                self.adblock_enabled_flag
+                    .store(self.settings.adblock_enabled, Ordering::Relaxed);
+                self.gpc_enabled_flag
+                    .store(self.settings.gpc_enabled, Ordering::Relaxed);
+                if prev_theme != self.settings.theme {
+                    self.window.set_window_theme(self.settings.theme == "light");
+                }
+                if prev_doh
+                    != (
+                        self.settings.doh_mode.clone(),
+                        self.settings.doh_provider.clone(),
+                        self.settings.doh_custom_url.clone(),
+                    )
+                {
+                    let _ = crate::security::apply_doh_to_local_state(
+                        &self.data_dir.join("profile"),
+                        &self.settings.doh_mode,
+                        &self.settings.doh_provider,
+                        &self.settings.doh_custom_url,
+                    );
+                }
+                if prev_gpc != self.settings.gpc_enabled || prev_fp != self.settings.anti_fingerprint {
+                    self.sync_privacy_scripts();
+                }
+
+                let new_rules_items = self.storage.list_custom_rules();
+                let new_rules: Vec<String> = new_rules_items.iter().map(|r| r.rule.clone()).collect();
+                let new_wl = self.storage.list_whitelist();
+                let rules_changed = new_rules != prev_rules;
+                let wl_changed = new_wl != prev_wl;
+                {
+                    let mut ab = self.adblock.write().unwrap_or_else(|e| e.into_inner());
+                    ab.set_enabled(self.settings.adblock_enabled);
+                    ab.set_cosmetic_enabled(self.settings.cosmetic_filtering);
+                    if wl_changed {
+                        ab.replace_whitelist(&new_wl);
                     }
+                    if rules_changed {
+                        ab.set_custom_rules_no_rebuild(new_rules_items);
+                    }
+                }
+                if rules_changed {
                     self.spawn_adblock_rebuild();
                 }
+                if prev_adblock != self.settings.adblock_enabled
+                    || prev_cosmetic != self.settings.cosmetic_filtering
+                    || wl_changed
+                {
+                    self.sync_youtube_adblock_scripts();
+                }
+                self.sync_tab_security_settings();
+
                 self.mark_shell_dirty();
-        if !silent || self.bookmarks_cache.len() != prev_bm_count || summary.merged_passwords > 0 {
+                if !silent || self.bookmarks_cache.len() != prev_bm_count || summary.merged_passwords > 0 {
                     if summary.merged_passwords > 0 {
                         self.sync_password_autofill_all_tabs();
                     }
@@ -1176,6 +1387,8 @@ impl BrowserApp {
             Vec::new()
         };
         let payload = serde_json::json!({
+            "__feroxHostPwCreds": true,
+            "ferox_host_token": tab.host_msg_token.as_ref(),
             "enabled": enabled,
             "origin": origin,
             "lang": self.settings.language,
@@ -1183,11 +1396,7 @@ impl BrowserApp {
             "items": items,
         });
         if let Ok(json) = serde_json::to_string(&payload) {
-            let script = format!(
-                "window.__feroxPwSetCredentials && window.__feroxPwSetCredentials({});",
-                json
-            );
-            execute_script(wv, &script);
+            post_json(wv, &json);
         }
     }
 

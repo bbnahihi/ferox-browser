@@ -10,6 +10,9 @@ let omniboxPopupOpen = false;
 let omniboxIsComposing = false;
 let omniboxLastWasDelete = false;
 let omniboxTypedQuery = "";
+let omniboxContextMenuPending = false;
+let omniboxCtxTimer = null;
+let savedOmniSelection = null;
 let matchCase = false;
 let lastLang = null;
 let lastBmSignature = "";
@@ -30,7 +33,17 @@ let prevShieldPaused = null;
 let prevLocked = false;
 let loadFinishTimer = null;
 let omniboxInputTimer = null;
+let omniboxBlurTimer = null;
 let findInputTimer = null;
+let prevUpdateKey = "";
+let prevWebstoreKey = "";
+let lastBmBarWidth = 0;
+let overflowBarItems = [];
+
+function cancelOmniboxBlurClose() {
+  clearTimeout(omniboxBlurTimer);
+  omniboxBlurTimer = null;
+}
 
 const el = (id) => document.getElementById(id);
 
@@ -258,6 +271,8 @@ function render(s) {
 
   applyLocalizedLabels(lang);
   const locked = Boolean(s.is_locked);
+  if (dom.shellChrome) dom.shellChrome.inert = locked;
+  if (dom.shellSidebar) dom.shellSidebar.inert = locked;
   if (dom.lockOverlay) {
     dom.lockOverlay.hidden = !locked;
     if (locked && !prevLocked) {
@@ -302,10 +317,14 @@ function renderToolbar(s, langChanged) {
 
   const pendingUpdVer = s.pending_update_version || "";
   if (dom.btnUpdateApp) {
+    const updKey = `${pendingUpdVer}|${s.settings.language}`;
     dom.btnUpdateApp.hidden = !pendingUpdVer;
-    if (pendingUpdVer) {
+    if (pendingUpdVer && updKey !== prevUpdateKey) {
       dom.btnUpdateApp.innerHTML = `${ICONS.download}<span>${esc(t("updatePillLabel", { v: pendingUpdVer }))}</span>`;
       dom.btnUpdateApp.title = t("restartToUpdate");
+      prevUpdateKey = updKey;
+    } else if (!pendingUpdVer) {
+      prevUpdateKey = "";
     }
   }
 
@@ -334,14 +353,22 @@ function renderToolbar(s, langChanged) {
       /^https:\/\/(?:chromewebstore\.google\.com\/detail\/|chrome\.google\.com\/webstore\/detail\/).*[\/=]([a-p]{32})(?:[/?#]|$)/i.test(active.url)
     );
     dom.btnInstallWebstore.hidden = !isWebstoreUrl;
-    if (isWebstoreUrl) {
+    const wsKey = isWebstoreUrl ? s.settings.language : "";
+    if (isWebstoreUrl && wsKey !== prevWebstoreKey) {
       dom.btnInstallWebstore.innerHTML = `${ICONS.puzzle}<span>${esc(t("webstoreOmniboxPill"))}</span>`;
       dom.btnInstallWebstore.title = t("webstoreInstallBtn");
+      prevWebstoreKey = wsKey;
+    } else if (!isWebstoreUrl) {
+      prevWebstoreKey = "";
     }
   }
   if (!active) return;
 
   const sameTab = active.id === prevActiveTabId;
+  if (!sameTab && dom.findStatus) {
+    dom.findStatus.textContent = "";
+    dom.findStatus.classList.remove("miss");
+  }
   const bar = dom.loadProgress;
   if (bar) {
     if (active.is_loading) {
@@ -378,7 +405,7 @@ function renderToolbar(s, langChanged) {
 
   const hasWarn = Boolean(active.is_spoof_warning || active.cert_error);
   const blockedPopupsCount = Array.isArray(active.blocked_popups) ? active.blocked_popups.length : 0;
-  const lockKey = hasWarn
+  const baseLockKey = hasWarn
     ? "danger"
     : active.is_private
       ? "private"
@@ -387,23 +414,27 @@ function renderToolbar(s, langChanged) {
         : active.url.startsWith("ferox://")
           ? "internal"
           : "info";
+  const lockKey = `${baseLockKey}:${blockedPopupsCount}`;
   if (prevLockKey !== lockKey) {
     const lock = dom.omniboxLock;
     lock.className = "omnibox-lock";
-    if (lockKey === "danger") {
-      lock.innerHTML = ICONS.alert;
+    let iconSvg = ICONS.info;
+    if (baseLockKey === "danger") {
+      iconSvg = ICONS.alert;
       lock.classList.add("danger");
-    } else if (lockKey === "private") {
-      lock.innerHTML = ICONS.incognito;
+    } else if (baseLockKey === "private") {
+      iconSvg = ICONS.incognito;
       lock.classList.add("private");
-    } else if (lockKey === "https") {
-      lock.innerHTML = ICONS.lock;
+    } else if (baseLockKey === "https") {
+      iconSvg = ICONS.lock;
       lock.classList.add("https");
-    } else if (lockKey === "internal") {
-      lock.innerHTML = ICONS.bolt;
-    } else {
-      lock.innerHTML = ICONS.info;
+    } else if (baseLockKey === "internal") {
+      iconSvg = ICONS.bolt;
     }
+    const badgeHtml = blockedPopupsCount > 0
+      ? `<span class="omnibox-lock-badge">${blockedPopupsCount > 9 ? "9+" : blockedPopupsCount}</span>`
+      : "";
+    lock.innerHTML = iconSvg + badgeHtml;
     prevLockKey = lockKey;
   }
   const lockLabel = hasWarn
@@ -493,21 +524,94 @@ function renderToolbar(s, langChanged) {
   dom.btnDownloads.setAttribute("aria-label", dlLabel);
 }
 
+function isBarDefaultFolder(folderName) {
+  const f = (folderName || "").trim().toLowerCase();
+  return !f || f === "thanh dấu trang" || f === "bookmarks bar";
+}
+
+function layoutBookmarksBarOverflow() {
+  const bar = dom.bookmarksBar;
+  if (!bar || !bar.classList.contains("visible")) return;
+  const pills = Array.from(bar.querySelectorAll(".bm-pill[data-bm-bar-item]"));
+  const oldOverflow = bar.querySelector(".bm-overflow-btn");
+  if (oldOverflow) oldOverflow.remove();
+  pills.forEach((p) => { p.hidden = false; });
+  overflowBarItems = [];
+  if (pills.length === 0) return;
+
+  const maxRight = bar.clientWidth - 42;
+  if (maxRight <= 60) return;
+  let used = 12;
+  let overflowed = false;
+  for (const pill of pills) {
+    const w = Math.ceil(pill.getBoundingClientRect().width) + 4;
+    if (!overflowed && used + w <= maxRight) {
+      used += w;
+    } else {
+      overflowed = true;
+      pill.hidden = true;
+      overflowBarItems.push(pill._barEntry);
+    }
+  }
+  if (overflowBarItems.length > 0) {
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "bm-overflow-btn";
+    moreBtn.textContent = "»";
+    moreBtn.title = t("bmOverflowMore");
+    moreBtn.setAttribute("aria-label", t("bmOverflowMore"));
+    moreBtn.addEventListener("click", () => {
+      cancelOmniboxBlurClose();
+      const r = moreBtn.getBoundingClientRect();
+      send("OpenPopup", {
+        kind: "bmfolder:__overflow__",
+        anchor_x: Math.max(8, r.right - 260),
+        anchor_y: r.bottom + 2,
+        width: 268,
+        height: 360,
+      });
+    });
+    bar.appendChild(moreBtn);
+  }
+}
+
 function renderBookmarksBar(s) {
   const bar = dom.bookmarksBar;
   bar.classList.toggle("visible", s.settings.show_bookmarks_bar);
   if (!s.settings.show_bookmarks_bar) return;
 
-  const sig = cachedBookmarks.slice(0, 20).map((b) => `${b.id}|${b.title}|${b.url}`).join(";;");
-  if (sig === lastBmSignature) return;
+  const barItems = [];
+  const otherFolders = new Map();
+  cachedBookmarks.forEach((b) => {
+    if (isBarDefaultFolder(b.folder)) {
+      barItems.push(b);
+    } else {
+      const fName = (b.folder || "").trim();
+      if (!otherFolders.has(fName)) otherFolders.set(fName, []);
+      otherFolders.get(fName).push(b);
+    }
+  });
+  const folderNames = Array.from(otherFolders.keys()).sort((a, b) => a.localeCompare(b));
+
+  const sig =
+    barItems.map((b) => `${b.id}|${b.title}|${b.url}|${window.FEROX_FAVICON(b.url) || ""}`).join(";;") +
+    "##" +
+    folderNames.map((f) => `${f}:${otherFolders.get(f).length}`).join(",") +
+    "##" +
+    (s.settings.language || "en");
+  const curW = Math.round(bar.clientWidth || 0);
+  if (sig === lastBmSignature && curW === lastBmBarWidth) return;
   lastBmSignature = sig;
+  lastBmBarWidth = curW;
 
   bar.innerHTML = "";
   const frag = document.createDocumentFragment();
-  cachedBookmarks.slice(0, 20).forEach((b) => {
+  barItems.forEach((b) => {
     const pill = document.createElement("button");
     pill.type = "button";
     pill.className = "bm-pill";
+    pill.dataset.bmBarItem = "1";
+    pill._barEntry = { kind: "bookmark", bookmark: b };
 
     const logoUrl = window.FEROX_FAVICON(b.url);
     if (logoUrl) {
@@ -535,10 +639,73 @@ function renderBookmarksBar(s) {
         send("NewTab", { url: b.url, private: false, active: false });
       }
     });
+    pill.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelOmniboxBlurClose();
+      const r = pill.getBoundingClientRect();
+      send("OpenPopup", {
+        kind: `bmctx:${b.id}`,
+        anchor_x: Math.max(8, e.clientX),
+        anchor_y: r.bottom + 2,
+        width: 266,
+        height: 410,
+      });
+    });
     frag.appendChild(pill);
   });
+
+  folderNames.forEach((folderName) => {
+    const count = otherFolders.get(folderName).length;
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = "bm-pill bm-folder-pill-bar";
+    pill.dataset.bmBarItem = "1";
+    pill._barEntry = { kind: "folder", folder: folderName, count };
+    pill.appendChild(createIconSpan(ICONS.folder));
+    const label = document.createElement("span");
+    label.textContent = folderName;
+    pill.appendChild(label);
+    pill.title = `${folderName} (${count})`;
+    pill.addEventListener("click", () => {
+      cancelOmniboxBlurClose();
+      const r = pill.getBoundingClientRect();
+      send("OpenPopup", {
+        kind: `bmfolder:${encodeURIComponent(folderName)}`,
+        anchor_x: Math.max(8, r.left),
+        anchor_y: r.bottom + 2,
+        width: 268,
+        height: 360,
+      });
+    });
+    pill.addEventListener("auxclick", (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        send("OpenBookmarkFolder", { folder: folderName });
+      }
+    });
+    frag.appendChild(pill);
+  });
+
   bar.appendChild(frag);
+  requestAnimationFrame(layoutBookmarksBarOverflow);
 }
+
+if (typeof ResizeObserver !== "undefined" && dom.bookmarksBar) {
+  const bmRo = new ResizeObserver(() => {
+    const curW = Math.round(dom.bookmarksBar.clientWidth || 0);
+    if (curW !== lastBmBarWidth) {
+      lastBmBarWidth = curW;
+      layoutBookmarksBarOverflow();
+    }
+  });
+  bmRo.observe(dom.bookmarksBar);
+}
+dom.bookmarksBar?.addEventListener("wheel", (e) => {
+  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+    dom.bookmarksBar.scrollLeft += e.deltaY;
+  }
+}, { passive: true });
 
 function createIconSpan(svgMarkup) {
   const span = document.createElement("span");
@@ -580,12 +747,25 @@ function renderExtensions(s) {
       const r = btn.getBoundingClientRect();
       send("OpenExtensionPopup", { id: ext.id, anchor_x: r.left, anchor_y: r.bottom + 4 });
     });
+    btn.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const r = btn.getBoundingClientRect();
+      send("OpenPopup", {
+        kind: `extctx:${ext.id}`,
+        anchor_x: Math.max(8, e.clientX),
+        anchor_y: r.bottom + 4,
+        width: 248,
+        height: 205,
+      });
+    });
     frag.appendChild(btn);
   });
   strip.appendChild(frag);
 }
 
 function openAnchoredPopup(btnEl, kind, width, height) {
+  cancelOmniboxBlurClose();
   const r = btnEl.getBoundingClientRect();
   send("OpenPopup", { kind, anchor_x: Math.max(8, r.right - width), anchor_y: r.bottom + 4, width, height });
 }
@@ -602,6 +782,39 @@ dom.btnReload.addEventListener("click", () => {
     triggerOneShotClass(dom.btnReload, "reloading");
   }
   send(active?.is_loading ? "Stop" : "Reload");
+});
+dom.btnReload.addEventListener("auxclick", (e) => {
+  if (e.button === 1 && state?.active_tab_id) {
+    e.preventDefault();
+    send("DuplicateTab", { tab_id: state.active_tab_id });
+  }
+});
+dom.btnReload.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  cancelOmniboxBlurClose();
+  const r = dom.btnReload.getBoundingClientRect();
+  send("OpenPopup", {
+    kind: "reloadctx",
+    anchor_x: Math.max(8, r.left),
+    anchor_y: r.bottom + 4,
+    width: 274,
+    height: 175,
+  });
+});
+dom.bookmarksBar.addEventListener("contextmenu", (e) => {
+  if (e.target.closest(".bm-pill, .bm-overflow-btn")) return;
+  e.preventDefault();
+  e.stopPropagation();
+  cancelOmniboxBlurClose();
+  const r = dom.bookmarksBar.getBoundingClientRect();
+  send("OpenPopup", {
+    kind: "bmbarctx",
+    anchor_x: Math.max(8, e.clientX),
+    anchor_y: r.bottom + 2,
+    width: 268,
+    height: 315,
+  });
 });
 dom.btnHome.addEventListener("click", () => send("Home"));
 dom.btnHome.addEventListener("auxclick", (e) => {
@@ -621,6 +834,7 @@ dom.btnPasswords?.addEventListener("click", (e) => openAnchoredPopup(e.currentTa
 dom.btnReader.addEventListener("click", () => send("ToggleReaderMode"));
 dom.btnBookmark.addEventListener("click", () => send("ToggleBookmark"));
 dom.omniboxLock.addEventListener("click", (e) => {
+  cancelOmniboxBlurClose();
   const r = e.currentTarget.getBoundingClientRect();
   send("OpenPopup", { kind: "siteinfo", anchor_x: Math.max(8, r.left), anchor_y: r.bottom + 6, width: 320, height: 375 });
 });
@@ -657,6 +871,19 @@ document.querySelector(".nav-bar").addEventListener("mousedown", (e) => {
     send("WindowStartDrag");
   }
 });
+document.querySelector(".nav-bar").addEventListener("contextmenu", (e) => {
+  if (e.target.closest(".omnibox-wrap, #btnReload, .ext-btn, .win-controls")) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const r = e.currentTarget.getBoundingClientRect();
+  send("OpenPopup", {
+    kind: "toolbarctx",
+    anchor_x: Math.max(8, e.clientX),
+    anchor_y: r.bottom + 2,
+    width: 268,
+    height: 310,
+  });
+});
 
 const omni = dom.omniboxInput;
 function acceptOmniboxInlineCompletion() {
@@ -690,6 +917,7 @@ omni.addEventListener("beforeinput", (e) => {
   omniboxLastWasDelete = Boolean(e.inputType && e.inputType.startsWith("delete"));
 });
 omni.addEventListener("focus", () => {
+  cancelOmniboxBlurClose();
   omniboxFocused = true;
   omniboxPopupOpen = true;
   omniboxLastWasDelete = false;
@@ -709,14 +937,41 @@ omni.addEventListener("focus", () => {
 });
 omni.addEventListener("blur", () => {
   clearTimeout(omniboxInputTimer);
+  const wasOmniPopup = omniboxPopupOpen && !omniboxContextMenuPending;
   omniboxFocused = false;
   omniboxPopupOpen = false;
   omniboxIsComposing = false;
   send("ChromeFocusChanged", { focused: false });
   omni.setAttribute("aria-expanded", "false");
-  setTimeout(() => {
-    if (!omniboxFocused) send("ClosePopup");
-  }, 180);
+  if (wasOmniPopup) {
+    cancelOmniboxBlurClose();
+    omniboxBlurTimer = setTimeout(() => {
+      omniboxBlurTimer = null;
+      if (!omniboxFocused && !omniboxContextMenuPending) send("ClosePopup");
+    }, 180);
+  }
+});
+omni.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  cancelOmniboxBlurClose();
+  omniboxContextMenuPending = true;
+  clearTimeout(omniboxCtxTimer);
+  omniboxCtxTimer = setTimeout(() => { omniboxContextMenuPending = false; }, 350);
+  omniboxPopupOpen = false;
+  savedOmniSelection = {
+    start: omniboxFocused ? (omni.selectionStart ?? 0) : 0,
+    end: omniboxFocused ? (omni.selectionEnd ?? omni.value.length) : omni.value.length,
+    value: omni.value,
+  };
+  const r = omni.closest(".omnibox-wrap").getBoundingClientRect();
+  send("OpenPopup", {
+    kind: "omnictx",
+    anchor_x: Math.max(8, e.clientX),
+    anchor_y: r.bottom + 4,
+    width: 260,
+    height: 300,
+  });
 });
 omni.addEventListener("input", () => {
   omniboxTypedQuery = omni.value;
@@ -765,15 +1020,9 @@ omni.addEventListener("keydown", (e) => {
   } else if (e.ctrlKey && e.shiftKey && (e.key === "V" || e.key === "v")) {
     e.preventDefault();
     clearTimeout(omniboxInputTimer);
-    navigator.clipboard?.readText?.().then((txt) => {
-      const clean = (txt || "").trim();
-      if (clean) {
-        omni.value = clean;
-        omniboxPopupOpen = false;
-        send("Navigate", { input: clean });
-        omni.blur();
-      }
-    }).catch(() => {});
+    omniboxPopupOpen = false;
+    send("PasteAndGo");
+    omni.blur();
   } else if (e.key === "Escape") {
     clearTimeout(omniboxInputTimer);
     omniboxPopupOpen = false;
@@ -799,11 +1048,14 @@ findInput.addEventListener("input", () => {
   }, 60);
 });
 findInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") {
+  if (e.key === "Enter" || e.key === "F3") {
+    e.preventDefault();
     clearTimeout(findInputTimer);
     send("FindInPage", { query: findInput.value, forward: !e.shiftKey, match_case: matchCase });
   } else if (e.key === "Escape") {
     clearTimeout(findInputTimer);
+    findStatus.textContent = "";
+    findStatus.classList.remove("miss");
     send("CloseFindBar");
   }
 });
@@ -832,6 +1084,8 @@ dom.findBar.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     e.preventDefault();
     clearTimeout(findInputTimer);
+    findStatus.textContent = "";
+    findStatus.classList.remove("miss");
     send("CloseFindBar");
   }
 });
@@ -855,6 +1109,47 @@ window.chrome.webview.addEventListener("message", (ev) => {
   if (msg.type === "FocusOmnibox") {
     omni.focus();
     omni.select();
+  }
+  if (msg.type === "OmniboxEdit") {
+    const act = msg.payload?.action || "";
+    const clipText = msg.payload?.text || "";
+    const curVal = omni.value || "";
+    const sel = savedOmniSelection && savedOmniSelection.value === curVal
+      ? savedOmniSelection
+      : { start: 0, end: curVal.length, value: curVal };
+    const focusWithValue = (nextVal, caretStart, caretEnd) => {
+      const wasFocused = omniboxFocused;
+      omni.value = nextVal;
+      omniboxTypedQuery = nextVal;
+      omni.focus();
+      omni.setSelectionRange(caretStart, caretEnd);
+      if (wasFocused && omniboxPopupOpen) {
+        send("OmniboxInput", { query: nextVal });
+      }
+    };
+    if (act === "copy") {
+      const text = sel.start < sel.end ? curVal.slice(sel.start, sel.end) : curVal;
+      if (text) send("CopyText", { text, clean_url: false, toast: t("ctxCopiedText") });
+    } else if (act === "cut") {
+      const hasRange = sel.start < sel.end;
+      const text = hasRange ? curVal.slice(sel.start, sel.end) : curVal;
+      if (text) {
+        send("CopyText", { text, clean_url: false, toast: t("ctxCopiedText") });
+        const nextVal = hasRange ? curVal.slice(0, sel.start) + curVal.slice(sel.end) : "";
+        const caret = hasRange ? sel.start : 0;
+        focusWithValue(nextVal, caret, caret);
+      }
+    } else if (act === "paste") {
+      const cleanPaste = clipText.replace(/[\r\n]+/g, " ");
+      const nextVal = curVal.slice(0, sel.start) + cleanPaste + curVal.slice(sel.end);
+      const caret = sel.start + cleanPaste.length;
+      focusWithValue(nextVal, caret, caret);
+    } else if (act === "select_all") {
+      focusWithValue(curVal, 0, curVal.length);
+    } else if (act === "clear") {
+      focusWithValue("", 0, 0);
+    }
+    savedOmniSelection = null;
   }
   if (msg.type === "OmniboxInlineHint" && omniboxFocused) {
     const p = msg.payload || {};
@@ -893,11 +1188,15 @@ window.chrome.webview.addEventListener("message", (ev) => {
   }
   if (msg.type === "FindResult") {
     const q = msg.payload.query?.trim();
+    const total = Number(msg.payload.total_matches || 0);
+    const activeMatch = Number(msg.payload.active_match || 0);
     if (!q) {
       findStatus.textContent = "";
       findStatus.classList.remove("miss");
     } else if (msg.payload.found) {
-      findStatus.textContent = t("findFound");
+      findStatus.textContent = total > 0
+        ? t("findMatchCount", { a: activeMatch || 1, n: total })
+        : t("findFound");
       findStatus.classList.remove("miss");
     } else {
       findStatus.textContent = t("findNotFound");
@@ -928,4 +1227,18 @@ window.chrome.webview.addEventListener("message", (ev) => {
 dom.lockForm?.addEventListener("submit", (e) => {
   e.preventDefault();
   send("UnlockBrowser", { pin: dom.lockPinInput?.value || "" });
+});
+dom.lockOverlay?.addEventListener("keydown", (e) => {
+  if (e.key !== "Tab" || dom.lockOverlay.hidden) return;
+  const focusables = Array.from(dom.lockOverlay.querySelectorAll("input:not(:disabled), button:not(:disabled)"));
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
 });

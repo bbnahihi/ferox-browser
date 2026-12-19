@@ -5,6 +5,8 @@ const ICONS = window.FEROX_ICONS;
 let currentLang = "en";
 let historyQuery = "";
 let historyLimit = 60;
+let dlSearchQuery = "";
+let dlStatusFilter = "all";
 let bmActiveFolder = "__all__";
 let bmSearchQuery = "";
 let bmSortBy = "newest";
@@ -95,6 +97,7 @@ window.chrome.webview.addEventListener("message", (ev) => {
   if (pageTitleMap[PAGE]) {
     document.title = t(pageTitleMap[PAGE]);
   }
+  root.classList.remove("page-loading");
   root.setAttribute("aria-busy", "false");
 
   if (PAGE === "newtab") renderNewTab(data);
@@ -123,7 +126,7 @@ function renderNewTab(data) {
         { title: "Google", url: "https://www.google.com" },
         { title: "YouTube", url: "https://www.youtube.com" },
         { title: "GitHub", url: "https://github.com" },
-        { title: "Wikipedia", url: "https://vi.wikipedia.org" },
+        { title: "Wikipedia", url: currentLang === "vi" ? "https://vi.wikipedia.org" : "https://en.wikipedia.org" },
         { title: "Ferox AdBlock", url: "ferox://adblock" },
         { title: "Extensions", url: "ferox://extensions" },
       ];
@@ -234,13 +237,7 @@ function renderNewTab(data) {
   let ntItems = [];
   let ntSelected = -1;
 
-  const hlNt = (text, q) => {
-    const src = String(text || "");
-    const toks = Array.from(new Set(String(q || "").trim().split(/\s+/).filter(Boolean)));
-    if (!toks.length || !src) return esc(src);
-    const pat = toks.sort((a, b) => b.length - a.length).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-    return src.replace(new RegExp(`(${pat})`, "ig"), (m) => `<mark class="omni-match">${esc(m)}</mark>`);
-  };
+  const hlNt = window.FEROX_HIGHLIGHT;
 
   const rankNtSuggestions = (rawQ) => {
     const q = String(rawQ || "").trim().toLowerCase();
@@ -414,7 +411,7 @@ function renderAdblockPage(data) {
         ${ab.filter_lists.map((l) => `
           <div class="row-item">
             <div class="row-main">
-              <div class="row-title">${esc(l.name)} <span class="badge">${l.rule_count.toLocaleString()} rules</span></div>
+              <div class="row-title">${esc(l.name)} <span class="badge">${esc(t("rulesBadge", { n: l.rule_count.toLocaleString() }))}</span></div>
               <div class="row-meta">${esc(l.description)} • ${esc(t("updatedAt"))}: ${fmtDate(l.updated_at)}</div>
             </div>
             <span class="switch">
@@ -587,6 +584,7 @@ function renderExtensionsPage(data) {
 
 function renderHistoryPage(data) {
   const items = data.history || [];
+  const recentlyClosed = data.recently_closed || [];
   const histBrowsers = (data.detected_browsers || []).filter((b) => b.has_history);
 
   root.innerHTML = `
@@ -604,9 +602,44 @@ function renderHistoryPage(data) {
           ${items.length > 0 ? `<button id="btnClearHist" type="button" class="btn btn-danger">${esc(t("clearAllHistory"))}</button>` : ""}
         </div>
       </div>
+
+      ${recentlyClosed.length > 0 ? `
+        <section class="card hist-recent-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <strong style="display:inline-flex;align-items:center;gap:6px;font-size:13px;">${ICONS.reload}<span>${esc(t("recentlyClosedTitle"))}</span></strong>
+            <button id="btnClearRecentClosed" type="button" class="btn-sm">${esc(t("clearRecentlyClosed"))}</button>
+          </div>
+          <div class="hist-recent-list">
+            ${recentlyClosed.map((c) => {
+              const fav = window.FEROX_FAVICON(c.url);
+              return `<button type="button" class="hist-recent-chip" data-reopen-id="${c.id}" title="${esc(c.url)}">
+                ${fav ? `<img src="${esc(fav)}" alt="" width="14" height="14" data-hist-fav="1" />` : ICONS.globe}
+                <span>${esc(c.title || c.url)}</span>
+              </button>`;
+            }).join("")}
+          </div>
+        </section>
+      ` : ""}
+
       <div id="histList" class="section-block" style="padding-top:0;"></div>
     </main>
   `;
+
+  root.querySelectorAll("[data-reopen-id]").forEach((btn) => {
+    btn.addEventListener("click", () => send("ReopenClosedTabItem", { id: Number(btn.dataset.reopenId) }));
+  });
+  document.getElementById("btnClearRecentClosed")?.addEventListener("click", () => send("ClearClosedTabs"));
+
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000;
+  const startOfYesterday = startOfToday - 86400;
+  const bucketFor = (ts) => {
+    if (ts >= startOfToday) return "today";
+    if (ts >= startOfYesterday) return "yesterday";
+    return "older";
+  };
+  const bucketLabel = (key) =>
+    key === "today" ? t("histToday") : key === "yesterday" ? t("histYesterday") : t("histOlder");
 
   const draw = () => {
     const filtered = historyQuery
@@ -616,19 +649,50 @@ function renderHistoryPage(data) {
     const remaining = filtered.length - slice.length;
     const container = document.getElementById("histList");
 
-    container.innerHTML = slice.map((i) => `
-      <div class="row-item">
-        <button type="button" class="row-link" data-open="${esc(i.url)}">
-          <div class="row-title">${esc(i.title)}</div>
-          <div class="row-meta">${esc(i.url)} • ${i.visit_count} ${esc(t("visits"))} • ${fmtDate(i.visited_at)}</div>
-        </button>
-        <button type="button" class="btn-sm btn-danger" data-del="${i.id}">${esc(t("delete"))}</button>
-      </div>
-    `).join("") + (remaining > 0 ? `<div style="padding:12px 0;text-align:center;"><button id="btnHistMore" type="button" class="btn">${esc(t("showMore", { n: remaining }))}</button></div>` : "")
+    let html = "";
+    let lastBucket = "";
+    slice.forEach((i) => {
+      const b = bucketFor(i.visited_at || 0);
+      if (b !== lastBucket) {
+        lastBucket = b;
+        html += `<div class="hist-group-header">${esc(bucketLabel(b))}</div>`;
+      }
+      const fav = window.FEROX_FAVICON(i.url);
+      html += `
+        <div class="row-item">
+          <button type="button" class="row-link" data-open="${esc(i.url)}" style="display:flex;align-items:center;gap:10px;">
+            <span class="bm-favicon">${fav ? `<img src="${esc(fav)}" alt="" width="16" height="16" data-hist-fav="1" />` : ICONS.globe}</span>
+            <span style="min-width:0;flex:1;">
+              <div class="row-title">${esc(i.title)}</div>
+              <div class="row-meta">${esc(i.url)} • ${i.visit_count} ${esc(t("visits"))} • ${fmtDate(i.visited_at)}</div>
+            </span>
+          </button>
+          <div style="display:flex;gap:6px;flex-shrink:0;">
+            <button type="button" class="btn-sm" data-open-bg="${esc(i.url)}" title="${esc(t("histOpenNewTab"))}" aria-label="${esc(t("histOpenNewTab"))}">${ICONS.arrowRight}</button>
+            <button type="button" class="btn-sm" data-copy-hist="${esc(i.url)}">${esc(t("histCopyUrl"))}</button>
+            <button type="button" class="btn-sm btn-danger" data-del="${i.id}">${esc(t("delete"))}</button>
+          </div>
+        </div>
+      `;
+    });
+
+    container.innerHTML = html
+      + (remaining > 0 ? `<div style="padding:12px 0;text-align:center;"><button id="btnHistMore" type="button" class="btn">${esc(t("showMore", { n: remaining }))}</button></div>` : "")
       || `<div class="row-meta" style="padding:12px 0;">${esc(t("noHistory"))}</div>`;
 
+    container.querySelectorAll("img[data-hist-fav]").forEach((img) => {
+      img.addEventListener("error", () => {
+        if (img.parentElement) img.parentElement.innerHTML = ICONS.globe;
+      });
+    });
     container.querySelectorAll("[data-open]").forEach((el) => {
       el.addEventListener("click", () => send("Navigate", { input: el.dataset.open }));
+    });
+    container.querySelectorAll("[data-open-bg]").forEach((el) => {
+      el.addEventListener("click", () => send("NewTab", { url: el.dataset.openBg, private: false, active: false }));
+    });
+    container.querySelectorAll("[data-copy-hist]").forEach((el) => {
+      el.addEventListener("click", () => send("CopyText", { text: el.dataset.copyHist, clean_url: false, toast: t("ctxCopiedText") }));
     });
     container.querySelectorAll("[data-del]").forEach((el) => {
       el.addEventListener("click", () => send("DeleteHistoryItem", { id: Number(el.dataset.del) }));
@@ -638,6 +702,15 @@ function renderHistoryPage(data) {
       draw();
     });
   };
+
+  root.querySelectorAll("img[data-hist-fav]").forEach((img) => {
+    img.addEventListener("error", () => {
+      const sp = document.createElement("span");
+      sp.style.display = "inline-flex";
+      sp.innerHTML = ICONS.globe;
+      img.replaceWith(sp);
+    });
+  });
 
   draw();
   let debounceTimer = null;
@@ -900,11 +973,7 @@ function renderBookmarksWorkspace(mountEl, data, opts = {}) {
     });
     listWrap.querySelectorAll("[data-copy-url]").forEach((el) => {
       el.addEventListener("click", () => {
-        navigator.clipboard?.writeText?.(el.dataset.copyUrl).then(() => {
-          const orig = el.textContent;
-          el.textContent = t("bmCopiedUrl");
-          setTimeout(() => { el.textContent = orig; }, 1200);
-        }).catch(() => {});
+        send("CopyText", { text: el.dataset.copyUrl, clean_url: false, toast: t("bmCopiedUrl") });
       });
     });
     listWrap.querySelectorAll("[data-edit-bm]").forEach((el) => {
@@ -943,6 +1012,7 @@ function renderBookmarksWorkspace(mountEl, data, opts = {}) {
       bmActiveFolder = btn.dataset.bmFolder || "__all__";
       bmRenamingFolder = false;
       bmEditingId = null;
+      bmSelectedIds.clear();
       renderBookmarksWorkspace(mountEl, data, opts);
     });
   });
@@ -968,7 +1038,7 @@ function renderBookmarksWorkspace(mountEl, data, opts = {}) {
   });
 
   if (delSelectedBtn) {
-    armConfirm(delSelectedBtn, t("bmConfirmDeleteSelected", { n: bmSelectedIds.size }), () => {
+    armConfirm(delSelectedBtn, () => t("bmConfirmDeleteSelected", { n: bmSelectedIds.size }), () => {
       const ids = Array.from(bmSelectedIds);
       bmSelectedIds.clear();
       send("DeleteBookmarksBatch", { ids });
@@ -1054,41 +1124,82 @@ function renderDownloadsPage(data) {
         </div>
         ${dls.length > 0 ? `<button id="btnClearDl" type="button" class="btn btn-danger">${esc(t("clearFinished"))}</button>` : ""}
       </div>
-      <section class="section-block" style="padding-top:0;">
-        ${dls.map((d) => {
-          const pct = d.total_bytes > 0 ? Math.min(100, Math.round((d.received_bytes / d.total_bytes) * 100)) : 0;
-          const riskLevel = d.risk_level || "safe";
-          const riskBadge = riskLevel === "danger"
-            ? `<span class="risk-badge danger">${esc(t("dlRiskDanger"))}</span>`
-            : riskLevel === "warn"
-            ? `<span class="risk-badge warn">${esc(t("dlRiskWarn"))}</span>`
-            : "";
-          return `<div class="row-item">
-            <div class="row-main">
-              <div class="row-title">${esc(d.filename)} <span class="badge">${esc(dlStateLabel(d.state))}</span> ${riskBadge}</div>
-              <div class="row-meta">${esc(d.save_path)} • ${fmtBytes(d.received_bytes)}${d.total_bytes > 0 ? " / " + fmtBytes(d.total_bytes) : ""}</div>
-              ${d.risk_reason ? `<div class="row-meta" style="color:var(--${riskLevel === "danger" ? "danger" : "warn"});white-space:normal;">${esc(d.risk_reason)}</div>` : ""}
-              ${d.state === "in_progress" ? `<div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="progress-fill" style="width:${pct}%"></div></div>` : ""}
-            </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              ${d.state === "pending_confirm" ? `<button type="button" class="btn-sm" data-approve="${d.id}">${esc(t("dlKeepBtn"))}</button><button type="button" class="btn-sm btn-danger" data-cancel="${d.id}">${esc(t("dlDiscardBtn"))}</button>` : ""}
-              ${d.state === "completed" ? `<button type="button" class="btn-sm" data-open="${d.id}">${esc(t("openFile"))}</button><button type="button" class="btn-sm" data-folder="${d.id}">${esc(t("openFolder"))}</button>` : ""}
-              ${d.state === "in_progress" ? `<button type="button" class="btn-sm" data-pause="${d.id}">${esc(t("pause"))}</button><button type="button" class="btn-sm" data-cancel="${d.id}">${esc(t("cancel"))}</button>` : ""}
-              ${d.state === "paused" ? `<button type="button" class="btn-sm" data-resume="${d.id}">${esc(t("resume"))}</button><button type="button" class="btn-sm" data-cancel="${d.id}">${esc(t("cancel"))}</button>` : ""}
-            </div>
-          </div>`;
-        }).join("") || `<div class="row-meta" style="padding:12px 0;">${esc(t("noDownloads"))}</div>`}
-      </section>
+      ${dls.length > 0 ? `
+        <div class="dl-filter-bar">
+          <input id="dlSearchInput" type="search" class="text-input" value="${esc(dlSearchQuery)}" placeholder="${esc(t("dlSearchPlaceholder"))}" aria-label="${esc(t("dlSearchPlaceholder"))}" style="flex:1;max-width:340px;" />
+          <div class="dl-filter-pills" role="tablist">
+            <button type="button" role="tab" class="dl-filter-pill ${dlStatusFilter === "all" ? "active" : ""}" data-dl-filter="all" aria-selected="${dlStatusFilter === "all" ? "true" : "false"}">${esc(t("dlFilterAll"))}</button>
+            <button type="button" role="tab" class="dl-filter-pill ${dlStatusFilter === "active" ? "active" : ""}" data-dl-filter="active" aria-selected="${dlStatusFilter === "active" ? "true" : "false"}">${esc(t("dlFilterActive"))}</button>
+            <button type="button" role="tab" class="dl-filter-pill ${dlStatusFilter === "completed" ? "active" : ""}" data-dl-filter="completed" aria-selected="${dlStatusFilter === "completed" ? "true" : "false"}">${esc(t("dlFilterCompleted"))}</button>
+          </div>
+        </div>
+      ` : ""}
+      <section id="dlListWrap" class="section-block" style="padding-top:0;"></section>
     </main>
   `;
+
+  const listWrap = document.getElementById("dlListWrap");
+  const drawDownloads = () => {
+    const q = dlSearchQuery.trim().toLowerCase();
+    const filtered = dls.filter((d) => {
+      if (dlStatusFilter === "active" && !["in_progress", "paused", "pending_confirm"].includes(d.state)) return false;
+      if (dlStatusFilter === "completed" && d.state !== "completed") return false;
+      if (q && !`${d.filename} ${d.url} ${d.save_path}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    listWrap.innerHTML = filtered.map((d) => {
+      const pct = d.total_bytes > 0 ? Math.min(100, Math.round((d.received_bytes / d.total_bytes) * 100)) : 0;
+      const riskLevel = d.risk_level || "safe";
+      const riskBadge = riskLevel === "danger"
+        ? `<span class="risk-badge danger">${esc(t("dlRiskDanger"))}</span>`
+        : riskLevel === "warn"
+        ? `<span class="risk-badge warn">${esc(t("dlRiskWarn"))}</span>`
+        : "";
+      return `<div class="row-item">
+        <div class="row-main">
+          <div class="row-title">${esc(d.filename)} <span class="badge">${esc(dlStateLabel(d.state))}</span> ${riskBadge}</div>
+          <div class="row-meta">${esc(d.save_path)} • ${fmtBytes(d.received_bytes)}${d.total_bytes > 0 ? " / " + fmtBytes(d.total_bytes) : ""}</div>
+          ${d.risk_reason ? `<div class="row-meta" style="color:var(--${riskLevel === "danger" ? "danger" : "warn"});white-space:normal;">${esc(d.risk_reason)}</div>` : ""}
+          ${d.state === "in_progress" ? `<div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="progress-fill" style="width:${pct}%"></div></div>` : ""}
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${d.url ? `<button type="button" class="btn-sm" data-copy-dl="${esc(d.url)}">${esc(t("dlCopyLink"))}</button>` : ""}
+          ${d.state === "pending_confirm" ? `<button type="button" class="btn-sm" data-approve="${d.id}">${esc(t("dlKeepBtn"))}</button><button type="button" class="btn-sm btn-danger" data-cancel="${d.id}">${esc(t("dlDiscardBtn"))}</button>` : ""}
+          ${d.state === "completed" ? `<button type="button" class="btn-sm" data-open="${d.id}">${esc(t("openFile"))}</button><button type="button" class="btn-sm" data-folder="${d.id}">${esc(t("openFolder"))}</button>` : ""}
+          ${d.state === "in_progress" ? `<button type="button" class="btn-sm" data-pause="${d.id}">${esc(t("pause"))}</button><button type="button" class="btn-sm" data-cancel="${d.id}">${esc(t("cancel"))}</button>` : ""}
+          ${d.state === "paused" ? `<button type="button" class="btn-sm" data-resume="${d.id}">${esc(t("resume"))}</button><button type="button" class="btn-sm" data-cancel="${d.id}">${esc(t("cancel"))}</button>` : ""}
+        </div>
+      </div>`;
+    }).join("") || `<div class="row-meta" style="padding:12px 0;">${esc(t("noDownloads"))}</div>`;
+
+    listWrap.querySelectorAll("[data-copy-dl]").forEach((b) => b.addEventListener("click", () => send("CopyText", { text: b.dataset.copyDl, clean_url: false, toast: t("ctxCopiedText") })));
+    listWrap.querySelectorAll("[data-approve]").forEach((b) => b.addEventListener("click", () => send("ApproveDownload", { id: Number(b.dataset.approve) })));
+    listWrap.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => send("OpenDownloadFile", { id: Number(b.dataset.open) })));
+    listWrap.querySelectorAll("[data-folder]").forEach((b) => b.addEventListener("click", () => send("ShowDownloadInFolder", { id: Number(b.dataset.folder) })));
+    listWrap.querySelectorAll("[data-pause]").forEach((b) => b.addEventListener("click", () => send("PauseDownload", { id: Number(b.dataset.pause) })));
+    listWrap.querySelectorAll("[data-resume]").forEach((b) => b.addEventListener("click", () => send("ResumeDownload", { id: Number(b.dataset.resume) })));
+    listWrap.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", () => send("CancelDownload", { id: Number(b.dataset.cancel) })));
+  };
+
+  drawDownloads();
+  document.getElementById("dlSearchInput")?.addEventListener("input", (e) => {
+    dlSearchQuery = e.target.value || "";
+    drawDownloads();
+  });
+  root.querySelectorAll("[data-dl-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      dlStatusFilter = btn.dataset.dlFilter || "all";
+      root.querySelectorAll("[data-dl-filter]").forEach((b) => {
+        const active = b.dataset.dlFilter === dlStatusFilter;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      drawDownloads();
+    });
+  });
   const clearBtn = document.getElementById("btnClearDl");
   if (clearBtn) armConfirm(clearBtn, t("confirmClearFinished"), () => send("ClearDownloads"));
-  root.querySelectorAll("[data-approve]").forEach((b) => b.addEventListener("click", () => send("ApproveDownload", { id: Number(b.dataset.approve) })));
-  root.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => send("OpenDownloadFile", { id: Number(b.dataset.open) })));
-  root.querySelectorAll("[data-folder]").forEach((b) => b.addEventListener("click", () => send("ShowDownloadInFolder", { id: Number(b.dataset.folder) })));
-  root.querySelectorAll("[data-pause]").forEach((b) => b.addEventListener("click", () => send("PauseDownload", { id: Number(b.dataset.pause) })));
-  root.querySelectorAll("[data-resume]").forEach((b) => b.addEventListener("click", () => send("ResumeDownload", { id: Number(b.dataset.resume) })));
-  root.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", () => send("CancelDownload", { id: Number(b.dataset.cancel) })));
 }
 
 function renderBlockedPage() {

@@ -22,15 +22,8 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Check JS scripts & UI bundles
-        shell: pwsh
-        run: |
-          $jsFiles = @("src/scripts/media_bridge.js") + (Get-ChildItem ui/*.js | ForEach-Object { $_.FullName })
-          foreach ($f in $jsFiles) {
-            node --check $f
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          node -e "const fs=require('fs'),vm=require('vm'); for(const [n,f] of [['shell',['ui/shared.js','ui/shell.js','ui/shell_sidebar.js']],['popup',['ui/shared.js','ui/popup_panels.js','ui/popup.js']],['pages',['ui/shared.js','ui/pages.js','ui/pages_passwords.js','ui/pages_settings.js']]]){ new vm.Script(f.map(p=>fs.readFileSync(p,'utf8')).join('\n;\n'),{filename:n}); }"
+      - name: Run Ferox static QA checks (JS scripts, bundles, CSS, i18n, IPC)
+        run: node .agents/skills/ferox-qa-agent/scripts/qa_check.mjs
 
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings

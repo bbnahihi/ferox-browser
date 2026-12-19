@@ -11,9 +11,9 @@ use crate::updater;
 use crate::url_cleaner::clean_tracking_url;
 use crate::util::extract_host;
 use crate::webview::{
-    capture_screenshot_cdp, close_controller, create_controller_sync, execute_reader_mode_script,
-    navigate, resume_webview, set_controller_bounds, set_controller_visible, set_memory_target_low,
-    try_suspend_webview, wire_auxiliary_events, AuxWebViewTarget,
+    capture_screenshot_cdp, close_controller, create_controller_sync, ensure_webview_resumed,
+    execute_reader_mode_script, navigate, set_controller_bounds, set_controller_visible,
+    set_memory_target_low, wire_auxiliary_events, AuxWebViewTarget,
 };
 use crate::window::copy_text_to_clipboard;
 
@@ -35,7 +35,12 @@ pub(super) fn load_web_panel_items(storage: &Storage) -> Vec<WebPanelItem> {
 
 impl BrowserApp {
     pub(super) fn toggle_reader_mode(&mut self) {
-        let Some(tab) = self.tabs.iter().find(|t| t.id == self.active_tab_id) else {
+        self.toggle_reader_mode_for_tab(None);
+    }
+
+    pub(super) fn toggle_reader_mode_for_tab(&mut self, explicit_tab_id: Option<u64>) {
+        let tid = explicit_tab_id.unwrap_or(self.active_tab_id);
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tid) else {
             return;
         };
         if !tab.url.starts_with("http://") && !tab.url.starts_with("https://") {
@@ -49,7 +54,7 @@ impl BrowserApp {
             return;
         }
         let tab_id = tab.id;
-        let script = build_reader_mode_script(self.is_en(), &self.bridge_token);
+        let script = build_reader_mode_script(self.is_en(), &tab.reader_token);
         if let Some(wv) = &tab.webview {
             execute_reader_mode_script(wv, &script, tab_id, self.tx.clone());
         }
@@ -68,7 +73,16 @@ impl BrowserApp {
     }
 
     pub(super) fn capture_screenshot(&mut self, full_page: bool) {
-        let Some(tab) = self.tabs.iter().find(|t| t.id == self.active_tab_id) else {
+        self.capture_screenshot_for_tab(full_page, None);
+    }
+
+    pub(super) fn capture_screenshot_for_tab(
+        &mut self,
+        full_page: bool,
+        explicit_tab_id: Option<u64>,
+    ) {
+        let tid = explicit_tab_id.unwrap_or(self.active_tab_id);
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tid) else {
             return;
         };
         if let Some(wv) = &tab.webview {
@@ -96,7 +110,6 @@ impl BrowserApp {
         );
         self.side_panel_ctrl = Some(ctrl);
         self.side_panel_wv = Some(wv);
-        self.side_panel_suspended = false;
         true
     }
 
@@ -143,10 +156,7 @@ impl BrowserApp {
             return;
         }
         if let Some(wv) = &self.side_panel_wv {
-            if self.side_panel_suspended {
-                resume_webview(wv);
-                self.side_panel_suspended = false;
-            }
+            ensure_webview_resumed(wv);
             set_memory_target_low(wv, false);
             if needs_nav {
                 navigate(wv, &target);
@@ -173,8 +183,6 @@ impl BrowserApp {
         }
         if let Some(wv) = &self.side_panel_wv {
             set_memory_target_low(wv, true);
-            try_suspend_webview(wv);
-            self.side_panel_suspended = true;
         }
         self.update_layout();
         self.mark_shell_dirty();
@@ -422,7 +430,7 @@ impl BrowserApp {
         self.sync_esc_intercept();
 
         if let Some(wv) = &self.glance_wv {
-            resume_webview(wv);
+            ensure_webview_resumed(wv);
             set_memory_target_low(wv, false);
             navigate(wv, clean);
         }
@@ -451,7 +459,6 @@ impl BrowserApp {
         if let Some(wv) = &self.glance_wv {
             navigate(wv, "about:blank");
             set_memory_target_low(wv, true);
-            try_suspend_webview(wv);
         }
     }
 

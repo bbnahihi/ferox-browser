@@ -33,8 +33,6 @@ const TRACKING_EXACT_KEYS: &[&str] = &[
     "mkt_tok",
     "ref_src",
     "ref_url",
-    "spm",
-    "scm",
     "scid",
     "irclickid",
     "wickedid",
@@ -44,14 +42,16 @@ const TRACKING_EXACT_KEYS: &[&str] = &[
     "guce_referrer",
     "guce_referrer_sig",
     "icid",
-    "si",
-    "pp",
-    "dib",
-    "dib_tag",
 ];
 
 const HOST_SCOPED_TRACKING_PARAMS: &[(&[&str], &[&str])] = &[
-    (&["youtube.com", "youtu.be"], &["feature"]),
+    (&["youtube.com", "youtu.be"], &["feature", "si", "pp"]),
+    (&["spotify.com"], &["si"]),
+    (
+        &["amazon.com", "amazon.co.uk", "amazon.de", "amazon.co.jp", "amazon.ca"],
+        &["dib", "dib_tag"],
+    ),
+    (&["aliexpress.com", "taobao.com", "tmall.com", "alibaba.com"], &["spm", "scm"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,9 +165,9 @@ mod tests {
 
     #[test]
     fn feature_param_preserved_on_non_youtube_hosts() {
-        let res = clean_tracking_url("https://example.com/docs?feature=dark-mode&utm_source=x");
+        let res = clean_tracking_url("https://example.com/docs?feature=dark-mode&pp=50&si=10&utm_source=x");
         assert_eq!(res.removed_count, 1);
-        assert_eq!(res.cleaned, "https://example.com/docs?feature=dark-mode");
+        assert_eq!(res.cleaned, "https://example.com/docs?feature=dark-mode&pp=50&si=10");
     }
 
     #[test]

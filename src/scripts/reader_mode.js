@@ -38,7 +38,13 @@
         }
         window.__feroxReaderMode = { active: false };
         try {
-            if (feroxPostMsg) feroxPostMsg({ __feroxReader: true, ferox_token: FEROX_BRIDGE_TOKEN, active: false });
+            if (feroxPostMsg) {
+                const msg = Object.create(null);
+                msg.__feroxReader = true;
+                msg.ferox_token = FEROX_BRIDGE_TOKEN;
+                msg.active = false;
+                feroxPostMsg(msg);
+            }
         } catch (_) {}
         return 'exited';
     }
@@ -321,7 +327,7 @@
     host.id = HOST_ID;
     host.style.cssText = 'position: fixed; inset: 0; z-index: 2147483647; overflow-y: auto; margin: 0; padding: 0; border: 0; display: block;';
 
-    const shadow = host.attachShadow({ mode: 'open' });
+    const shadow = host.attachShadow({ mode: 'closed' });
 
     const style = document.createElement('style');
     style.textContent = `

@@ -4,14 +4,14 @@ use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_STATE
 
 use crate::ipc::{HostEvent, OmniboxSuggestion, PopupPromptPayload};
 use crate::urls::{
-    build_search_url, looks_like_url, map_browser_internal_scheme, resolve_keyword_search,
-    search_engine_label, INTERNAL_PAGES,
+    build_search_url_with_custom, looks_like_url, map_browser_internal_scheme,
+    resolve_keyword_search, search_engine_label, INTERNAL_PAGES,
 };
 use crate::util::VIRTUAL_HOST;
 use crate::webview::{
     attach_accelerator_handler, attach_internal_message_handler, configure_chrome_webview_settings,
-    configure_virtual_host, create_controller_sync, navigate, post_json, resume_webview,
-    set_controller_bounds, set_controller_visible, set_memory_target_low, try_suspend_webview,
+    configure_virtual_host, create_controller_sync, ensure_webview_resumed, navigate, post_json,
+    set_controller_bounds, set_controller_visible, set_memory_target_low,
 };
 
 use super::BrowserApp;
@@ -25,6 +25,15 @@ pub(super) enum PopupKind {
     PermissionPrompt,
     ScriptDialog,
     TabContext(String),
+    BookmarkContext(String),
+    BookmarkFolder(String),
+    BookmarkBarContext,
+    OmniboxContext,
+    ReloadContext,
+    ToolbarContext,
+    SidebarContext,
+    TabGroupContext(String),
+    ExtensionContext(String),
     Extension(String),
     Custom(String),
 }
@@ -38,7 +47,16 @@ impl PopupKind {
             "workspaces" => Self::Workspaces,
             "perm_prompt" => Self::PermissionPrompt,
             "script_dialog" => Self::ScriptDialog,
+            "bmbarctx" => Self::BookmarkBarContext,
+            "omnictx" => Self::OmniboxContext,
+            "reloadctx" => Self::ReloadContext,
+            "toolbarctx" => Self::ToolbarContext,
+            "sidebarctx" => Self::SidebarContext,
             _ if raw.starts_with("tabctx:") => Self::TabContext(raw.to_string()),
+            _ if raw.starts_with("bmctx:") => Self::BookmarkContext(raw.to_string()),
+            _ if raw.starts_with("bmfolder:") => Self::BookmarkFolder(raw.to_string()),
+            _ if raw.starts_with("groupctx:") => Self::TabGroupContext(raw.to_string()),
+            _ if raw.starts_with("extctx:") => Self::ExtensionContext(raw.to_string()),
             _ if raw.starts_with("ext:") => Self::Extension(raw[4..].to_string()),
             _ => Self::Custom(raw.to_string()),
         }
@@ -52,7 +70,17 @@ impl PopupKind {
             Self::Workspaces => "workspaces".to_string(),
             Self::PermissionPrompt => "perm_prompt".to_string(),
             Self::ScriptDialog => "script_dialog".to_string(),
-            Self::TabContext(s) | Self::Custom(s) => s.clone(),
+            Self::BookmarkBarContext => "bmbarctx".to_string(),
+            Self::OmniboxContext => "omnictx".to_string(),
+            Self::ReloadContext => "reloadctx".to_string(),
+            Self::ToolbarContext => "toolbarctx".to_string(),
+            Self::SidebarContext => "sidebarctx".to_string(),
+            Self::TabContext(s)
+            | Self::BookmarkContext(s)
+            | Self::BookmarkFolder(s)
+            | Self::TabGroupContext(s)
+            | Self::ExtensionContext(s)
+            | Self::Custom(s) => s.clone(),
             Self::Extension(id) => format!("ext:{}", id),
         }
     }
@@ -61,8 +89,27 @@ impl PopupKind {
         matches!(self, Self::Extension(_))
     }
 
+    pub fn is_context_menu(&self) -> bool {
+        matches!(
+            self,
+            Self::TabContext(_)
+                | Self::BookmarkContext(_)
+                | Self::BookmarkFolder(_)
+                | Self::BookmarkBarContext
+                | Self::OmniboxContext
+                | Self::ReloadContext
+                | Self::ToolbarContext
+                | Self::SidebarContext
+                | Self::TabGroupContext(_)
+                | Self::ExtensionContext(_)
+        )
+    }
+
     pub fn keeps_sidebar_hover_open(&self) -> bool {
-        matches!(self, Self::TabContext(_) | Self::Workspaces)
+        matches!(
+            self,
+            Self::TabContext(_) | Self::SidebarContext | Self::TabGroupContext(_) | Self::Workspaces
+        )
     }
 
     pub fn receives_state_updates(&self) -> bool {
@@ -74,6 +121,16 @@ impl PopupKind {
                 | Self::Omnibox
                 | Self::PermissionPrompt
                 | Self::ScriptDialog
+                | Self::TabContext(_)
+                | Self::BookmarkContext(_)
+                | Self::BookmarkFolder(_)
+                | Self::BookmarkBarContext
+                | Self::OmniboxContext
+                | Self::ReloadContext
+                | Self::ToolbarContext
+                | Self::SidebarContext
+                | Self::TabGroupContext(_)
+                | Self::ExtensionContext(_)
         )
     }
 }
@@ -118,7 +175,10 @@ impl BrowserApp {
         initial_query: Option<&str>,
     ) {
         let parsed = PopupKind::parse(kind_raw);
-        if self.popup_kind.as_ref() == Some(&parsed) && parsed != PopupKind::Omnibox {
+        if self.popup_kind.as_ref() == Some(&parsed)
+            && parsed != PopupKind::Omnibox
+            && !parsed.is_context_menu()
+        {
             self.close_popup();
             return;
         }
@@ -147,7 +207,7 @@ impl BrowserApp {
             set_controller_visible(ctrl, false);
         }
         if let Some(wv) = &self.popup_wv {
-            resume_webview(wv);
+            ensure_webview_resumed(wv);
         }
         if let Some(ctrl) = &self.popup_ctrl {
             set_controller_visible(ctrl, true);
@@ -220,7 +280,7 @@ impl BrowserApp {
 
         let (w, h) = self.window.show_popup(anchor_x, anchor_y, 380.0, 440.0, true);
         if let (Some(ctrl), Some(wv)) = (&self.ext_popup_ctrl, &self.ext_popup_wv) {
-            resume_webview(wv);
+            ensure_webview_resumed(wv);
             set_controller_bounds(ctrl, w, h);
             set_controller_visible(ctrl, true);
             let ext_url = format!("chrome-extension://{}/{}", ext_id, popup_rel);
@@ -365,7 +425,7 @@ impl BrowserApp {
             set_controller_visible(ctrl, false);
         }
         if let Some(wv) = &self.ext_popup_wv {
-            try_suspend_webview(wv);
+            set_memory_target_low(wv, true);
         }
         self.sync_media_poll_timer();
         if show_next {
@@ -394,7 +454,8 @@ impl BrowserApp {
         if let Some(kind) = &self.popup_kind {
             if kind.receives_state_updates() {
                 if let Some(wv) = &self.popup_wv {
-                    let ev = HostEvent::StateUpdate(self.build_state_snapshot(true));
+                    let force_all = *kind != PopupKind::Media;
+                    let ev = HostEvent::StateUpdate(self.build_state_snapshot(force_all));
                     if let Ok(json) = serde_json::to_string(&ev) {
                         post_json(wv, &json);
                     }
@@ -420,7 +481,11 @@ impl BrowserApp {
             .find(|t| t.id == state.active_tab_id)
             .map(|t| t.host.as_str())
             .unwrap_or("");
-        let adblock = self.adblock.read().unwrap().snapshot(state.active_tab_id, active_host);
+        let adblock = self
+            .adblock
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot(state.active_tab_id, active_host);
         let is_omnibox = *kind == PopupKind::Omnibox;
         let prompt = match kind {
             PopupKind::PermissionPrompt => {
@@ -665,7 +730,11 @@ impl BrowserApp {
         if looks_like_url(trimmed) {
             return format!("https://{}", trimmed);
         }
-        build_search_url(&self.settings.search_engine, trimmed)
+        build_search_url_with_custom(
+            &self.settings.search_engine,
+            &self.settings.custom_search_url,
+            trimmed,
+        )
     }
 }
 
@@ -964,5 +1033,39 @@ mod tests {
         assert_eq!(ranked_tube.len(), 1);
         assert_eq!(ranked_tube[0].url, "https://www.youtube.com/");
         assert!(ranked_tube[0].autocomplete.is_none());
+    }
+
+    #[test]
+    fn context_menu_popup_kinds_parse_and_classify() {
+        let cases = [
+            ("bmctx:42", true, false, false),
+            ("bmfolder:Dev", true, false, false),
+            ("bmbarctx", true, false, false),
+            ("omnictx", true, false, false),
+            ("reloadctx", true, false, false),
+            ("toolbarctx", true, false, false),
+            ("sidebarctx", true, true, false),
+            ("groupctx:Work", true, true, false),
+            ("extctx:abc123", true, false, false),
+            ("tabctx:7", true, true, false),
+            ("menu", false, false, true),
+        ];
+        for (raw, is_ctx, keeps_sb, recv_upd) in cases {
+            let k = PopupKind::parse(raw);
+            assert_eq!(k.as_wire_str(), raw);
+            assert_eq!(k.is_context_menu(), is_ctx, "is_context_menu for {}", raw);
+            assert_eq!(
+                k.keeps_sidebar_hover_open(),
+                keeps_sb,
+                "keeps_sidebar_hover_open for {}",
+                raw
+            );
+            assert_eq!(
+                k.receives_state_updates(),
+                recv_upd,
+                "receives_state_updates for {}",
+                raw
+            );
+        }
     }
 }

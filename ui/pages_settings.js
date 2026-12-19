@@ -132,6 +132,7 @@ function openImportPermissionModal({
   `;
 
   document.body.appendChild(backdrop);
+  if (root) root.inert = true;
 
   const selectEl = document.getElementById("permBrowserSelect");
   const optBm = document.getElementById("permOptBm");
@@ -172,6 +173,7 @@ function openImportPermissionModal({
 
   const closeModal = () => {
     document.removeEventListener("keydown", onKey);
+    if (root) root.inert = false;
     backdrop.remove();
     if (triggerEl && typeof triggerEl.focus === "function") {
       triggerEl.focus();
@@ -182,6 +184,18 @@ function openImportPermissionModal({
     if (e.key === "Escape") {
       e.preventDefault();
       closeModal();
+    } else if (e.key === "Tab") {
+      const focusables = Array.from(backdrop.querySelectorAll("button:not(:disabled), input:not(:disabled), select:not(:disabled)"));
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
     }
   };
   document.addEventListener("keydown", onKey);
@@ -222,16 +236,36 @@ function resolveDohPreview(mode, provider, customUrl) {
 
 let activeSettingsTab = "general";
 let settingsSearchQuery = "";
+let isSettingsDirty = false;
+let lastSettingsMetaSig = "";
 
 const VALID_SETTINGS_TABS = ["general", "appearance", "tabs_media", "bookmarks", "security", "privacy", "sync", "updates"];
 (() => {
   try {
+    const qsSection = new URLSearchParams(location.search || "").get("section") || "";
     const hash = (location.hash || "").replace(/^#/, "").trim();
-    if (VALID_SETTINGS_TABS.includes(hash)) activeSettingsTab = hash;
+    if (VALID_SETTINGS_TABS.includes(qsSection)) activeSettingsTab = qsSection;
+    else if (VALID_SETTINGS_TABS.includes(hash)) activeSettingsTab = hash;
   } catch {}
 })();
 
 function renderSettingsPage(data) {
+  const nextMetaSig = JSON.stringify({
+    s: data.settings,
+    p: Boolean(data.has_pin),
+    sp: Boolean(data.has_sync_passphrase),
+    r: Boolean(data.restart_required),
+    d: Boolean(data.is_default_browser_registered),
+    u: data.update_status || null,
+    db: (data.detected_browsers || []).map((b) => b.id),
+  });
+  if (isSettingsDirty && lastSettingsMetaSig && nextMetaSig === lastSettingsMetaSig) {
+    renderBookmarksWorkspace(document.getElementById("settingsBookmarksMount"), data, { embedded: true });
+    return;
+  }
+  lastSettingsMetaSig = nextMetaSig;
+  isSettingsDirty = false;
+
   const s = { ...data.settings };
   const autoCleanChecked = s.auto_clean_urls !== false;
   const hasPin = Boolean(data.has_pin);
@@ -244,7 +278,7 @@ function renderSettingsPage(data) {
   const accentsCatalog = window.FEROX_ACCENTS || [];
   const solidAccents = accentsCatalog.filter((a) => a.kind === "solid");
   const gradAccents = accentsCatalog.filter((a) => a.kind === "gradient");
-  const appVersion = data.app_version || "1.0.0";
+  const appVersion = data.app_version || "1.2.0";
   const upd = data.update_status || {};
   const updState = upd.state || "idle";
   const latestVer = upd.latest_version || "";
@@ -298,7 +332,9 @@ function renderSettingsPage(data) {
         [t("scPasteGo"), "Ctrl+Shift+V"],
         [t("scReload"), "F5 / Ctrl+Shift+R"],
         [t("scBackFwd"), "Alt+Left / Alt+Right"],
+        [t("scGoHome"), "Alt+Home"],
         [t("scFind"), "Ctrl+F"],
+        [t("scFindNextPrev"), "F3 / Shift+F3"],
         [t("scSmartEsc"), "Esc"],
       ],
     },
@@ -307,6 +343,7 @@ function renderSettingsPage(data) {
       rows: [
         [t("scNewTabClose"), "Ctrl+T / Ctrl+W / Ctrl+Shift+T"],
         [t("scSwitchTab"), "Ctrl+Tab / Ctrl+Shift+Tab"],
+        [t("scTabPgSwitch"), "Ctrl+PgUp / Ctrl+PgDn"],
         [t("scWorkspace"), "Ctrl+Alt+Left / Right"],
         [t("scSplit"), "Ctrl+Shift+S"],
         [t("scBookmarkAll"), "Ctrl+D / Ctrl+Shift+D"],
@@ -321,12 +358,14 @@ function renderSettingsPage(data) {
         [t("scReaderSide"), "Ctrl+Alt+R / Ctrl+Alt+P"],
         [t("scScreenshotClean"), "Ctrl+Shift+X / Ctrl+Shift+C"],
         [t("scPalette"), "Ctrl+K / Ctrl+Shift+P"],
+        [t("scViewSource"), "Ctrl+U"],
       ],
     },
     {
       title: t("scCatPrivacy"),
       rows: [
         [t("scPrivateWin"), "Ctrl+Shift+N / Ctrl+N"],
+        [t("scClearData"), "Ctrl+Shift+Del"],
         [t("scLockPin"), "Ctrl+Shift+L"],
         [t("scDevFullZoom"), "F12 / F11 / Ctrl + / - / 0"],
       ],
@@ -356,7 +395,7 @@ function renderSettingsPage(data) {
         </aside>
 
         <div class="settings-content">
-          <form id="settingsForm">
+          <form id="settingsForm" novalidate>
             <div class="settings-topbar">
               <div class="settings-topbar-meta">
                 <h2 id="settingsPaneHeading" class="settings-pane-heading">${esc(tabsMeta.find((x) => x.id === activeSettingsTab)?.label || t("stTabGeneral"))}</h2>
@@ -364,6 +403,7 @@ function renderSettingsPage(data) {
               </div>
               <button id="btnSave" type="submit" class="btn btn-primary">${esc(t("saveSettings"))}</button>
             </div>
+            <div id="settingsValidationErr" class="inline-error" role="alert" style="display:none;margin-bottom:10px;"></div>
 
             ${restartRequired ? `
               <div class="restart-banner" role="status">
@@ -391,11 +431,27 @@ function renderSettingsPage(data) {
                   <option value="bing" ${s.search_engine === "bing" ? "selected" : ""}>Bing</option>
                   <option value="brave" ${s.search_engine === "brave" ? "selected" : ""}>Brave Search</option>
                   <option value="startpage" ${s.search_engine === "startpage" ? "selected" : ""}>Startpage</option>
+                  <option value="custom" ${s.search_engine === "custom" ? "selected" : ""}>${esc(t("searchEngineCustom"))}</option>
                 </select>
+              </div>
+              <div id="customSearchRow" class="row-item" data-setting-item style="${s.search_engine === "custom" ? "" : "display:none;"}">
+                <div><label for="sCustomSearchUrl" class="row-title">${esc(t("customSearchUrlLabel"))}</label><div class="row-meta">${esc(t("customSearchUrlDesc"))}</div></div>
+                <input id="sCustomSearchUrl" class="text-input" value="${esc(s.custom_search_url || "")}" placeholder="https://kagi.com/search?q=%s" style="width:280px;" />
               </div>
               <div class="row-item" data-setting-item>
                 <div><label for="sHome" class="row-title">${esc(t("homeLabel"))}</label></div>
                 <input id="sHome" class="text-input" value="${esc(s.home_url)}" style="width:260px;" />
+              </div>
+              <div class="row-item" data-setting-item>
+                <div style="min-width:0;flex:1;">
+                  <div class="row-title">${esc(t("downloadDirLabel"))}</div>
+                  <div class="perm-file-path" style="margin-top:4px;">${esc(s.download_dir || t("downloadDirDefault"))}</div>
+                </div>
+                <button id="btnPickDownloadDir" type="button" class="btn">${ICONS.folder}<span>${esc(t("downloadDirPickBtn"))}</span></button>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sAskWhereToSave" class="row-title">${esc(t("askWhereToSaveLabel"))}</label><div class="row-meta">${esc(t("askWhereToSaveDesc"))}</div></div>
+                <span class="switch"><input id="sAskWhereToSave" type="checkbox" ${s.ask_where_to_save ? "checked" : ""}/><span class="slider"></span></span>
               </div>
               <div class="card" data-setting-item style="margin-top:12px;">
                 <div class="row-title">${esc(t("kwSearchTitle"))}</div>
@@ -517,6 +573,10 @@ function renderSettingsPage(data) {
               <div class="row-item" data-setting-item>
                 <label for="sAb" class="row-title">${esc(t("abEnableLabel"))}</label>
                 <span class="switch"><input id="sAb" type="checkbox" ${s.adblock_enabled ? "checked" : ""}/><span class="slider"></span></span>
+              </div>
+              <div class="row-item" data-setting-item>
+                <label for="sBlockTrackers" class="row-title">${esc(t("blockTrackersLabel"))}</label>
+                <span class="switch"><input id="sBlockTrackers" type="checkbox" ${s.block_trackers !== false ? "checked" : ""}/><span class="slider"></span></span>
               </div>
               <div class="row-item" data-setting-item>
                 <label for="sCosmetic" class="row-title">${esc(t("cosmeticLabel"))}</label>
@@ -812,7 +872,7 @@ function renderSettingsPage(data) {
 
           <!-- Bookmarks Manager Tab (outside #settingsForm to avoid nested forms) -->
           <section class="settings-pane ${activeSettingsTab === "bookmarks" ? "active" : ""}" data-settings-pane="bookmarks" role="tabpanel">
-            <div id="settingsBookmarksMount" data-setting-item></div>
+            <div id="settingsBookmarksMount"></div>
           </section>
         </div>
       </div>
@@ -896,12 +956,47 @@ function renderSettingsPage(data) {
   syncSettingsView();
 
   const unsavedBadge = document.getElementById("settingsUnsavedBadge");
+  const valErrEl = document.getElementById("settingsValidationErr");
   const markUnsaved = () => {
+    isSettingsDirty = true;
     if (unsavedBadge) unsavedBadge.hidden = false;
   };
-  document.getElementById("settingsForm")?.addEventListener("change", (e) => {
-    if (e.target && e.target.id && e.target.id !== "settingsSearchInput" && !String(e.target.id).startsWith("cd") && !String(e.target.id).startsWith("mig") && !String(e.target.id).startsWith("pin") && e.target.id !== "syncPassInput") {
-      markUnsaved();
+  const isFormSettingControl = (target) => {
+    if (!target || !target.id) return false;
+    const id = String(target.id);
+    return id !== "settingsSearchInput"
+      && !id.startsWith("cd")
+      && !id.startsWith("mig")
+      && !id.startsWith("pin")
+      && id !== "syncPassInput";
+  };
+  const settingsFormEl = document.getElementById("settingsForm");
+  settingsFormEl?.addEventListener("change", (e) => {
+    if (isFormSettingControl(e.target)) markUnsaved();
+  });
+  settingsFormEl?.addEventListener("input", (e) => {
+    if (isFormSettingControl(e.target)) markUnsaved();
+  });
+
+  const searchEngineEl = document.getElementById("sSearch");
+  const customSearchRow = document.getElementById("customSearchRow");
+  searchEngineEl?.addEventListener("change", () => {
+    if (customSearchRow) customSearchRow.style.display = searchEngineEl.value === "custom" ? "" : "none";
+  });
+  document.getElementById("btnPickDownloadDir")?.addEventListener("click", () => send("PickDownloadFolder"));
+
+  ["pinCurrent", "pinNew"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        document.getElementById("btnSavePin")?.click();
+      }
+    });
+  });
+  document.getElementById("syncPassInput")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      document.getElementById("btnSaveSyncPass")?.click();
     }
   });
 
@@ -1055,7 +1150,9 @@ function renderSettingsPage(data) {
     theme: selectedTheme,
     accent_color: selectedAccent,
     search_engine: document.getElementById("sSearch").value,
+    custom_search_url: document.getElementById("sCustomSearchUrl")?.value.trim() || "",
     home_url: document.getElementById("sHome").value.trim() || "ferox://newtab",
+    ask_where_to_save: document.getElementById("sAskWhereToSave")?.checked ?? false,
     tab_sleep_minutes: Math.max(0, Number(document.getElementById("sSleep").value) || 0),
     restore_session: document.getElementById("sRestore").checked,
     show_bookmarks_bar: document.getElementById("sBmBar").checked,
@@ -1064,6 +1161,7 @@ function renderSettingsPage(data) {
     hover_miniplayer_btn: document.getElementById("sHoverPip").checked,
     miniplayer_pause_on_close: document.getElementById("sMpPauseClose").checked,
     adblock_enabled: document.getElementById("sAb").checked,
+    block_trackers: document.getElementById("sBlockTrackers")?.checked ?? true,
     cosmetic_filtering: document.getElementById("sCosmetic").checked,
     block_cookie_banners: document.getElementById("sCookieBanner").checked,
     auto_clean_urls: document.getElementById("sAutoCleanUrl").checked,
@@ -1104,9 +1202,11 @@ function renderSettingsPage(data) {
     });
   };
   const applyAndPersistAppearance = () => {
-    const nextSettings = collectUpdatedSettings();
-    window.FEROX_APPLY_APPEARANCE(nextSettings);
-    send("SaveSettings", { settings: nextSettings });
+    const appearanceOnly = { ...s, theme: selectedTheme, accent_color: selectedAccent };
+    s.theme = selectedTheme;
+    s.accent_color = selectedAccent;
+    window.FEROX_APPLY_APPEARANCE(appearanceOnly);
+    send("SaveSettings", { settings: appearanceOnly });
   };
 
   themeSelect?.addEventListener("change", () => {
@@ -1132,6 +1232,32 @@ function renderSettingsPage(data) {
   document.getElementById("settingsForm").addEventListener("submit", (e) => {
     e.preventDefault();
     const nextSettings = collectUpdatedSettings();
+    if (nextSettings.search_engine === "custom") {
+      const u = nextSettings.custom_search_url;
+      if (!/^https?:\/\/.+/i.test(u) || !u.includes("%s")) {
+        if (valErrEl) {
+          valErrEl.textContent = t("customSearchUrlErr");
+          valErrEl.style.display = "block";
+        }
+        switchToSettingsTab("general");
+        document.getElementById("sCustomSearchUrl")?.focus();
+        return;
+      }
+    }
+    if (nextSettings.doh_mode !== "off" && nextSettings.doh_provider === "custom") {
+      const du = nextSettings.doh_custom_url;
+      if (!/^https:\/\/.+/i.test(du)) {
+        if (valErrEl) {
+          valErrEl.textContent = t("dohCustomUrlErr");
+          valErrEl.style.display = "block";
+        }
+        switchToSettingsTab("security");
+        document.getElementById("sDohCustomUrl")?.focus();
+        return;
+      }
+    }
+    if (valErrEl) valErrEl.style.display = "none";
+    isSettingsDirty = false;
     window.FEROX_APPLY_APPEARANCE(nextSettings);
     send("SaveSettings", { settings: nextSettings });
     if (unsavedBadge) unsavedBadge.hidden = true;

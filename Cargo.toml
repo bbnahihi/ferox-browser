@@ -1,6 +1,6 @@
 [package]
 name = "ferox-browser"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 license = "MIT"
 description = "Ferox Browser - High-efficiency Chromium (WebView2) web browser in Rust with native adblock-rust and Chrome/MV3 extensions"
@@ -16,7 +16,6 @@ windows = { version = "0.62", features = [
     "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_System_Com",
-    "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
@@ -44,6 +43,9 @@ aes-gcm = "0.10"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 sha2 = "0.10"
 getrandom = "0.2"
+psl = "2"
+ring = "0.17"
+zeroize = "1"
 
 [profile.release]
 opt-level = 3

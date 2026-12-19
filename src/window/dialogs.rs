@@ -19,8 +19,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog, ShellExecuteW,
-    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog, IShellItem,
+    SHCreateItemFromParsingName, ShellExecuteW, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+    FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -86,6 +87,42 @@ pub(super) fn pick_save_file_dialog(
     }
 }
 
+pub fn pick_download_save_path(
+    owner: Option<HWND>,
+    title: &str,
+    default_name: &str,
+    initial_dir: &str,
+) -> Option<PathBuf> {
+    unsafe {
+        let dialog: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dialog.GetOptions().ok()?;
+        dialog
+            .SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM)
+            .ok()?;
+        let title_w = HSTRING::from(title);
+        let name_w = HSTRING::from(default_name);
+        dialog.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;
+        dialog.SetFileName(PCWSTR(name_w.as_ptr())).ok()?;
+        if !initial_dir.trim().is_empty() {
+            let dir_w = HSTRING::from(initial_dir.trim());
+            if let Ok(folder_item) =
+                SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(dir_w.as_ptr()), None)
+            {
+                let _ = dialog.SetDefaultFolder(&folder_item);
+            }
+        }
+        if dialog.Show(owner).is_err() {
+            return None;
+        }
+        let item = dialog.GetResult().ok()?;
+        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path_str = pwstr.to_string().ok();
+        CoTaskMemFree(Some(pwstr.0 as *const _));
+        path_str.map(PathBuf::from)
+    }
+}
+
 pub fn set_process_eco_qos(enable: bool) {
     unsafe {
         let state = PROCESS_POWER_THROTTLING_STATE {
@@ -135,6 +172,33 @@ pub fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> bool {
     }
 }
 
+pub fn read_text_from_clipboard(hwnd: HWND) -> Option<String> {
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return None;
+        }
+        let mut out = None;
+        if let Ok(handle) = GetClipboardData(CF_UNICODETEXT.0 as u32) {
+            if !handle.0.is_null() {
+                let hmem = HGLOBAL(handle.0);
+                let size_bytes = GlobalSize(hmem);
+                if size_bytes >= std::mem::size_of::<u16>() {
+                    let ptr = GlobalLock(hmem);
+                    if !ptr.is_null() {
+                        let max_u16 = (size_bytes / std::mem::size_of::<u16>()).min(65_536);
+                        let slice = std::slice::from_raw_parts(ptr as *const u16, max_u16);
+                        let len = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+                        out = Some(String::from_utf16_lossy(&slice[..len]));
+                        let _ = GlobalUnlock(hmem);
+                    }
+                }
+            }
+        }
+        let _ = CloseClipboard();
+        out
+    }
+}
+
 pub fn clear_clipboard_if_matches(hwnd: HWND, expected: &str) -> bool {
     if expected.is_empty() {
         return false;
@@ -148,15 +212,17 @@ pub fn clear_clipboard_if_matches(hwnd: HWND, expected: &str) -> bool {
             if !handle.0.is_null() {
                 let hmem = HGLOBAL(handle.0);
                 let size_bytes = GlobalSize(hmem);
-                let ptr = GlobalLock(hmem);
-                if !ptr.is_null() && size_bytes >= std::mem::size_of::<u16>() {
-                    let max_u16 = size_bytes / std::mem::size_of::<u16>();
-                    let slice = std::slice::from_raw_parts(ptr as *const u16, max_u16);
-                    let len = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
-                    if String::from_utf16_lossy(&slice[..len]) == expected {
-                        matched = true;
+                if size_bytes >= std::mem::size_of::<u16>() {
+                    let ptr = GlobalLock(hmem);
+                    if !ptr.is_null() {
+                        let max_u16 = size_bytes / std::mem::size_of::<u16>();
+                        let slice = std::slice::from_raw_parts(ptr as *const u16, max_u16);
+                        let len = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+                        if String::from_utf16_lossy(&slice[..len]) == expected {
+                            matched = true;
+                        }
+                        let _ = GlobalUnlock(hmem);
                     }
-                    let _ = GlobalUnlock(hmem);
                 }
             }
         }

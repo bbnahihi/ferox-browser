@@ -10,11 +10,12 @@ use crate::extensions::{
     download_and_unpack_webstore_crx, parse_chrome_webstore_id, unpack_extension_package,
 };
 use crate::importer::{
-    default_export_path, detect_installed_browsers, export_netscape_bookmarks_html,
-    parse_netscape_bookmarks_html,
+    default_export_path, export_netscape_bookmarks_html, parse_netscape_bookmarks_html,
 };
 use crate::ipc::{BrowserSettings, HostEvent, UiCommand};
-use crate::os_integration::{open_default_apps_settings, register_default_browser, spawn_new_window};
+use crate::os_integration::{
+    open_default_apps_settings, register_default_browser, spawn_new_window, spawn_new_window_opts,
+};
 use crate::security::{
     build_fill_password_script, decrypt_secret_dpapi, decrypt_vault_payload, encrypt_secret_dpapi,
     encrypt_vault_payload, format_passwords_csv, generate_salt, hash_pin,
@@ -22,15 +23,20 @@ use crate::security::{
     PortablePasswordRecord,
 };
 use crate::storage::ExtensionMeta;
-use crate::urls::{internal_page_name, looks_like_url, INTERNAL_PAGES};
+use crate::url_cleaner::clean_tracking_url;
+use crate::urls::{
+    internal_page_name, looks_like_url, sanitize_custom_search_url, INTERNAL_PAGES,
+};
 use crate::util::{extract_host, write_atomic};
 use crate::webview::{
     add_browser_extension, apply_tracking_prevention, clear_browsing_data,
     clear_origin_storage_cdp, clear_site_cookies, download_cancel, download_pause,
-    download_resume, execute_find_in_page, execute_script, post_json, remove_extension,
-    set_controller_bounds, set_extension_enabled, url_origin,
+    download_resume, ensure_webview_resumed, execute_script, move_focus_programmatic, post_json,
+    remove_extension, set_controller_bounds, set_extension_enabled, url_origin,
 };
-use crate::window::{copy_text_to_clipboard, open_shell_path, show_in_explorer};
+use crate::window::{
+    copy_text_to_clipboard, open_shell_path, read_text_from_clipboard, show_in_explorer,
+};
 
 use super::popups::PopupKind;
 use super::BrowserApp;
@@ -85,13 +91,26 @@ impl BrowserApp {
             | UiCommand::CloseTabsBelow { .. }
             | UiCommand::CloseDuplicateTabs
             | UiCommand::ReopenClosedTab
+            | UiCommand::ReopenClosedTabItem { .. }
+            | UiCommand::ClearClosedTabs
             | UiCommand::DuplicateTab { .. }
             | UiCommand::ReloadTab { .. }
             | UiCommand::PinTab { .. }
             | UiCommand::ToggleMuteTab { .. }
             | UiCommand::SleepTab { .. }
+            | UiCommand::WakeTab { .. }
+            | UiCommand::BookmarkTab { .. }
+            | UiCommand::ReloadAllWorkspaceTabs
+            | UiCommand::ReloadTabGroup { .. }
+            | UiCommand::UngroupTabGroup { .. }
+            | UiCommand::CloseTabGroup { .. }
+            | UiCommand::NewTabInGroup { .. }
             | UiCommand::ReorderTab { .. }
             | UiCommand::Navigate { .. }
+            | UiCommand::PasteAndGo
+            | UiCommand::OmniboxContextAction { .. }
+            | UiCommand::CopyText { .. }
+            | UiCommand::OpenGlance { .. }
             | UiCommand::Back
             | UiCommand::Forward
             | UiCommand::Reload
@@ -108,6 +127,7 @@ impl BrowserApp {
             | UiCommand::RenameBookmarkFolder { .. }
             | UiCommand::DeleteBookmarkFolder { .. }
             | UiCommand::OpenBookmarkFolder { .. }
+            | UiCommand::OpenBookmarksBarAll
             | UiCommand::ToggleBookmarksBar
             | UiCommand::ToggleAdblockGlobal
             | UiCommand::ToggleAdblockSite { .. }
@@ -236,6 +256,7 @@ impl BrowserApp {
             | UiCommand::CheckForUpdates
             | UiCommand::DownloadAndInstallUpdate
             | UiCommand::ApplyPendingUpdate
+            | UiCommand::PickDownloadFolder
             | UiCommand::PickSyncFolder
             | UiCommand::SetSyncPassphrase { .. }
             | UiCommand::ClearSyncPassphrase
@@ -271,10 +292,15 @@ impl BrowserApp {
             }
             UiCommand::MoveTabToNewWindow { tab_id } => {
                 self.close_popup();
-                let Some(url) = self.tabs.iter().find(|t| t.id == tab_id).map(|t| t.url.clone()) else {
+                let Some((url, is_priv)) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .map(|t| (t.url.clone(), t.is_private))
+                else {
                     return;
                 };
-                match spawn_new_window(&[url], self.dev_mode) {
+                match spawn_new_window_opts(&[url], self.dev_mode, is_priv) {
                     Ok(()) => {
                         if self.tabs.len() <= 1 {
                             let home = self.settings.home_url.clone();
@@ -323,6 +349,14 @@ impl BrowserApp {
             }
             UiCommand::CloseTab { tab_id } => self.close_tab(tab_id),
             UiCommand::ReopenClosedTab => self.reopen_closed_tab(),
+            UiCommand::ReopenClosedTabItem { id } => self.reopen_closed_tab_by_id(id),
+            UiCommand::ClearClosedTabs => {
+                self.clear_closed_tabs();
+                self.send_toast(
+                    self.tr("Đã xóa danh sách tab vừa đóng", "Cleared recently closed tabs"),
+                    "info",
+                );
+            }
             UiCommand::DuplicateTab { tab_id } => {
                 if let Some((u, p, ws, gn, gc)) = self
                     .tabs
@@ -377,6 +411,166 @@ impl BrowserApp {
             UiCommand::CloseTabsBelow { tab_id } => self.close_tabs_below(tab_id),
             UiCommand::CloseDuplicateTabs => self.close_duplicate_tabs(),
             UiCommand::SleepTab { tab_id } => self.sleep_tab_by_id(tab_id),
+            UiCommand::WakeTab { tab_id } => {
+                self.close_popup();
+                self.wake_tab(tab_id);
+                self.mark_shell_dirty();
+            }
+            UiCommand::BookmarkTab { tab_id } => {
+                self.close_popup();
+                if let Some((title, url)) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .map(|t| (t.title.clone(), t.url.clone()))
+                {
+                    if url.starts_with("http://") || url.starts_with("https://") {
+                        let already = self.bookmarks_cache.iter().any(|b| b.url == url);
+                        let _ = self.storage.toggle_bookmark(&title, &url);
+                        self.refresh_bookmarks_cache();
+                        self.mark_shell_dirty();
+                        self.refresh_open_internal_pages("bookmarks");
+                        let msg = if already {
+                            self.tr("Đã xóa dấu trang", "Removed bookmark")
+                        } else {
+                            self.tr("Đã lưu dấu trang", "Saved bookmark")
+                        };
+                        self.send_toast(msg, "success");
+                    }
+                }
+            }
+            UiCommand::ReloadAllWorkspaceTabs => {
+                self.close_popup();
+                let active_ws = self.active_workspace_id.clone();
+                let ids: Vec<u64> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| {
+                        !t.is_sleeping && (t.is_pinned || t.workspace_id == active_ws)
+                    })
+                    .map(|t| t.id)
+                    .collect();
+                for id in ids {
+                    self.reload_tab(id);
+                }
+            }
+            UiCommand::ReloadTabGroup { group_name } => {
+                self.close_popup();
+                let active_ws = self.active_workspace_id.clone();
+                let ids: Vec<u64> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| {
+                        !t.is_pinned
+                            && !t.is_sleeping
+                            && t.workspace_id == active_ws
+                            && t.group_name == group_name
+                    })
+                    .map(|t| t.id)
+                    .collect();
+                for id in ids {
+                    self.reload_tab(id);
+                }
+            }
+            UiCommand::UngroupTabGroup { group_name } => {
+                self.close_popup();
+                let active_ws = self.active_workspace_id.clone();
+                for t in &mut self.tabs {
+                    if !t.is_pinned
+                        && t.workspace_id == active_ws
+                        && t.group_name == group_name
+                    {
+                        t.group_name.clear();
+                        t.group_color.clear();
+                    }
+                }
+                self.session_dirty = true;
+                self.mark_shell_dirty();
+            }
+            UiCommand::CloseTabGroup { group_name } => {
+                self.close_popup();
+                let active_ws = self.active_workspace_id.clone();
+                let ids: Vec<u64> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| {
+                        !t.is_pinned
+                            && t.workspace_id == active_ws
+                            && t.group_name == group_name
+                    })
+                    .map(|t| t.id)
+                    .collect();
+                for id in ids {
+                    self.close_tab(id);
+                }
+            }
+            UiCommand::NewTabInGroup {
+                group_name,
+                group_color,
+            } => {
+                self.close_popup();
+                let home = self.settings.home_url.clone();
+                let new_id = self.create_tab(&home, false, true, false);
+                let clean_name: String = group_name.trim().chars().take(24).collect();
+                let clean_color = if group_color.trim().starts_with('#')
+                    && group_color.trim().len() == 7
+                {
+                    group_color.trim().to_string()
+                } else {
+                    "#3b82f6".to_string()
+                };
+                if !clean_name.is_empty() {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == new_id) {
+                        t.group_name = clean_name;
+                        t.group_color = clean_color;
+                    }
+                    self.session_dirty = true;
+                    self.mark_shell_dirty();
+                }
+            }
+            UiCommand::CopyText {
+                text,
+                clean_url,
+                toast,
+            } => {
+                let final_text = if clean_url {
+                    clean_tracking_url(&text).cleaned
+                } else {
+                    text
+                };
+                if !final_text.is_empty()
+                    && copy_text_to_clipboard(self.window.hwnd_main, &final_text)
+                {
+                    if let Some(msg) = toast.filter(|m| !m.trim().is_empty()) {
+                        self.send_toast(&msg, "success");
+                    }
+                }
+            }
+            UiCommand::OpenGlance { url } => {
+                self.open_glance(&url);
+            }
+            UiCommand::PasteAndGo => {
+                self.close_popup();
+                if let Some(raw) = read_text_from_clipboard(self.window.hwnd_main) {
+                    let trimmed = raw.trim();
+                    if !trimmed.is_empty() {
+                        let resolved = self.resolve_omnibox_input(trimmed);
+                        self.navigate_active_tab(&resolved);
+                    }
+                }
+            }
+            UiCommand::OmniboxContextAction { action } => {
+                self.close_popup();
+                let text = if action == "paste" {
+                    read_text_from_clipboard(self.window.hwnd_main).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                if action != "copy" {
+                    move_focus_programmatic(&self.shell_ctrl);
+                }
+                self.send_chrome_event(&HostEvent::OmniboxEdit { action, text });
+            }
             UiCommand::ReorderTab { tab_id, to_index } => {
                 if let Some(from) = self.tabs.iter().position(|t| t.id == tab_id) {
                     let was_pinned = self.tabs[from].is_pinned;
@@ -521,10 +715,31 @@ impl BrowserApp {
                     self.send_toast(&msg, "success");
                 }
             }
+            UiCommand::OpenBookmarksBarAll => {
+                self.close_popup();
+                let urls: Vec<String> = self
+                    .bookmarks_cache
+                    .iter()
+                    .take(15)
+                    .map(|b| b.url.clone())
+                    .collect();
+                let count = urls.len();
+                for u in urls {
+                    self.create_tab(&u, false, false, false);
+                }
+                if count > 0 {
+                    let msg = if self.is_en() {
+                        format!("Opened {} bookmark(s) in background tabs", count)
+                    } else {
+                        format!("Đã mở {} dấu trang trong các tab nền", count)
+                    };
+                    self.send_toast(&msg, "success");
+                }
+            }
             UiCommand::ToggleBookmarksBar => self.toggle_bookmarks_bar(),
             UiCommand::ToggleAdblockGlobal => {
-                let next = !self.adblock.read().unwrap().is_enabled();
-                self.adblock.write().unwrap().set_enabled(next);
+                let next = !self.adblock.read().unwrap_or_else(|e| e.into_inner()).is_enabled();
+                self.adblock.write().unwrap_or_else(|e| e.into_inner()).set_enabled(next);
                 self.adblock_enabled_flag.store(next, Ordering::Relaxed);
                 self.settings.adblock_enabled = next;
                 let _ = self.storage.save_settings(&self.settings);
@@ -534,9 +749,16 @@ impl BrowserApp {
                 self.refresh_open_internal_pages("adblock");
             }
             UiCommand::ToggleAdblockSite { host } => {
-                let currently = self.adblock.read().unwrap().is_host_whitelisted(&host);
+                let currently = self
+                    .adblock
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_host_whitelisted(&host);
                 let next = !currently;
-                self.adblock.write().unwrap().set_whitelisted(&host, next);
+                self.adblock
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_whitelisted(&host, next);
                 let _ = self.storage.set_whitelisted(&host, next);
                 self.sync_youtube_adblock_scripts();
                 self.mark_shell_dirty();
@@ -556,7 +778,7 @@ impl BrowserApp {
                 let pref = self
                     .adblock
                     .write()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .set_list_enabled_no_rebuild(&id, enabled);
                 if let Some(p) = pref {
                     let _ = self.storage.save_filter_list_pref(&p);
@@ -566,13 +788,21 @@ impl BrowserApp {
                     let _ = self.storage.save_settings(&self.settings);
                     self.mark_shell_dirty();
                     self.refresh_open_internal_pages("settings");
+                } else if id == "easyprivacy" {
+                    self.settings.block_trackers = enabled;
+                    let _ = self.storage.save_settings(&self.settings);
+                    self.mark_shell_dirty();
+                    self.refresh_open_internal_pages("settings");
                 }
                 self.spawn_adblock_rebuild();
                 self.refresh_open_internal_pages("adblock");
             }
-            UiCommand::UpdateFilterLists => self.start_filter_list_update(),
+            UiCommand::UpdateFilterLists => {
+                self.filter_update_manual = true;
+                self.start_filter_list_update();
+            }
             UiCommand::ClearBlockedLog => {
-                self.adblock.write().unwrap().clear_log();
+                self.adblock.write().unwrap_or_else(|e| e.into_inner()).clear_log();
                 self.refresh_open_internal_pages("adblock");
             }
             _ => unreachable!(),
@@ -789,21 +1019,7 @@ impl BrowserApp {
                 forward,
                 match_case,
             } => {
-                if query.trim().is_empty() {
-                    self.send_chrome_event(&HostEvent::FindResult { query, found: true });
-                } else if let Some(tab) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
-                    if let Some(wv) = &tab.webview {
-                        if let Ok(q_json) = serde_json::to_string(&query) {
-                            let js = format!(
-                                "window.find({}, {}, {}, true, false, true, false);",
-                                q_json,
-                                if match_case { "true" } else { "false" },
-                                if forward { "false" } else { "true" }
-                            );
-                            execute_find_in_page(wv, &js, query, self.tx.clone());
-                        }
-                    }
-                }
+                self.run_find_in_page(query, forward, match_case);
             }
             UiCommand::CloseFindBar => self.close_find_bar(),
             UiCommand::ZoomIn => self.adjust_zoom(0.1),
@@ -893,8 +1109,9 @@ impl BrowserApp {
         }
     }
 
-    fn cmd_save_settings(&mut self, settings: BrowserSettings) {
+    fn cmd_save_settings(&mut self, mut settings: BrowserSettings) {
         let prev_adblock = self.settings.adblock_enabled;
+        let prev_block_trackers = self.settings.block_trackers;
         let prev_cosmetic = self.settings.cosmetic_filtering;
         let prev_cookie_banners = self.settings.block_cookie_banners;
         let prev_auto_hide = self.settings.auto_hide_top_bar;
@@ -914,11 +1131,21 @@ impl BrowserApp {
         let prev_hover_pip = self.settings.hover_miniplayer_btn;
         let prev_popup_blocker = self.settings.popup_blocker_enabled;
 
+        // Preserve persisted window geometry and sanitize custom search template
+        settings.window_x = self.settings.window_x;
+        settings.window_y = self.settings.window_y;
+        settings.window_w = self.settings.window_w;
+        settings.window_h = self.settings.window_h;
+        settings.window_maximized = self.settings.window_maximized;
+        if !settings.custom_search_url.trim().is_empty() {
+            settings.custom_search_url =
+                sanitize_custom_search_url(&settings.custom_search_url).unwrap_or_default();
+        }
         self.settings = settings;
         let _ = self.storage.save_settings(&self.settings);
 
         {
-            let mut sec = self.security_state.write().unwrap();
+            let mut sec = self.security_state.write().unwrap_or_else(|e| e.into_inner());
             sec.update_from_settings(&self.settings);
         }
         self.gpc_enabled_flag
@@ -965,7 +1192,7 @@ impl BrowserApp {
             let allowed_hosts = self
                 .security_state
                 .read()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .popup_allowed_hosts
                 .clone();
             for t in &self.tabs {
@@ -973,14 +1200,14 @@ impl BrowserApp {
                     let host = extract_host(&t.url);
                     let enabled =
                         self.settings.popup_blocker_enabled && !allowed_hosts.contains(&host);
-                    execute_script(
-                        wv,
-                        if enabled {
-                            "window.__feroxPopupGuardEnabled = true;"
-                        } else {
-                            "window.__feroxPopupGuardEnabled = false;"
-                        },
-                    );
+                    let msg = serde_json::json!({
+                        "__feroxHostPopupGuard": true,
+                        "ferox_host_token": t.host_msg_token.as_ref(),
+                        "enabled": enabled,
+                    });
+                    if let Ok(json) = serde_json::to_string(&msg) {
+                        post_json(wv, &json);
+                    }
                 }
             }
         }
@@ -990,27 +1217,51 @@ impl BrowserApp {
         {
             self.adblock_enabled_flag
                 .store(self.settings.adblock_enabled, Ordering::Relaxed);
-            let mut ab = self.adblock.write().unwrap();
+            let mut ab = self.adblock.write().unwrap_or_else(|e| e.into_inner());
             ab.set_enabled(self.settings.adblock_enabled);
             ab.set_cosmetic_enabled(self.settings.cosmetic_filtering);
             drop(ab);
             self.sync_youtube_adblock_scripts();
         }
 
+        let mut need_ab_rebuild = false;
         if prev_cookie_banners != self.settings.block_cookie_banners {
             let pref = self
                 .adblock
                 .write()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .set_list_enabled_no_rebuild("easylist_cookie", self.settings.block_cookie_banners);
             if let Some(p) = pref {
                 let _ = self.storage.save_filter_list_pref(&p);
             }
+            need_ab_rebuild = true;
+        }
+        if prev_block_trackers != self.settings.block_trackers {
+            let pref = self
+                .adblock
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_list_enabled_no_rebuild("easyprivacy", self.settings.block_trackers);
+            if let Some(p) = pref {
+                let _ = self.storage.save_filter_list_pref(&p);
+            }
+            need_ab_rebuild = true;
+        }
+        if need_ab_rebuild {
             self.spawn_adblock_rebuild();
         }
 
         if prev_auto_hide != self.settings.auto_hide_top_bar {
             self.hide_floating_top_chrome_immediately();
+        }
+
+        if self.settings.tab_sleep_minutes == 0 {
+            for t in &self.tabs {
+                t.set_low_memory_cached(false);
+                if let Some(wv) = &t.webview {
+                    ensure_webview_resumed(wv);
+                }
+            }
         }
 
         if prev_auto_update_app != self.settings.auto_update_app {
@@ -1125,7 +1376,10 @@ impl BrowserApp {
                     .storage
                     .set_site_permission(&clean_origin, &clean_kind, &state);
                 {
-                    let mut guard = self.site_permissions.write().unwrap();
+                    let mut guard = self
+                        .site_permissions
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner());
                     if state == "allow" || state == "deny" {
                         guard.insert((clean_origin, clean_kind), state);
                     } else {
@@ -1142,6 +1396,11 @@ impl BrowserApp {
                 cache,
                 site_data,
             } => {
+                if history || site_data {
+                    let _ = self.storage.clear_favicons();
+                    self.favicon_cache.clear();
+                    self.shell_dirty_favicons = true;
+                }
                 if history {
                     let _ = self.storage.clear_history();
                     self.refresh_open_internal_pages("history");
@@ -1173,7 +1432,7 @@ impl BrowserApp {
                     host.trim().to_ascii_lowercase()
                 };
                 {
-                    let mut sec = self.security_state.write().unwrap();
+                    let mut sec = self.security_state.write().unwrap_or_else(|e| e.into_inner());
                     match kind.as_str() {
                         "https" => {
                             sec.https_exceptions.insert(target_host);
@@ -1208,13 +1467,20 @@ impl BrowserApp {
                     if !clean.is_empty() {
                         self.security_state
                             .write()
-                            .unwrap()
+                            .unwrap_or_else(|e| e.into_inner())
                             .popup_allowed_hosts
                             .insert(clean.clone());
                         if let Some(t) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
                             if extract_host(&t.url) == clean {
                                 if let Some(wv) = &t.webview {
-                                    execute_script(wv, "window.__feroxPopupGuardEnabled = false;");
+                                    let msg = serde_json::json!({
+                                        "__feroxHostPopupGuard": true,
+                                        "ferox_host_token": t.host_msg_token.as_ref(),
+                                        "enabled": false,
+                                    });
+                                    if let Ok(json) = serde_json::to_string(&msg) {
+                                        post_json(wv, &json);
+                                    }
                                 }
                             }
                         }
@@ -1239,7 +1505,10 @@ impl BrowserApp {
                         .storage
                         .set_site_permission(&clean_origin, "javascript", state_str);
                     {
-                        let mut guard = self.site_permissions.write().unwrap();
+                        let mut guard = self
+                            .site_permissions
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner());
                         if enabled {
                             guard.remove(&(clean_origin.clone(), "javascript".to_string()));
                         } else {
@@ -1356,7 +1625,7 @@ impl BrowserApp {
                             );
                             self.site_permissions
                                 .write()
-                                .unwrap()
+                                .unwrap_or_else(|e| e.into_inner())
                                 .insert((prompt.origin, prompt.kind), state_str.to_string());
                         }
                         unsafe {
@@ -1409,6 +1678,20 @@ impl BrowserApp {
                 }
             }
             UiCommand::UnlockBrowser { pin } => {
+                if let Some(until) = self.pin_locked_until {
+                    let now = std::time::Instant::now();
+                    if now < until {
+                        let secs = (until - now).as_secs().max(1);
+                        let msg = if self.is_en() {
+                            format!("Too many failed attempts. Try again in {}s", secs)
+                        } else {
+                            format!("Nhập sai quá nhiều lần. Vui lòng thử lại sau {} giây", secs)
+                        };
+                        self.send_chrome_event(&HostEvent::UnlockResult { ok: false, message: msg });
+                        return;
+                    }
+                    self.pin_locked_until = None;
+                }
                 let ok = self
                     .pin_hash
                     .as_deref()
@@ -1431,10 +1714,28 @@ impl BrowserApp {
                         message: String::new(),
                     });
                 } else {
-                    self.send_chrome_event(&HostEvent::UnlockResult {
-                        ok: false,
-                        message: self.tr("Mã PIN không đúng", "Incorrect PIN").to_string(),
-                    });
+                    self.pin_failed_attempts = self.pin_failed_attempts.saturating_add(1);
+                    let lockout_secs = match self.pin_failed_attempts {
+                        0..=4 => 0,
+                        5 => 5,
+                        6 => 15,
+                        7 => 30,
+                        _ => 60,
+                    };
+                    if lockout_secs > 0 {
+                        self.pin_locked_until =
+                            Some(std::time::Instant::now() + std::time::Duration::from_secs(lockout_secs));
+                    }
+                    let msg = if lockout_secs > 0 {
+                        if self.is_en() {
+                            format!("Incorrect PIN. Wait {}s before trying again.", lockout_secs)
+                        } else {
+                            format!("Mã PIN không đúng. Chờ {} giây trước khi thử lại.", lockout_secs)
+                        }
+                    } else {
+                        self.tr("Mã PIN không đúng", "Incorrect PIN").to_string()
+                    };
+                    self.send_chrome_event(&HostEvent::UnlockResult { ok: false, message: msg });
                 }
             }
             UiCommand::SavePassword {
@@ -1462,6 +1763,7 @@ impl BrowserApp {
                         .map_err(|e| e.to_string())
                 }) {
                     Ok(()) => {
+                        self.refresh_saved_passwords_cache();
                         self.mark_shell_dirty();
                         self.sync_password_autofill_all_tabs();
                         self.refresh_open_internal_pages("passwords");
@@ -1501,6 +1803,7 @@ impl BrowserApp {
                         .map_err(|e| e.to_string())
                 }) {
                     Ok(()) => {
+                        self.refresh_saved_passwords_cache();
                         self.mark_shell_dirty();
                         self.sync_password_autofill_all_tabs();
                         self.refresh_open_internal_pages("passwords");
@@ -1516,6 +1819,7 @@ impl BrowserApp {
             }
             UiCommand::DeletePassword { id } => {
                 let _ = self.storage.delete_saved_password(id);
+                self.refresh_saved_passwords_cache();
                 self.mark_shell_dirty();
                 self.sync_password_autofill_all_tabs();
                 self.refresh_open_internal_pages("passwords");
@@ -1628,6 +1932,7 @@ impl BrowserApp {
                                 .map_err(|e| e.to_string())
                         }) {
                             Ok(()) => {
+                                self.refresh_saved_passwords_cache();
                                 self.sync_password_autofill_all_tabs();
                                 self.refresh_open_internal_pages("passwords");
                                 self.send_toast(
@@ -1746,6 +2051,7 @@ impl BrowserApp {
                         }
                     }
                 }
+                self.refresh_saved_passwords_cache();
                 self.mark_shell_dirty();
                 self.sync_password_autofill_all_tabs();
                 self.refresh_open_internal_pages("passwords");
@@ -1800,6 +2106,7 @@ impl BrowserApp {
                         }
                     }
                 }
+                self.refresh_saved_passwords_cache();
                 self.mark_shell_dirty();
                 self.sync_password_autofill_all_tabs();
                 self.refresh_open_internal_pages("passwords");
@@ -1856,7 +2163,7 @@ impl BrowserApp {
                 permission_granted,
             } => self.import_browser_data(&browser_id, bookmarks, history, permission_granted),
             UiCommand::RescanBrowsers => {
-                let count = detect_installed_browsers().len();
+                let count = self.rescan_detected_browsers().len();
                 for page in ["settings", "bookmarks", "history"] {
                     self.refresh_open_internal_pages(page);
                 }
@@ -1988,6 +2295,22 @@ impl BrowserApp {
             UiCommand::CheckForUpdates => self.start_update_check(false),
             UiCommand::DownloadAndInstallUpdate => self.start_update_download(false),
             UiCommand::ApplyPendingUpdate => self.apply_pending_update(true),
+            UiCommand::PickDownloadFolder => {
+                if let Some(dir) = self.window.pick_download_folder() {
+                    self.settings.download_dir = dir.to_string_lossy().to_string();
+                    let _ = self.storage.save_settings(&self.settings);
+                    self.security_state
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .update_from_settings(&self.settings);
+                    self.mark_shell_dirty();
+                    self.refresh_open_internal_pages("settings");
+                    self.send_toast(
+                        self.tr("Đã chọn thư mục tải xuống", "Selected download folder"),
+                        "success",
+                    );
+                }
+            }
             UiCommand::PickSyncFolder => {
                 if let Some(dir) = self.window.pick_sync_folder() {
                     self.settings.sync_folder_path = dir.to_string_lossy().to_string();
@@ -2049,7 +2372,10 @@ impl BrowserApp {
 
     fn reload_custom_rules_and_rebuild(&mut self) {
         let rules = self.storage.list_custom_rules();
-        self.adblock.write().unwrap().set_custom_rules_no_rebuild(rules);
+        self.adblock
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_custom_rules_no_rebuild(rules);
         self.spawn_adblock_rebuild();
         self.refresh_open_internal_pages("adblock");
     }

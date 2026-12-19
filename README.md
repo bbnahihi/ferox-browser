@@ -10,7 +10,7 @@
 
   <p>
     <a href="https://github.com/bbnahihi/ferox-browser/releases/latest">
-      <img src="https://img.shields.io/badge/Version-1.0.0-blue?style=flat-square" alt="Version 1.0.0">
+      <img src="https://img.shields.io/badge/Version-1.2.0-blue?style=flat-square" alt="Version 1.2.0">
     </a>
     <a href="https://github.com/bbnahihi/ferox-browser/actions/workflows/ci.yml">
       <img src="https://github.com/bbnahihi/ferox-browser/actions/workflows/ci.yml/badge.svg" alt="Windows CI">
@@ -119,7 +119,7 @@ Needed only when building Ferox Browser or its Windows installer from source:
 | :--- | :--- | :--- |
 | **Rust Toolchain** | Edition `2021`, `x86_64-pc-windows-msvc` | Compiles `ferox-browser.exe` (`Cargo.toml` -> `edition = "2021"`) |
 | **Windows 10/11 SDK (`rc.exe`)** | Optional (`x64\rc.exe`) | Compiles `assets/ferox.ico` into `.exe` resource via `build.rs` (skips with a Cargo warning if absent) |
-| **Inno Setup 6 (`ISCC.exe`)** | Optional (Packaging only) | Compiles `installer/ferox-browser.iss` into `FeroxBrowser-Setup-1.0.0-windows-x64.exe` |
+| **Inno Setup 6 (`ISCC.exe`)** | Optional (Packaging only) | Compiles `installer/ferox-browser.iss` into `FeroxBrowser-Setup-1.2.0-windows-x64.exe` |
 | **Node.js** | Optional (Syntax checks) | Runs `node --check` against `ui/*.js` and `src/scripts/*.js` |
 
 ### External Dependencies & Services
@@ -138,13 +138,13 @@ Needed only when building Ferox Browser or its Windows installer from source:
 
 Ferox Browser is distributed as an installer-only package at [GitHub Releases](https://github.com/bbnahihi/ferox-browser/releases/latest):
 
-1. Download `FeroxBrowser-Setup-1.0.0-windows-x64.exe` and `SHA256SUMS.txt`.
+1. Download `FeroxBrowser-Setup-1.2.0-windows-x64.exe` and `SHA256SUMS.txt`.
 2. Verify the installer digest in PowerShell before launching:
    ```powershell
-   Get-FileHash .\FeroxBrowser-Setup-1.0.0-windows-x64.exe -Algorithm SHA256
+   Get-FileHash .\FeroxBrowser-Setup-1.2.0-windows-x64.exe -Algorithm SHA256
    Get-Content .\SHA256SUMS.txt
    ```
-3. Run `FeroxBrowser-Setup-1.0.0-windows-x64.exe`. The installer defaults to per-user installation (`PrivilegesRequired=lowest`, with an optional prompt for all-user installation), creates Start Menu and optional Desktop shortcuts, registers Windows Default Apps entries, and enables silent background updates. Because the community installer is not signed with a commercial Authenticode certificate, Windows SmartScreen may show a first-run prompt — verify `SHA256SUMS.txt` above before running.
+3. Run `FeroxBrowser-Setup-1.2.0-windows-x64.exe`. The installer defaults to per-user installation (`PrivilegesRequired=lowest`, with an optional prompt for all-user installation), creates Start Menu and optional Desktop shortcuts, registers Windows Default Apps entries, and enables silent background updates. Because the community installer is not signed with a commercial Authenticode certificate, Windows SmartScreen may show a first-run prompt — verify `SHA256SUMS.txt` above before running.
 
 ### Building from Source
 
@@ -164,7 +164,7 @@ Ferox Browser is distributed as an installer-only package at [GitHub Releases](h
 3. **(Optional) Package the Windows installer with Inno Setup 6:**
    ```powershell
    iscc installer\ferox-browser.iss
-   # Output: target\dist\FeroxBrowser-Setup-1.0.0-windows-x64.exe
+   # Output: target\dist\FeroxBrowser-Setup-1.2.0-windows-x64.exe
    ```
 
 ---
@@ -182,13 +182,14 @@ Parsed by `src/os_integration.rs::parse_cli_args` and `src/main.rs::resolve_data
 # Launch an isolated development instance using the data-dev directory and dev window class
 .\target\release\ferox-browser.exe --dev
 
-# Open an additional browser window sharing the same profile and database
+# Open an additional browser window sharing the same profile and database (optionally starting in Private mode)
 .\target\release\ferox-browser.exe --new-window https://example.com
+.\target\release\ferox-browser.exe --new-window --private
 ```
 
 ### Internal Pages
 
-Registered in `src/urls.rs::INTERNAL_PAGES` and mapped from `ferox://<slug>` to `https://ferox.internal/<slug>.html`:
+Registered in `src/urls.rs::INTERNAL_PAGES` and mapped from `ferox://<slug>` to `https://ferox.app/<slug>.html`:
 
 | URL | Purpose |
 | :--- | :--- |
@@ -278,13 +279,13 @@ Defined in `src/shortcuts.rs::match_shortcut`:
 │   ├── security.rs               # Windows DPAPI, AES-256-GCM vaults, CSV/JSON import, autofill scripts
 │   ├── shortcuts.rs              # Keyboard shortcut mapping
 │   ├── sync.rs                   # Encrypted folder/cloud sync engine (ferox-sync-v1.feroxsync)
-│   ├── ui_assets.rs              # Extracts embedded ui/ assets to disk for ferox.internal hosting
+│   ├── ui_assets.rs              # Extracts embedded ui/ assets to disk for ferox.app hosting
 │   ├── updater.rs                # GitHub Releases check, SHA-256 verification, silent installer launch
 │   └── main.rs                   # Entry point, single-instance lock, initialization, Win32 message loop
-├── ui/                           # Internal HTML/CSS/JS bundles served on ferox.internal
+├── ui/                           # Internal HTML/CSS/JS bundles served on ferox.app
 ├── app.manifest                  # DPI-awareness and Windows compatibility manifest
-├── build.rs                      # Embeds app.manifest and assets/ferox.ico via rc.exe
-└── Cargo.toml                    # Package metadata (version 1.0.0) and crate dependencies
+├── build.rs                      # Embeds app.manifest, VS_VERSION_INFO, and assets/ferox.ico via rc.exe
+└── Cargo.toml                    # Package metadata (version 1.2.0) and crate dependencies
 ```
 
 ### Internal Execution Lifecycle
@@ -305,7 +306,7 @@ Defined in `src/shortcuts.rs::match_shortcut`:
 - **SQLite Database**: `%LOCALAPPDATA%\Ferox\FeroxBrowser\data\ferox.db` (tables for settings, bookmarks, history, downloads, workspaces, sessions, web panels, custom rules, filter list preferences, extensions, and `saved_passwords`).
 - **WebView2 Profile**: `%LOCALAPPDATA%\Ferox\FeroxBrowser\data\profile\` (isolated to `data-dev\` when `--dev` is passed).
 - **AdBlock Cache**: `%LOCALAPPDATA%\Ferox\FeroxBrowser\data\adblock\`.
-- **Credential & Sync Protection (`src/security.rs`, `src/sync.rs`)**: Passwords in SQLite are encrypted using `CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN` and stored with a `dpapi:` Base64 prefix; decryption via `CryptUnprotectData` happens on demand after verifying `url_origin(&tab.url) == item.origin`. Cross-device `.feroxpass` backups and `.feroxsync` files use PBKDF2-HMAC-SHA256 (`100,000` iterations) + `AES-256-GCM` (`aes-gcm` `0.10`).
+- **Credential & Sync Protection (`src/security.rs`, `src/sync.rs`)**: Passwords in SQLite are encrypted using `CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN` + application entropy (`dpapi:v2:`) and decrypted on demand with origin verification. Cross-device `.feroxpass` backups and `.feroxsync` files use PBKDF2-HMAC-SHA256 (`600,000` iterations in v2) + `AES-256-GCM` with authenticated header AAD (`aes-gcm` `0.10`), while maintaining backward compatibility with v1 vaults.
 
 ---
 
@@ -342,7 +343,7 @@ cargo build --release
 
 ## Versioning & Releases
 
-- **Current Version**: `1.0.0` (defined in `Cargo.toml` and `installer/ferox-browser.iss`).
-- **Release Format**: Windows x64 installer (`FeroxBrowser-Setup-1.0.0-windows-x64.exe`) paired with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/bbnahihi/ferox-browser/releases).
+- **Current Version**: `1.2.0` (defined in `Cargo.toml` and `installer/ferox-browser.iss`).
+- **Release Format**: Windows x64 installer (`FeroxBrowser-Setup-1.2.0-windows-x64.exe`) paired with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/bbnahihi/ferox-browser/releases).
 
 <p align="right">(<a href="#readme-top">↑ Back to Top</a>)</p>

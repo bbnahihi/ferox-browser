@@ -507,6 +507,14 @@ impl Storage {
         username: &str,
         password_enc: &str,
     ) -> Result<()> {
+        let old_row: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT origin, username FROM saved_passwords WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok();
         let now = Utc::now().timestamp();
         self.conn.execute(
             "UPDATE saved_passwords
@@ -514,6 +522,14 @@ impl Storage {
              WHERE id = ?1",
             params![id, origin, username, password_enc, now],
         )?;
+        let new_key = password_tombstone_key(origin, username);
+        if let Some((old_origin, old_user)) = old_row {
+            let old_key = password_tombstone_key(&old_origin, &old_user);
+            if old_key != new_key {
+                let _ = self.record_tombstone("password", &old_key, now);
+            }
+        }
+        let _ = self.clear_tombstone("password", &new_key);
         Ok(())
     }
 

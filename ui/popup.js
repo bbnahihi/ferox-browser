@@ -70,8 +70,31 @@ function renderPopup(kind, state, adblock, suggestions, selectedIdx = null, quer
   } else if (kind === "menu") {
     renderMenu(state);
   } else if (kind.startsWith("tabctx:")) {
-    const tabId = Number(kind.split(":")[1]);
+    const tabId = Number(kind.slice(7));
     renderTabContext(state, tabId);
+  } else if (kind.startsWith("bmctx:")) {
+    const bmId = Number(kind.slice(6));
+    renderBookmarkContext(state, bmId);
+  } else if (kind.startsWith("bmfolder:")) {
+    let folderName = kind.slice(9);
+    try { folderName = decodeURIComponent(folderName); } catch {}
+    renderBookmarkFolderPopup(state, folderName);
+  } else if (kind === "bmbarctx") {
+    renderBookmarkBarContext(state);
+  } else if (kind === "omnictx") {
+    renderOmniboxContext(state);
+  } else if (kind === "reloadctx") {
+    renderReloadContext(state);
+  } else if (kind === "toolbarctx") {
+    renderToolbarContext(state);
+  } else if (kind === "sidebarctx") {
+    renderSidebarContext(state);
+  } else if (kind.startsWith("groupctx:")) {
+    let groupName = kind.slice(9);
+    try { groupName = decodeURIComponent(groupName); } catch {}
+    renderTabGroupContext(state, groupName);
+  } else if (kind.startsWith("extctx:")) {
+    renderExtensionContext(state, kind.slice(7));
   }
   if (focusSel) {
     root.querySelector(focusSel)?.focus();
@@ -84,29 +107,7 @@ function cleanDisplayUrl(raw) {
   return stripped.replace(/^([^/]+)\/$/, "$1");
 }
 
-function highlightMatch(text, query) {
-  const src = String(text || "");
-  const q = String(query || "").trim();
-  if (!q || !src) return esc(src);
-  const tokens = Array.from(new Set(q.split(/\s+/).filter(Boolean)));
-  if (tokens.length === 0) return esc(src);
-  const pattern = tokens
-    .sort((a, b) => b.length - a.length)
-    .map((tok) => tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("|");
-  const re = new RegExp(`(${pattern})`, "ig");
-  let out = "";
-  let last = 0;
-  let m;
-  while ((m = re.exec(src)) !== null) {
-    if (m.index > last) out += esc(src.slice(last, m.index));
-    out += `<mark class="omni-match">${esc(m[0])}</mark>`;
-    last = m.index + m[0].length;
-    if (m[0].length === 0) break;
-  }
-  if (last < src.length) out += esc(src.slice(last));
-  return out || esc(src);
-}
+const highlightMatch = window.FEROX_HIGHLIGHT;
 
 function renderOmniboxIcon(s) {
   const fallback = s.kind === "tab"
@@ -448,6 +449,7 @@ let tabFolderColor = "#3b82f6";
 function renderTabContext(state, tabId) {
   const tab = state.tabs.find((x) => x.id === tabId);
   if (!tab) return;
+  tabFolderColor = tab.group_color || "#3b82f6";
   const inSplit = Boolean(state.is_split_active && (tab.id === state.split_left_id || tab.id === state.split_right_id));
   const tabWs = tab.workspace_id || "default";
   const otherWss = (state.workspaces || []).filter((w) => w.id !== tabWs);
@@ -463,10 +465,14 @@ function renderTabContext(state, tabId) {
   });
   const folderColors = ["#3b82f6", "#22c55e", "#a855f7", "#f59e0b", "#ef4444"];
 
+  const isWebTab = /^https?:\/\//i.test(tab.url || "");
+  const isTabBookmarked = isWebTab && (state.bookmarks || []).some((b) => b.url === tab.url);
+
   root.innerHTML = `<div role="menu">
     <button type="button" role="menuitem" class="menu-item" data-act="reload"><span class="menu-item-label">${ICONS.reload}<span>${esc(t("reloadTab"))}</span></span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="dup"><span>${esc(t("dupTab"))}</span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="move_newwin"><span class="menu-item-label">${ICONS.arrowRight}<span>${esc(t("moveTabNewWindow"))}</span></span></button>
+    ${isWebTab ? `<button type="button" role="menuitem" class="menu-item" data-act="bookmark_tab"><span class="menu-item-label">${isTabBookmarked ? ICONS.starFilled : ICONS.star}<span>${esc(isTabBookmarked ? t("ctxRemoveBookmarkTab") : t("ctxBookmarkTab"))}</span></span></button>` : ""}
     <button type="button" role="menuitem" class="menu-item" data-act="copy_clean_url"><span class="menu-item-label">${ICONS.link}<span>${esc(t("copyCleanUrl"))}</span></span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="copy_md_link"><span class="menu-item-label">${ICONS.clipboard}<span>${esc(t("copyMarkdownLink"))}</span></span></button>
     <button type="button" role="menuitem" class="menu-item" data-act="pin"><span>${esc(tab.is_pinned ? t("unpinTab") : t("pinTab"))}</span></button>
@@ -475,7 +481,9 @@ function renderTabContext(state, tabId) {
     ${inSplit
       ? `<button type="button" role="menuitem" class="menu-item" data-act="unsplit"><span class="menu-item-label">${ICONS.split}<span>${esc(t("splitClose"))}</span></span></button>`
       : `<button type="button" role="menuitem" class="menu-item" data-act="splitwith" ${tab.id === state.active_tab_id ? "disabled" : ""}><span class="menu-item-label">${ICONS.split}<span>${esc(t("splitWithTab"))}</span></span></button>`}
-    <button type="button" role="menuitem" class="menu-item" data-act="sleep" ${tab.id === state.active_tab_id ? "disabled" : ""}><span class="menu-item-label">${ICONS.sleep}<span>${esc(t("sleepTab"))}</span></span></button>
+    ${tab.is_sleeping
+      ? `<button type="button" role="menuitem" class="menu-item" data-act="wake"><span class="menu-item-label">${ICONS.bolt}<span>${esc(t("ctxWakeTab"))}</span></span></button>`
+      : `<button type="button" role="menuitem" class="menu-item" data-act="sleep" ${tab.id === state.active_tab_id ? "disabled" : ""}><span class="menu-item-label">${ICONS.sleep}<span>${esc(t("sleepTab"))}</span></span></button>`}
     ${!tab.is_pinned ? `
       <div class="menu-sep" role="separator"></div>
       <div class="popup-section-title">${esc(t("tabFolderSection"))}</div>
@@ -506,6 +514,7 @@ function renderTabContext(state, tabId) {
   root.querySelector('[data-act="reload"]').addEventListener("click", () => { send("ReloadTab", { tab_id: tabId }); send("ClosePopup"); });
   root.querySelector('[data-act="dup"]').addEventListener("click", () => { send("DuplicateTab", { tab_id: tabId }); send("ClosePopup"); });
   root.querySelector('[data-act="move_newwin"]')?.addEventListener("click", () => send("MoveTabToNewWindow", { tab_id: tabId }));
+  root.querySelector('[data-act="bookmark_tab"]')?.addEventListener("click", () => send("BookmarkTab", { tab_id: tabId }));
   root.querySelector('[data-act="copy_clean_url"]')?.addEventListener("click", () => { send("CopyCleanUrl", { tab_id: tabId }); send("ClosePopup"); });
   root.querySelector('[data-act="copy_md_link"]')?.addEventListener("click", () => { send("CopyMarkdownLink", { tab_id: tabId }); send("ClosePopup"); });
   root.querySelector('[data-act="pin"]').addEventListener("click", () => { send("PinTab", { tab_id: tabId }); send("ClosePopup"); });
@@ -513,7 +522,8 @@ function renderTabContext(state, tabId) {
   root.querySelector('[data-act="miniplayer"]')?.addEventListener("click", () => send("ToggleMiniplayer", { tab_id: tabId }));
   root.querySelector('[data-act="splitwith"]')?.addEventListener("click", () => send("SplitWithTab", { tab_id: tabId }));
   root.querySelector('[data-act="unsplit"]')?.addEventListener("click", () => send("CloseSplitView"));
-  root.querySelector('[data-act="sleep"]').addEventListener("click", () => { send("SleepTab", { tab_id: tabId }); send("ClosePopup"); });
+  root.querySelector('[data-act="wake"]')?.addEventListener("click", () => send("WakeTab", { tab_id: tabId }));
+  root.querySelector('[data-act="sleep"]')?.addEventListener("click", () => { send("SleepTab", { tab_id: tabId }); send("ClosePopup"); });
   root.querySelectorAll("[data-assign-group]").forEach((b) => {
     b.addEventListener("click", () => send("SetTabGroup", { tab_id: tabId, group_name: b.dataset.assignGroup, group_color: b.dataset.assignColor || tabFolderColor }));
   });
@@ -540,7 +550,8 @@ function renderTabContext(state, tabId) {
 
   const folderH = tab.is_pinned ? 0 : 102 + existingGroups.length * 32;
   const wsH = otherWss.length > 0 ? 34 + otherWss.length * 34 : 0;
-  send("ResizePopup", { width: 266, height: Math.min(720, 520 + folderH + wsH) });
+  const measuredH = root.scrollHeight ? Math.ceil(root.scrollHeight) + 18 : 540 + folderH + wsH;
+  send("ResizePopup", { width: 266, height: Math.min(680, measuredH) });
 }
 
 const formatBytes = window.FEROX_FMT_BYTES;
@@ -549,6 +560,7 @@ window.chrome.webview.addEventListener("message", (ev) => {
   const msg = ev.data;
   if (!msg || !msg.type) return;
   if (msg.type === "PopupMode") {
+    mediaRangeDragging = false;
     const p = msg.payload;
     const kindChanged = currentKind !== p.kind;
     renderPopup(p.kind, p.state, p.adblock, p.suggestions, null, p.query || "", p.popup_width ?? null, p.prompt || null);
@@ -574,13 +586,26 @@ window.chrome.webview.addEventListener("message", (ev) => {
     currentKind !== "workspaces" &&
     currentKind !== "perm_prompt" &&
     currentKind !== "script_dialog" &&
+    currentKind !== "bmbarctx" &&
+    currentKind !== "omnictx" &&
+    currentKind !== "reloadctx" &&
+    currentKind !== "toolbarctx" &&
+    currentKind !== "sidebarctx" &&
+    !currentKind.startsWith("tabctx:") &&
+    !currentKind.startsWith("bmctx:") &&
+    !currentKind.startsWith("bmfolder:") &&
+    !currentKind.startsWith("groupctx:") &&
+    !currentKind.startsWith("extctx:") &&
     lastAdblock
   ) {
+    const hasInteractiveState = Boolean(
+      root.querySelector(".confirming") ||
+      document.activeElement?.matches?.("input:not([type='range']), textarea, select")
+    );
     const holdMedia =
       currentKind === "media" &&
-      (mediaRangeDragging ||
-        document.activeElement?.matches?.('[data-rate-tab], input[type="range"]'));
-    if (!holdMedia) {
+      (mediaRangeDragging || document.activeElement?.matches?.("[data-rate-tab]"));
+    if (!holdMedia && !hasInteractiveState) {
       renderPopup(currentKind, msg.payload, lastAdblock, []);
     }
   }
@@ -591,6 +616,9 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     send("ClosePopup");
   } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    if (e.target && typeof e.target.matches === "function" && e.target.matches("input, textarea, select")) {
+      return;
+    }
     const items = Array.from(root.querySelectorAll('[role="menuitem"]:not(:disabled), [role="menuitemcheckbox"]:not(:disabled)'));
     if (items.length === 0) return;
     e.preventDefault();

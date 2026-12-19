@@ -34,14 +34,16 @@ fn default_rate() -> f64 {
     1.0
 }
 
-pub const MEDIA_BRIDGE_SCRIPT_TEMPLATE: &str = concat!(
-    include_str!("scripts/media_bridge.js"),
-    "\n",
-    include_str!("scripts/glance_link.js"),
-);
+pub const MEDIA_BRIDGE_ONLY_SCRIPT: &str = include_str!("scripts/media_bridge.js");
+pub const GLANCE_LINK_SCRIPT: &str = include_str!("scripts/glance_link.js");
 
-pub fn build_media_bridge_script(bridge_token: &str) -> String {
-    MEDIA_BRIDGE_SCRIPT_TEMPLATE.replace("__FEROX_BRIDGE_TOKEN__", bridge_token)
+pub fn build_media_bridge_script(bridge_token: &str, include_glance: bool) -> String {
+    let mut out = MEDIA_BRIDGE_ONLY_SCRIPT.replace("__FEROX_BRIDGE_TOKEN__", bridge_token);
+    if include_glance {
+        out.push('\n');
+        out.push_str(&GLANCE_LINK_SCRIPT.replace("__FEROX_BRIDGE_TOKEN__", bridge_token));
+    }
+    out
 }
 
 pub const MEDIA_SNAPSHOT_SCRIPT: &str =
@@ -94,7 +96,7 @@ mod tests {
         assert!(enter.contains("enterMiniplayer(42, true, false)"));
         let pin = build_set_pinned_script(false);
         assert!(pin.contains("setPinned(false)"));
-        let script = build_media_bridge_script("test-token");
+        let script = build_media_bridge_script("test-token", true);
         assert!(script.contains("ferox-page-mp-placeholder"));
         assert!(script.contains("captureStream"));
         assert!(script.contains("fallback_reparent"));
@@ -106,6 +108,8 @@ mod tests {
         assert!(script.contains("ferox-pip-hover-btn"));
         assert!(script.contains("__feroxOpenMiniplayer"));
         assert!(script.contains("test-token"));
+        let priv_script = build_media_bridge_script("test-token", false);
+        assert!(!priv_script.contains("ferox_glance_url"));
     }
 
     #[test]

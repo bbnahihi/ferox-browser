@@ -237,12 +237,39 @@ fn find_search_engine(engine: &str) -> &'static SearchEngineDef {
 }
 
 pub fn search_engine_label(engine: &str) -> &'static str {
+    if engine == "custom" {
+        return "Custom";
+    }
     find_search_engine(engine).label
+}
+
+pub fn sanitize_custom_search_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.contains("%s") {
+        return None;
+    }
+    let test_url = trimmed.replace("%s", "test");
+    let parsed = Url::parse(&test_url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 pub fn build_search_url(engine: &str, query: &str) -> String {
     let encoded = url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>();
     format!("{}{}", find_search_engine(engine).url_prefix, encoded)
+}
+
+pub fn build_search_url_with_custom(engine: &str, custom_url: &str, query: &str) -> String {
+    if engine == "custom" {
+        if let Some(tpl) = sanitize_custom_search_url(custom_url) {
+            let encoded =
+                url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>();
+            return tpl.replace("%s", &encoded);
+        }
+    }
+    build_search_url(engine, query)
 }
 
 /// Resolve bang/mention search keywords such as `@yt lofi` or `!gh rust`.
@@ -355,5 +382,19 @@ mod tests {
         );
         assert_eq!(map_browser_internal_scheme("https://example.com"), None);
         assert_eq!(map_browser_internal_scheme("ferox://settings"), None);
+    }
+
+    #[test]
+    fn test_custom_search_engine_sanitization_and_building() {
+        assert_eq!(
+            build_search_url_with_custom("custom", "https://kagi.com/search?q=%s", "rust lang"),
+            "https://kagi.com/search?q=rust+lang"
+        );
+        // Reject unsafe schemes or missing %s -> fall back to Google
+        assert!(sanitize_custom_search_url("javascript:alert(%s)").is_none());
+        assert!(sanitize_custom_search_url("https://kagi.com/search?q=fixed").is_none());
+        assert!(build_search_url_with_custom("custom", "javascript:alert(%s)", "hello")
+            .starts_with("https://www.google.com/search?q="));
+        assert_eq!(search_engine_label("custom"), "Custom");
     }
 }
