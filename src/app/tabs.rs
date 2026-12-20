@@ -8,17 +8,17 @@ use crate::events::AppEvent;
 use crate::media_bridge::{build_media_bridge_script, RawMediaSnapshot};
 use crate::security::{
     build_password_bridge_script, build_popup_guard_script, build_privacy_shield_script,
-    check_homograph_host, generate_bridge_token,
+    build_webview_cloak_script, check_homograph_host, generate_bridge_token,
 };
 use crate::storage::StoredSessionTab;
 use crate::urls::{to_display_url, to_real_url};
 use crate::webview::{
     add_document_created_script, add_document_created_script_fire_and_forget,
-    allow_tab_internal_nav, close_controller, configure_virtual_host, create_controller_async,
-    create_controller_sync, ensure_webview_resumed, execute_script, move_focus_programmatic,
-    navigate, set_controller_bounds, set_controller_bounds_rect, set_controller_parent,
-    set_controller_visible, set_memory_target_low, set_muted, set_zoom_factor, wire_tab_events,
-    TabEventContext, TabScriptKind,
+    allow_tab_internal_nav, apply_browser_identity, close_controller, configure_virtual_host,
+    create_controller_async, create_controller_sync, ensure_webview_resumed, execute_script,
+    move_focus_programmatic, navigate, set_controller_bounds, set_controller_bounds_rect,
+    set_controller_parent, set_controller_visible, set_memory_target_low, set_muted,
+    set_zoom_factor, wire_tab_events, TabEventContext, TabScriptKind,
 };
 use crate::youtube_adblock::YOUTUBE_ADBLOCK_SCRIPT;
 
@@ -54,6 +54,7 @@ pub(super) struct TabState {
     pub bridge_token: Arc<str>,
     pub host_msg_token: Arc<str>,
     pub reader_token: Arc<str>,
+    pub internal_sym_key: Arc<str>,
     pub controller_gen: u64,
     pub last_active: Instant,
     pub controller_pending: bool,
@@ -197,6 +198,7 @@ impl TabState {
             bridge_token: Arc::from(generate_bridge_token()),
             host_msg_token: Arc::from(generate_bridge_token()),
             reader_token: Arc::from(generate_bridge_token()),
+            internal_sym_key: Arc::from(generate_bridge_token()),
             controller_gen: 0,
             last_active: Instant::now(),
             controller_pending,
@@ -337,8 +339,10 @@ impl BrowserApp {
         tab_bridge_token: &Arc<str>,
         tab_host_msg_token: &Arc<str>,
         tab_reader_token: &Arc<str>,
+        tab_internal_key: &Arc<str>,
     ) {
         configure_virtual_host(wv, &self.ui_dir);
+        apply_browser_identity(wv, &self.browser_identity);
         wire_tab_events(
             wv,
             ctrl,
@@ -364,17 +368,23 @@ impl BrowserApp {
         if muted {
             set_muted(wv, true);
         }
-        if !self.settings.hover_miniplayer_btn {
-            add_document_created_script_fire_and_forget(wv, "window.__feroxHoverPipEnabled = false;");
-        }
-        let media_script = build_media_bridge_script(tab_bridge_token, !private);
+        let media_script = build_media_bridge_script(
+            tab_bridge_token,
+            tab_internal_key,
+            self.settings.hover_miniplayer_btn,
+            !private,
+        );
         add_document_created_script_fire_and_forget(wv, &media_script);
-        let popup_guard_script = build_popup_guard_script(tab_bridge_token, tab_host_msg_token);
+        let popup_guard_script =
+            build_popup_guard_script(tab_bridge_token, tab_host_msg_token, tab_internal_key);
         add_document_created_script_fire_and_forget(wv, &popup_guard_script);
         if !private {
-            let pw_script = build_password_bridge_script(tab_bridge_token, tab_host_msg_token);
+            let pw_script =
+                build_password_bridge_script(tab_bridge_token, tab_host_msg_token, tab_internal_key);
             add_document_created_script_fire_and_forget(wv, &pw_script);
         }
+        let cloak_script = build_webview_cloak_script(tab_internal_key);
+        add_document_created_script_fire_and_forget(wv, &cloak_script);
         if self.should_enable_youtube_adblock() {
             add_document_created_script(
                 wv,
@@ -385,10 +395,16 @@ impl BrowserApp {
             );
         }
         if self.should_enable_privacy_script() {
+            let wl = self
+                .adblock
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .list_whitelist();
             let script = build_privacy_shield_script(
-                self.settings.gpc_enabled,
                 &self.settings.anti_fingerprint,
                 self.privacy_seed,
+                tab_internal_key,
+                &wl,
             );
             add_document_created_script(
                 wv,
@@ -439,6 +455,7 @@ impl BrowserApp {
             bridge_token,
             host_msg_token,
             reader_token,
+            internal_sym_key,
             valid,
         )) = self.tabs.iter().find(|t| t.id == tab_id).map(|t| {
             (
@@ -451,6 +468,7 @@ impl BrowserApp {
                 Arc::clone(&t.bridge_token),
                 Arc::clone(&t.host_msg_token),
                 Arc::clone(&t.reader_token),
+                Arc::clone(&t.internal_sym_key),
                 t.controller_pending && !t.is_sleeping && t.controller_gen == gen,
             )
         }) else {
@@ -493,6 +511,7 @@ impl BrowserApp {
             &bridge_token,
             &host_msg_token,
             &reader_token,
+            &internal_sym_key,
         );
         set_controller_visible(&ctrl, false);
         let real_url = to_real_url(&url);
@@ -570,6 +589,7 @@ impl BrowserApp {
             let bt = Arc::clone(&tab.bridge_token);
             let ht = Arc::clone(&tab.host_msg_token);
             let rt = Arc::clone(&tab.reader_token);
+            let ik = Arc::clone(&tab.internal_sym_key);
             self.attach_controller_to_tab(
                 id,
                 &ctrl,
@@ -581,6 +601,7 @@ impl BrowserApp {
                 &bt,
                 &ht,
                 &rt,
+                &ik,
             );
             set_controller_visible(&ctrl, false);
             tab.controller = Some(ctrl);
@@ -785,6 +806,7 @@ impl BrowserApp {
             bridge_token,
             host_msg_token,
             reader_token,
+            internal_sym_key,
         )) = self
             .tabs
             .iter_mut()
@@ -803,6 +825,7 @@ impl BrowserApp {
                     Arc::clone(&t.bridge_token),
                     Arc::clone(&t.host_msg_token),
                     Arc::clone(&t.reader_token),
+                    Arc::clone(&t.internal_sym_key),
                 )
             })
         else {
@@ -829,6 +852,7 @@ impl BrowserApp {
             &bridge_token,
             &host_msg_token,
             &reader_token,
+            &internal_sym_key,
         );
         let real_url = to_real_url(&url);
         allow_tab_internal_nav(&self.security_state, tab_id, &real_url);

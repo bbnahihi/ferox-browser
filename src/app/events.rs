@@ -10,7 +10,10 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 
 use crate::events::{AppEvent, GlanceAction, MiniplayerAction, PageContextAction, PanelAction};
 use crate::ipc::{DownloadItem, HostEvent, UiCommand, UpdateStatusInfo};
-use crate::media_bridge::{build_enter_miniplayer_script, build_set_pinned_script};
+use crate::media_bridge::{
+    build_force_fallback_enter_miniplayer_script, build_hover_pip_toggle_script,
+    build_set_pinned_script,
+};
 use crate::os_integration::spawn_new_window;
 use crate::security::{
     assess_download_risk, build_fill_password_script, can_autofill_origin, check_homograph_host,
@@ -24,7 +27,8 @@ use crate::urls::{
 };
 use crate::util::{extract_host, is_http_url};
 use crate::webview::{
-    add_browser_extension, allow_tab_internal_nav, close_controller, configure_virtual_host,
+    add_browser_extension, allow_tab_internal_nav, apply_browser_identity,
+    build_browser_identity_from_native_json, close_controller, configure_virtual_host,
     download_pause, ensure_webview_resumed, execute_media_script, execute_script,
     move_focus_programmatic, navigate, refresh_extensions, remove_document_created_script,
     set_controller_bounds, set_controller_parent, set_controller_visible, set_memory_target_low,
@@ -84,6 +88,26 @@ impl BrowserApp {
             AppEvent::WebMessage { source_tag, json } => {
                 if let Ok(cmd) = serde_json::from_str::<UiCommand>(&json) {
                     self.handle_ui_command(source_tag, cmd);
+                }
+            }
+            AppEvent::NativeBrowserIdentityDetected(json) => {
+                if let Some(identity) =
+                    build_browser_identity_from_native_json(&json, self.browser_version.as_deref())
+                {
+                    if identity != self.browser_identity {
+                        self.browser_identity = identity;
+                        for t in &self.tabs {
+                            if let Some(wv) = &t.webview {
+                                apply_browser_identity(wv, &self.browser_identity);
+                            }
+                        }
+                        if let Some(wv) = &self.glance_wv {
+                            apply_browser_identity(wv, &self.browser_identity);
+                        }
+                        if let Some(wv) = &self.side_panel_wv {
+                            apply_browser_identity(wv, &self.browser_identity);
+                        }
+                    }
                 }
             }
             AppEvent::AdBlocked => self.on_ad_blocked(),
@@ -181,7 +205,12 @@ impl BrowserApp {
                 }
                 if let Ok(pw) = decrypt_secret_dpapi(&item.password_enc) {
                     if let Some(wv) = &tab.webview {
-                        let script = build_fill_password_script(&item.username, &pw, auto);
+                        let script = build_fill_password_script(
+                            &tab.internal_sym_key,
+                            &item.username,
+                            &pw,
+                            auto,
+                        );
                         execute_script(wv, &script);
                     }
                 }
@@ -1448,29 +1477,21 @@ impl BrowserApp {
             if !is_priv {
                 self.push_autofill_credentials_to_tab(tab_id);
             }
-            if let Some(wv) = self
-                .tabs
-                .iter()
-                .find(|t| t.id == tab_id)
-                .and_then(|t| t.webview.as_ref())
-            {
-                let active_host = extract_host(&display);
-                let guard_enabled = self.settings.popup_blocker_enabled
-                    && !self
-                        .security_state
-                        .read()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .popup_allowed_hosts
-                        .contains(&active_host);
-                execute_script(
-                    wv,
-                    if self.settings.hover_miniplayer_btn {
-                        "window.__feroxHoverPipEnabled = true;"
-                    } else {
-                        "window.__feroxHoverPipEnabled = false; window.__feroxHideHoverPip && window.__feroxHideHoverPip();"
-                    },
-                );
-                if let Some(t) = self.tabs.iter().find(|t| t.id == tab_id) {
+            if let Some(t) = self.tabs.iter().find(|t| t.id == tab_id) {
+                if let Some(wv) = t.webview.as_ref() {
+                    let active_host = extract_host(&display);
+                    let guard_enabled = self.settings.popup_blocker_enabled
+                        && !self
+                            .security_state
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .popup_allowed_hosts
+                            .contains(&active_host);
+                    let hover_js = build_hover_pip_toggle_script(
+                        &t.internal_sym_key,
+                        self.settings.hover_miniplayer_btn,
+                    );
+                    execute_script(wv, &hover_js);
                     let msg = serde_json::json!({
                         "__feroxHostPopupGuard": true,
                         "ferox_host_token": t.host_msg_token.as_ref(),
@@ -1483,17 +1504,16 @@ impl BrowserApp {
             }
             if self.miniplayer_tab_id == Some(tab_id) && self.miniplayer_reparented {
                 let is_pinned = self.window.is_miniplayer_topmost();
-                let script = format!(
-                    "window.__feroxForceFallbackMp = true; {}",
-                    build_enter_miniplayer_script(self.miniplayer_nonce, is_pinned, self.is_en())
-                );
-                if let Some(wv) = self
-                    .tabs
-                    .iter()
-                    .find(|t| t.id == tab_id)
-                    .and_then(|t| t.webview.as_ref())
-                {
-                    execute_media_script(wv, &script, tab_id, self.tx.clone());
+                if let Some(t) = self.tabs.iter().find(|t| t.id == tab_id) {
+                    if let Some(wv) = t.webview.as_ref() {
+                        let script = build_force_fallback_enter_miniplayer_script(
+                            &t.internal_sym_key,
+                            self.miniplayer_nonce,
+                            is_pinned,
+                            self.is_en(),
+                        );
+                        execute_media_script(wv, &script, tab_id, self.tx.clone());
+                    }
                 }
             } else {
                 self.query_tab_media(tab_id);
@@ -1885,13 +1905,10 @@ impl BrowserApp {
             }
             "toggle_pin" => {
                 let pinned = self.window.toggle_miniplayer_topmost();
-                if let Some(wv) = self
-                    .tabs
-                    .iter()
-                    .find(|t| t.id == tab_id)
-                    .and_then(|t| t.webview.as_ref())
-                {
-                    execute_script(wv, &build_set_pinned_script(pinned));
+                if let Some(t) = self.tabs.iter().find(|t| t.id == tab_id) {
+                    if let Some(wv) = t.webview.as_ref() {
+                        execute_script(wv, &build_set_pinned_script(&t.internal_sym_key, pinned));
+                    }
                 }
             }
             "fallback_reparent" => {

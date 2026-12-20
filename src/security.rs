@@ -494,18 +494,34 @@ pub fn generate_nonce_u64() -> u64 {
 }
 
 const PRIVACY_SHIELD_TEMPLATE: &str = include_str!("scripts/privacy_shield.js");
+const WEBVIEW_CLOAK_TEMPLATE: &str = include_str!("scripts/webview_cloak.js");
 
-pub fn build_privacy_shield_script(gpc_enabled: bool, fp_level: &str, seed: u64) -> String {
+pub fn build_webview_cloak_script(internal_key: &str) -> String {
+    WEBVIEW_CLOAK_TEMPLATE.replace("__FEROX_INTERNAL_KEY__", internal_key)
+}
+
+pub fn build_privacy_shield_script(
+    fp_level: &str,
+    seed: u64,
+    internal_key: &str,
+    whitelisted_hosts: &[String],
+) -> String {
     let level = match fp_level.trim().to_ascii_lowercase().as_str() {
-        "off" => "off",
         "strict" => "strict",
+        "off" => "off",
         _ => "standard",
     };
-    let gpc_js = if gpc_enabled { "true" } else { "false" };
+    let clean_wl: Vec<String> = whitelisted_hosts
+        .iter()
+        .map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .collect();
+    let wl_json = serde_json::to_string(&clean_wl).unwrap_or_else(|_| "[]".to_string());
     PRIVACY_SHIELD_TEMPLATE
-        .replace("__FEROX_GPC__", gpc_js)
         .replace("__FEROX_FP__", level)
         .replace("__FEROX_SEED__", &seed.to_string())
+        .replace("__FEROX_INTERNAL_KEY__", internal_key)
+        .replace("__FEROX_WHITELIST__", &wl_json)
 }
 
 pub fn generate_salt() -> String {
@@ -747,18 +763,28 @@ pub fn decrypt_secret_dpapi(encoded: &str) -> Result<String, String> {
 
 pub const PASSWORD_BRIDGE_SCRIPT_TEMPLATE: &str = include_str!("scripts/password_bridge.js");
 
-pub fn build_password_bridge_script(bridge_token: &str, host_msg_token: &str) -> String {
+pub fn build_password_bridge_script(
+    bridge_token: &str,
+    host_msg_token: &str,
+    internal_key: &str,
+) -> String {
     PASSWORD_BRIDGE_SCRIPT_TEMPLATE
         .replace("__FEROX_BRIDGE_TOKEN__", bridge_token)
         .replace("__FEROX_HOST_TOKEN__", host_msg_token)
+        .replace("__FEROX_INTERNAL_KEY__", internal_key)
 }
 
 pub const POPUP_GUARD_SCRIPT_TEMPLATE: &str = include_str!("scripts/popup_guard.js");
 
-pub fn build_popup_guard_script(bridge_token: &str, host_msg_token: &str) -> String {
+pub fn build_popup_guard_script(
+    bridge_token: &str,
+    host_msg_token: &str,
+    internal_key: &str,
+) -> String {
     POPUP_GUARD_SCRIPT_TEMPLATE
         .replace("__FEROX_BRIDGE_TOKEN__", bridge_token)
         .replace("__FEROX_HOST_TOKEN__", host_msg_token)
+        .replace("__FEROX_INTERNAL_KEY__", internal_key)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -789,6 +815,7 @@ pub fn is_trusted_auth_or_payment_host(host: &str) -> bool {
         "okta.com",
         "login.yahoo.com",
         "id.zalo.me",
+        "twitch.tv",
     ];
     TRUSTED
         .iter()
@@ -1276,12 +1303,19 @@ pub fn format_passwords_csv(items: &[PortablePasswordRecord]) -> String {
     out
 }
 
-pub fn build_fill_password_script(username: &str, password: &str, is_auto: bool) -> String {
+pub fn build_fill_password_script(
+    internal_key: &str,
+    username: &str,
+    password: &str,
+    is_auto: bool,
+) -> String {
+    let key_json = serde_json::to_string(internal_key).unwrap_or_else(|_| "\"\"".to_string());
     let u_json = serde_json::to_string(username).unwrap_or_else(|_| "\"\"".to_string());
     let p_json = serde_json::to_string(password).unwrap_or_else(|_| "\"\"".to_string());
     let auto_js = if is_auto { "true" } else { "false" };
     format!(
         r#"(() => {{
+  const ns = window[Symbol.for({key_json})];
   const U = {u_json};
   const P = {p_json};
   const IS_AUTO = {auto_js};
@@ -1356,8 +1390,8 @@ pub fn build_fill_password_script(username: &str, password: &str, is_auto: bool)
     walk(root || document);
     return out;
   }}
-  const activeHint = (window.__feroxPwActiveInput && window.__feroxPwActiveInput.isConnected && isVis(window.__feroxPwActiveInput))
-    ? window.__feroxPwActiveInput
+  const activeHint = (ns && ns.pwActiveInput && ns.pwActiveInput.isConnected && isVis(ns.pwActiveInput))
+    ? ns.pwActiveInput
     : (document.activeElement && document.activeElement.tagName === 'INPUT' && isVis(document.activeElement) ? document.activeElement : null);
   let targetPw = null;
   if (activeHint && (activeHint.type || '').toLowerCase() === 'password') {{
@@ -1383,7 +1417,7 @@ pub fn build_fill_password_script(username: &str, password: &str, is_auto: bool)
     }}
     if (!bestEl) return false;
     setVal(bestEl, U);
-    if (window.__feroxPwMarkFilled) window.__feroxPwMarkFilled(null, bestEl, U, '');
+    if (ns && ns.pwMarkFilled) ns.pwMarkFilled(null, bestEl, U, '');
     return true;
   }}
   const scope = targetPw.form || targetPw.getRootNode?.() || document;
@@ -1415,9 +1449,10 @@ pub fn build_fill_password_script(username: &str, password: &str, is_auto: bool)
     }}
   }}
   setVal(targetPw, P);
-  if (window.__feroxPwMarkFilled) window.__feroxPwMarkFilled(targetPw, filledUserEl, U, P);
+  if (ns && ns.pwMarkFilled) ns.pwMarkFilled(targetPw, filledUserEl, U, P);
   return true;
 }})();"#,
+        key_json = key_json,
         u_json = u_json,
         p_json = p_json,
         auto_js = auto_js
@@ -1742,12 +1777,12 @@ mod tests {
 
     #[test]
     fn fill_password_script_embeds_auto_flag_and_react_tracker() {
-        let manual = build_fill_password_script("alice@ex.com", "p\"ass", false);
+        let manual = build_fill_password_script("k1", "alice@ex.com", "p\"ass", false);
         assert!(manual.contains("const IS_AUTO = false;"));
         assert!(manual.contains("_valueTracker"));
         assert!(manual.contains("alice@ex.com"));
 
-        let auto = build_fill_password_script("alice@ex.com", "p\"ass", true);
+        let auto = build_fill_password_script("k1", "alice@ex.com", "p\"ass", true);
         assert!(auto.contains("const IS_AUTO = true;"));
         assert!(auto.contains("new-password"));
     }
@@ -1865,5 +1900,37 @@ mod tests {
             assert!((1..=JS_MAX_SAFE_INTEGER).contains(&seed));
             assert_eq!((seed as f64) as u64, seed);
         }
+    }
+
+    #[test]
+    fn test_twitch_compatibility_scripts_preserve_native_prototypes() {
+        // Popup guard must not monkey-patch window.open or HTMLAnchorElement.prototype.click
+        let pg = build_popup_guard_script("bt", "ht", "ik");
+        assert!(!pg.contains("window.open ="));
+        assert!(!pg.contains("HTMLAnchorElement.prototype.click ="));
+        assert!(!pg.contains("window.__ferox"));
+        assert!(pg.contains("twitch.tv"));
+        assert!(is_trusted_auth_or_payment_host("twitch.tv"));
+        assert!(is_trusted_auth_or_payment_host("passport.twitch.tv"));
+
+        // Privacy shield must only activate in strict mode, respect whitelist, and never spoof Worker-mismatched hardware props
+        let ps = build_privacy_shield_script(
+            "strict",
+            12345,
+            "ik",
+            &["Twitch.TV".to_string(), "example.com".to_string()],
+        );
+        assert!(ps.contains("if (FP !== 'strict') return;"));
+        assert!(ps.contains("twitch.tv"));
+        assert!(!ps.contains("hardwareConcurrency"));
+        assert!(!ps.contains("deviceMemory"));
+        assert!(!ps.contains("globalPrivacyControl"));
+        assert!(!ps.contains("window.__ferox"));
+
+        // WebView cloak removes window.chrome.webview on external pages while sparing ferox.app
+        let cloak = build_webview_cloak_script("ik");
+        assert!(cloak.contains("delete window.chrome.webview"));
+        assert!(cloak.contains("ferox.app"));
+        assert!(!cloak.contains("window.__ferox"));
     }
 }

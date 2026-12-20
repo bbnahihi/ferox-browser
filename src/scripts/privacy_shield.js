@@ -1,21 +1,23 @@
 (function(){
   try { if (!location || location.hostname === 'ferox.app' || location.protocol === 'chrome-extension:') return; } catch(_) { return; }
-  if (window.__feroxPrivacyShieldInstalled) return;
-  window.__feroxPrivacyShieldInstalled = true;
-  const GPC = __FEROX_GPC__;
   const FP = '__FEROX_FP__';
-  const SEED = __FEROX_SEED__;
-
-  if (GPC && !('globalPrivacyControl' in navigator && navigator.globalPrivacyControl === true)) {
-    try {
-      Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', {
-        get: function() { return true; },
-        configurable: true
-      });
-    } catch(_) {}
+  if (FP !== 'strict') return;
+  const WHITELIST = __FEROX_WHITELIST__;
+  try {
+    const host = (location.hostname || '').toLowerCase().replace(/\.+$/, '');
+    if (host && Array.isArray(WHITELIST) && WHITELIST.some((w) => host === w || host.endsWith('.' + w))) {
+      return;
+    }
+  } catch(_) {}
+  const guardSym = Symbol.for('__FEROX_INTERNAL_KEY__');
+  let ns = window[guardSym];
+  if (!ns) {
+    ns = Object.create(null);
+    Object.defineProperty(window, guardSym, { value: ns, enumerable: false, configurable: true, writable: false });
   }
-
-  if (FP === 'off') return;
+  if (ns.privacyShieldInstalled) return;
+  ns.privacyShieldInstalled = true;
+  const SEED = __FEROX_SEED__;
 
   function hashOrigin(str) {
     let h = (SEED & 0xffffffff) >>> 0;
@@ -79,38 +81,23 @@
   } catch(_) {}
 
   try {
-    Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', {
-      get: function() { return FP === 'strict' ? 4 : 8; },
-      configurable: true
-    });
-    if ('deviceMemory' in Navigator.prototype) {
-      Object.defineProperty(Navigator.prototype, 'deviceMemory', {
-        get: function() { return FP === 'strict' ? 4 : 8; },
-        configurable: true
-      });
-    }
+    const patchWebGL = function(proto) {
+      if (!proto || !proto.prototype) return;
+      const orig = proto.prototype.getParameter;
+      proto.prototype.getParameter = function(p) {
+        if (p === 37445) return 'Google Inc. (Generic)';
+        if (p === 37446) return 'ANGLE (Generic GPU Direct3D11)';
+        return orig.apply(this, arguments);
+      };
+    };
+    if (typeof WebGLRenderingContext !== 'undefined') patchWebGL(WebGLRenderingContext);
+    if (typeof WebGL2RenderingContext !== 'undefined') patchWebGL(WebGL2RenderingContext);
   } catch(_) {}
 
-  if (FP === 'strict') {
-    try {
-      const patchWebGL = function(proto) {
-        if (!proto || !proto.prototype) return;
-        const orig = proto.prototype.getParameter;
-        proto.prototype.getParameter = function(p) {
-          if (p === 37445) return 'Google Inc. (Generic)';
-          if (p === 37446) return 'ANGLE (Generic GPU Direct3D11)';
-          return orig.apply(this, arguments);
-        };
-      };
-      if (typeof WebGLRenderingContext !== 'undefined') patchWebGL(WebGLRenderingContext);
-      if (typeof WebGL2RenderingContext !== 'undefined') patchWebGL(WebGL2RenderingContext);
-    } catch(_) {}
-
-    try {
-      const origNow = Performance.prototype.now;
-      Performance.prototype.now = function() {
-        return Math.floor(origNow.apply(this, arguments) * 10) / 10;
-      };
-    } catch(_) {}
-  }
+  try {
+    const origNow = Performance.prototype.now;
+    Performance.prototype.now = function() {
+      return Math.floor(origNow.apply(this, arguments) * 10) / 10;
+    };
+  } catch(_) {}
 })();

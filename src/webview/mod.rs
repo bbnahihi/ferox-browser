@@ -3,6 +3,7 @@ mod extensions_privacy;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, RwLock};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -15,12 +16,17 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PDF_TOOLBAR_ITEMS_MORE_SETTINGS, COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM,
 };
 use webview2_com::{
-    take_pwstr, wait_with_pump, CoreWebView2EnvironmentOptions,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    ExecuteScriptCompletedHandler,
+    take_pwstr, wait_with_pump, CallDevToolsProtocolMethodCompletedHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
+    NavigationCompletedEventHandler,
 };
-use windows::Win32::Foundation::{HWND, RECT};
-use windows_core::{HSTRING, Interface, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, RECT};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+    REG_VALUE_TYPE,
+};
+use windows_core::{w, HSTRING, Interface, PCWSTR, PWSTR};
 
 use crate::events::{AppEvent, EventSender};
 use crate::ipc::BrowserSettings;
@@ -128,6 +134,253 @@ pub fn get_browser_version(env: &ICoreWebView2Environment) -> Option<String> {
             }
         }
         None
+    }
+}
+
+/// CDP `Emulation.setUserAgentOverride` payload presenting authentic Microsoft Edge Client Hints
+/// without the `"Microsoft Edge WebView2"` brand that triggers unsupported-browser checks (e.g. Twitch).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserIdentity {
+    pub cdp_params_json: String,
+}
+
+fn read_windows_build_number() -> Option<u32> {
+    unsafe {
+        let subkey = w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey, None, KEY_READ, &mut hkey) != ERROR_SUCCESS {
+            return None;
+        }
+        let val_name = w!("CurrentBuildNumber");
+        let mut val_type = REG_VALUE_TYPE::default();
+        let mut size = 0u32;
+        let query_ok = RegQueryValueExW(
+            hkey,
+            val_name,
+            None,
+            Some(&mut val_type),
+            None,
+            Some(&mut size),
+        ) == ERROR_SUCCESS
+            && size > 0;
+        let result = if query_ok {
+            let mut buf = vec![0u8; size as usize + 2];
+            let mut actual = buf.len() as u32;
+            if RegQueryValueExW(
+                hkey,
+                val_name,
+                None,
+                Some(&mut val_type),
+                Some(buf.as_mut_ptr()),
+                Some(&mut actual),
+            ) == ERROR_SUCCESS
+            {
+                let u16_len = (actual as usize / 2).min(buf.len() / 2);
+                let wide: Vec<u16> = buf[..u16_len * 2]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes(*c))
+                    .take_while(|&w| w != 0)
+                    .collect();
+                String::from_utf16(&wide).ok().and_then(|s| s.trim().parse::<u32>().ok())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let _ = RegCloseKey(hkey);
+        result
+    }
+}
+
+fn windows_platform_version_from_build(build: Option<u32>) -> &'static str {
+    match build.unwrap_or(0) {
+        26100.. => "19.0.0",
+        22621.. => "15.0.0",
+        22000.. => "14.0.0",
+        _ => "10.0.0",
+    }
+}
+
+pub fn build_fallback_browser_identity(browser_version: Option<&str>) -> BrowserIdentity {
+    let full_ver = browser_version
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || b == b'.') && s.contains('.'))
+        .unwrap_or("134.0.0.0");
+    let major = full_ver.split('.').next().unwrap_or("134");
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm"
+    } else {
+        "x86"
+    };
+    let platform_ver = windows_platform_version_from_build(read_windows_build_number());
+    let ua = format!(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36 Edg/{}.0.0.0",
+        major, major
+    );
+    let payload = serde_json::json!({
+        "userAgent": ua,
+        "platform": "Win32",
+        "userAgentMetadata": {
+            "brands": [
+                { "brand": "Chromium", "version": major },
+                { "brand": "Not/A)Brand", "version": "8" },
+                { "brand": "Microsoft Edge", "version": major }
+            ],
+            "fullVersionList": [
+                { "brand": "Chromium", "version": full_ver },
+                { "brand": "Not/A)Brand", "version": "8.0.0.0" },
+                { "brand": "Microsoft Edge", "version": full_ver }
+            ],
+            "fullVersion": full_ver,
+            "platform": "Windows",
+            "platformVersion": platform_ver,
+            "architecture": arch,
+            "model": "",
+            "mobile": false,
+            "bitness": "64",
+            "wow64": false
+        }
+    });
+    BrowserIdentity {
+        cdp_params_json: payload.to_string(),
+    }
+}
+
+fn filter_webview_brands(arr: Option<&Vec<serde_json::Value>>) -> Vec<serde_json::Value> {
+    arr.map(|items| {
+        items
+            .iter()
+            .filter(|entry| {
+                entry
+                    .get("brand")
+                    .and_then(|b| b.as_str())
+                    .is_some_and(|b| !b.is_empty() && !b.to_ascii_lowercase().contains("webview"))
+            })
+            .cloned()
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+pub fn build_browser_identity_from_native_json(
+    raw_json: &str,
+    fallback_full_ver: Option<&str>,
+) -> Option<BrowserIdentity> {
+    let val: serde_json::Value = serde_json::from_str(raw_json).ok()?;
+    let ua = val.get("userAgent")?.as_str()?.trim();
+    if ua.is_empty() || ua.len() > 1024 {
+        return None;
+    }
+    let brands = filter_webview_brands(val.get("brands").and_then(|v| v.as_array()));
+    if brands.is_empty() {
+        return None;
+    }
+    let full_list = filter_webview_brands(val.get("fullVersionList").and_then(|v| v.as_array()));
+    let full_ver = full_list
+        .iter()
+        .find(|b| b.get("brand").and_then(|s| s.as_str()) == Some("Microsoft Edge"))
+        .and_then(|b| b.get("version").and_then(|s| s.as_str()))
+        .or(fallback_full_ver)
+        .unwrap_or("134.0.0.0");
+    let platform = val
+        .get("platform")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Windows");
+    let platform_version = val
+        .get("platformVersion")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("15.0.0");
+    let architecture = val
+        .get("architecture")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("x86");
+    let bitness = val
+        .get("bitness")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("64");
+    let model = val.get("model").and_then(|v| v.as_str()).unwrap_or("");
+    let mobile = val.get("mobile").and_then(|v| v.as_bool()).unwrap_or(false);
+    let wow64 = val.get("wow64").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    let mut metadata = serde_json::json!({
+        "brands": brands,
+        "fullVersion": full_ver,
+        "platform": platform,
+        "platformVersion": platform_version,
+        "architecture": architecture,
+        "model": model,
+        "mobile": mobile,
+        "bitness": bitness,
+        "wow64": wow64
+    });
+    if !full_list.is_empty() {
+        if let Some(obj) = metadata.as_object_mut() {
+            obj.insert(
+                "fullVersionList".to_string(),
+                serde_json::Value::Array(full_list),
+            );
+        }
+    }
+
+    let payload = serde_json::json!({
+        "userAgent": ua,
+        "platform": "Win32",
+        "userAgentMetadata": metadata
+    });
+    Some(BrowserIdentity {
+        cdp_params_json: payload.to_string(),
+    })
+}
+
+pub fn apply_browser_identity(webview: &ICoreWebView2, identity: &BrowserIdentity) {
+    let params_w = HSTRING::from(identity.cdp_params_json.as_str());
+    let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+    unsafe {
+        let _ = webview.CallDevToolsProtocolMethod(
+            w!("Emulation.setUserAgentOverride"),
+            PCWSTR(params_w.as_ptr()),
+            &handler,
+        );
+    }
+}
+
+pub fn attach_shell_identity_probe(shell_wv: &ICoreWebView2) {
+    const PROBE_JS: &str = r#"(() => {
+  try {
+    const wv = window.chrome && window.chrome.webview;
+    if (!wv || typeof wv.postMessage !== 'function') return;
+    const ua = navigator.userAgent || '';
+    const uad = navigator.userAgentData;
+    if (uad && typeof uad.getHighEntropyValues === 'function') {
+      uad.getHighEntropyValues([
+        'architecture', 'bitness', 'brands', 'fullVersionList',
+        'mobile', 'model', 'platform', 'platformVersion', 'wow64'
+      ]).then((hi) => {
+        wv.postMessage({ __feroxNativeIdentity: true, userAgent: ua, ...hi });
+      }).catch(() => {});
+    }
+  } catch (_) {}
+})();"#;
+    let probed = Arc::new(AtomicBool::new(false));
+    let handler = NavigationCompletedEventHandler::create(Box::new(move |sender, _| {
+        if probed.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        if let Some(wv) = sender {
+            execute_script(&wv, PROBE_JS);
+        }
+        Ok(())
+    }));
+    unsafe {
+        let mut tok = 0i64;
+        let _ = shell_wv.add_NavigationCompleted(&handler, &mut tok);
     }
 }
 
@@ -735,5 +988,71 @@ mod tests {
         assert!(script.contains("st.display === 'none'"));
         assert!(script.contains("st.visibility === 'hidden'"));
         assert!(script.contains("NodeFilter.FILTER_REJECT"));
+    }
+
+    #[test]
+    fn test_fallback_browser_identity_omits_webview2_brand() {
+        let id = super::build_fallback_browser_identity(Some("159.0.4402.72"));
+        let val: serde_json::Value = serde_json::from_str(&id.cdp_params_json).unwrap();
+        let ua = val["userAgent"].as_str().unwrap();
+        assert!(ua.contains("Chrome/159.0.0.0"));
+        assert!(ua.contains("Edg/159.0.0.0"));
+        assert!(!ua.to_ascii_lowercase().contains("webview"));
+
+        let brands = val["userAgentMetadata"]["brands"].as_array().unwrap();
+        assert_eq!(brands.len(), 3);
+        assert!(brands.iter().any(|b| b["brand"] == "Microsoft Edge" && b["version"] == "159"));
+        assert!(brands.iter().any(|b| b["brand"] == "Chromium" && b["version"] == "159"));
+        assert!(brands.iter().all(|b| !b["brand"].as_str().unwrap().to_ascii_lowercase().contains("webview")));
+    }
+
+    #[test]
+    fn test_native_browser_identity_strips_webview2_and_preserves_authentic_fields() {
+        let native = r#"{
+            "__feroxNativeIdentity": true,
+            "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+            "architecture": "x86",
+            "bitness": "64",
+            "brands": [
+                {"brand": "Microsoft Edge WebView2", "version": "159"},
+                {"brand": "Chromium", "version": "159"},
+                {"brand": "Not/A)Brand", "version": "8"},
+                {"brand": "Microsoft Edge", "version": "159"}
+            ],
+            "fullVersionList": [
+                {"brand": "Microsoft Edge WebView2", "version": "159.0.4402.72"},
+                {"brand": "Chromium", "version": "159.0.8154.113"},
+                {"brand": "Not/A)Brand", "version": "8.0.0.0"},
+                {"brand": "Microsoft Edge", "version": "159.0.4402.72"}
+            ],
+            "mobile": false,
+            "model": "",
+            "platform": "Windows",
+            "platformVersion": "19.0.0",
+            "wow64": false
+        }"#;
+        let id = super::build_browser_identity_from_native_json(native, Some("159.0.4402.72")).unwrap();
+        let val: serde_json::Value = serde_json::from_str(&id.cdp_params_json).unwrap();
+        let meta = &val["userAgentMetadata"];
+        assert_eq!(meta["platformVersion"], "19.0.0");
+        assert_eq!(meta["fullVersion"], "159.0.4402.72");
+        let brands = meta["brands"].as_array().unwrap();
+        assert_eq!(brands.len(), 3);
+        assert!(brands.iter().all(|b| !b["brand"].as_str().unwrap().contains("WebView2")));
+        let full = meta["fullVersionList"].as_array().unwrap();
+        assert_eq!(full.len(), 3);
+        assert!(full.iter().any(|b| b["brand"] == "Chromium" && b["version"] == "159.0.8154.113"));
+        assert!(full.iter().all(|b| !b["brand"].as_str().unwrap().contains("WebView2")));
+
+        assert!(super::build_browser_identity_from_native_json("{}", None).is_none());
+    }
+
+    #[test]
+    fn test_windows_platform_version_mapping() {
+        assert_eq!(super::windows_platform_version_from_build(Some(26100)), "19.0.0");
+        assert_eq!(super::windows_platform_version_from_build(Some(22631)), "15.0.0");
+        assert_eq!(super::windows_platform_version_from_build(Some(22000)), "14.0.0");
+        assert_eq!(super::windows_platform_version_from_build(Some(19045)), "10.0.0");
+        assert_eq!(super::windows_platform_version_from_build(None), "10.0.0");
     }
 }

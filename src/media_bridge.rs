@@ -37,41 +37,107 @@ fn default_rate() -> f64 {
 pub const MEDIA_BRIDGE_ONLY_SCRIPT: &str = include_str!("scripts/media_bridge.js");
 pub const GLANCE_LINK_SCRIPT: &str = include_str!("scripts/glance_link.js");
 
-pub fn build_media_bridge_script(bridge_token: &str, include_glance: bool) -> String {
-    let mut out = MEDIA_BRIDGE_ONLY_SCRIPT.replace("__FEROX_BRIDGE_TOKEN__", bridge_token);
+pub fn build_media_bridge_script(
+    bridge_token: &str,
+    internal_key: &str,
+    hover_pip_enabled: bool,
+    include_glance: bool,
+) -> String {
+    let hover_js = if hover_pip_enabled { "true" } else { "false" };
+    let mut out = MEDIA_BRIDGE_ONLY_SCRIPT
+        .replace("__FEROX_BRIDGE_TOKEN__", bridge_token)
+        .replace("__FEROX_INTERNAL_KEY__", internal_key)
+        .replace("__FEROX_HOVER_PIP__", hover_js);
     if include_glance {
         out.push('\n');
-        out.push_str(&GLANCE_LINK_SCRIPT.replace("__FEROX_BRIDGE_TOKEN__", bridge_token));
+        out.push_str(
+            &GLANCE_LINK_SCRIPT
+                .replace("__FEROX_BRIDGE_TOKEN__", bridge_token)
+                .replace("__FEROX_INTERNAL_KEY__", internal_key),
+        );
     }
     out
 }
 
-pub const MEDIA_SNAPSHOT_SCRIPT: &str =
-    "(() => window.__feroxMedia ? window.__feroxMedia.snapshot() : null)()";
+fn ns_expr(internal_key: &str) -> String {
+    let key_json = serde_json::to_string(internal_key).unwrap_or_else(|_| "\"\"".to_string());
+    format!("window[Symbol.for({})]", key_json)
+}
 
-pub const MEDIA_EXIT_MINIPLAYER_SCRIPT: &str =
-    "(() => window.__feroxMedia ? window.__feroxMedia.exitMiniplayer() : null)()";
-
-pub fn build_enter_miniplayer_script(nonce: u64, is_pinned: bool, lang_en: bool) -> String {
+pub fn build_media_snapshot_script(internal_key: &str) -> String {
     format!(
-        "(() => window.__feroxMedia ? window.__feroxMedia.enterMiniplayer({}, {}, {}) : null)()",
-        nonce, is_pinned, lang_en
+        "(() => {{ const n = {}; return n && n.media ? n.media.snapshot() : null; }})()",
+        ns_expr(internal_key)
     )
 }
 
-pub fn build_set_pinned_script(is_pinned: bool) -> String {
+pub fn build_media_exit_miniplayer_script(internal_key: &str) -> String {
     format!(
-        "(() => {{ if (window.__feroxMedia) window.__feroxMedia.setPinned({}); }})()",
+        "(() => {{ const n = {}; return n && n.media ? n.media.exitMiniplayer() : null; }})()",
+        ns_expr(internal_key)
+    )
+}
+
+pub fn build_enter_miniplayer_script(
+    internal_key: &str,
+    nonce: u64,
+    is_pinned: bool,
+    lang_en: bool,
+) -> String {
+    format!(
+        "(() => {{ const n = {}; return n && n.media ? n.media.enterMiniplayer({}, {}, {}) : null; }})()",
+        ns_expr(internal_key),
+        nonce,
+        is_pinned,
+        lang_en
+    )
+}
+
+pub fn build_force_fallback_enter_miniplayer_script(
+    internal_key: &str,
+    nonce: u64,
+    is_pinned: bool,
+    lang_en: bool,
+) -> String {
+    format!(
+        "(() => {{ const n = {}; if (n) n.forceFallbackMp = true; return n && n.media ? n.media.enterMiniplayer({}, {}, {}) : null; }})()",
+        ns_expr(internal_key),
+        nonce,
+        is_pinned,
+        lang_en
+    )
+}
+
+pub fn build_set_pinned_script(internal_key: &str, is_pinned: bool) -> String {
+    format!(
+        "(() => {{ const n = {}; if (n && n.media) n.media.setPinned({}); }})()",
+        ns_expr(internal_key),
         is_pinned
     )
 }
 
-pub fn build_media_action_script(action: &str, value: f64) -> String {
+pub fn build_hover_pip_toggle_script(internal_key: &str, enabled: bool) -> String {
+    if enabled {
+        format!(
+            "(() => {{ const n = {}; if (n) n.hoverPipEnabled = true; }})()",
+            ns_expr(internal_key)
+        )
+    } else {
+        format!(
+            "(() => {{ const n = {}; if (n) {{ n.hoverPipEnabled = false; if (n.hideHoverPip) n.hideHoverPip(); }} }})()",
+            ns_expr(internal_key)
+        )
+    }
+}
+
+pub fn build_media_action_script(internal_key: &str, action: &str, value: f64) -> String {
     let action_json = serde_json::to_string(action).unwrap_or_else(|_| "\"\"".to_string());
     let val = if value.is_finite() { value } else { 0.0 };
     format!(
-        "(() => window.__feroxMedia ? window.__feroxMedia.action({}, {}) : null)()",
-        action_json, val
+        "(() => {{ const n = {}; return n && n.media ? n.media.action({}, {}) : null; }})()",
+        ns_expr(internal_key),
+        action_json,
+        val
     )
 }
 
@@ -81,22 +147,22 @@ mod tests {
 
     #[test]
     fn test_build_media_action_script_escapes_action_and_nan() {
-        let safe = build_media_action_script("set_rate", 1.5);
+        let safe = build_media_action_script("k1", "set_rate", 1.5);
         assert!(safe.contains("\"set_rate\""));
         assert!(safe.contains("1.5"));
 
-        let escaped = build_media_action_script("bad\");alert(1)//", f64::NAN);
+        let escaped = build_media_action_script("k1", "bad\");alert(1)//", f64::NAN);
         assert!(escaped.contains("\"bad\\\");alert(1)//\""));
         assert!(escaped.contains(", 0)"));
     }
 
     #[test]
     fn test_build_enter_and_pinned_scripts() {
-        let enter = build_enter_miniplayer_script(42, true, false);
+        let enter = build_enter_miniplayer_script("k1", 42, true, false);
         assert!(enter.contains("enterMiniplayer(42, true, false)"));
-        let pin = build_set_pinned_script(false);
+        let pin = build_set_pinned_script("k1", false);
         assert!(pin.contains("setPinned(false)"));
-        let script = build_media_bridge_script("test-token", true);
+        let script = build_media_bridge_script("test-token", "k1", true, true);
         assert!(script.contains("ferox-page-mp-placeholder"));
         assert!(script.contains("captureStream"));
         assert!(script.contains("fallback_reparent"));
@@ -108,11 +174,11 @@ mod tests {
         assert!(script.contains("ferox-pip-hover-btn"));
         assert!(script.contains("__feroxOpenMiniplayer"));
         assert!(script.contains("test-token"));
-        let priv_script = build_media_bridge_script("test-token", false);
+        let priv_script = build_media_bridge_script("test-token", "k1", true, false);
         assert!(!priv_script.contains("ferox_glance_url"));
 
         let max_safe = crate::security::JS_MAX_SAFE_INTEGER;
-        let enter_max = build_enter_miniplayer_script(max_safe, true, true);
+        let enter_max = build_enter_miniplayer_script("k1", max_safe, true, true);
         assert!(enter_max.contains(&format!("enterMiniplayer({}, true, true)", max_safe)));
     }
 

@@ -37,8 +37,9 @@ use crate::url_cleaner::clean_tracking_url;
 use crate::util::{DEFAULT_WORKSPACE_ID, VIRTUAL_HOST};
 use crate::webview::{
     apply_tracking_prevention, attach_accelerator_handler, attach_internal_message_handler,
-    configure_chrome_webview_settings, configure_virtual_host, create_controller_sync,
-    get_profile7, navigate, refresh_extensions, set_memory_target_low, AdblockEventRefs,
+    attach_shell_identity_probe, build_fallback_browser_identity, configure_chrome_webview_settings,
+    configure_virtual_host, create_controller_sync, get_browser_version, get_profile7, navigate,
+    refresh_extensions, set_memory_target_low, AdblockEventRefs, BrowserIdentity,
     RuntimeSecurityState,
 };
 use crate::window::BrowserWindow;
@@ -85,6 +86,8 @@ pub struct BrowserApp {
     pub(super) ui_dir: PathBuf,
     pub(super) window: BrowserWindow,
     pub(super) env: ICoreWebView2Environment,
+    pub(super) browser_version: Option<String>,
+    pub(super) browser_identity: BrowserIdentity,
     pub(super) profile7: Option<ICoreWebView2Profile7>,
     pub(super) shell_ctrl: ICoreWebView2Controller,
     pub(super) shell_wv: ICoreWebView2,
@@ -265,10 +268,14 @@ impl BrowserApp {
             .map(|m| (m.id.clone(), m))
             .collect();
 
+        let browser_version = get_browser_version(&env);
+        let browser_identity = build_fallback_browser_identity(browser_version.as_deref());
+
         let (shell_ctrl, shell_wv) = create_controller_sync(&env, window.hwnd_shell, false, None)?;
         configure_virtual_host(&shell_wv, &ui_dir);
         attach_accelerator_handler(&shell_ctrl, tx.clone(), None);
         attach_internal_message_handler(&shell_wv, tx.clone(), "shell");
+        attach_shell_identity_probe(&shell_wv);
         set_memory_target_low(&shell_wv, true);
         configure_chrome_webview_settings(&shell_wv);
         navigate(&shell_wv, &format!("https://{}/shell.html", VIRTUAL_HOST));
@@ -304,6 +311,8 @@ impl BrowserApp {
             ui_dir,
             window,
             env,
+            browser_version,
+            browser_identity,
             profile7,
             shell_ctrl,
             shell_wv,

@@ -1,9 +1,16 @@
 (function(){
-  if (window.__feroxMediaInstalled) return;
   try {
     if (location && location.hostname === 'ferox.app') return;
   } catch(_) { return; }
-  window.__feroxMediaInstalled = true;
+  const nsSym = Symbol.for('__FEROX_INTERNAL_KEY__');
+  let ns = window[nsSym];
+  if (!ns) {
+    ns = Object.create(null);
+    Object.defineProperty(window, nsSym, { value: ns, enumerable: false, configurable: true, writable: false });
+  }
+  if (ns.mediaInstalled) return;
+  ns.mediaInstalled = true;
+  if (ns.hoverPipEnabled === undefined) ns.hoverPipEnabled = __FEROX_HOVER_PIP__;
   const IS_TOP_FRAME = (() => {
     try { return window === window.top; } catch(_) { return false; }
   })();
@@ -1304,7 +1311,7 @@
     const hudCss = buildHudCss();
     const video = pickBestVideo();
 
-    if (!window.__feroxForceFallbackMp && video && nativeWindowOpen) {
+    if (!ns.forceFallbackMp && video && nativeWindowOpen) {
       let win = null;
       try {
         win = nativeWindowOpen('about:blank', `__ferox_mp_${mpNonce}`, 'popup,width=480,height=270');
@@ -1792,7 +1799,7 @@
 
   function exitMiniplayer() {
     mpNonce = 0;
-    window.__feroxForceFallbackMp = false;
+    ns.forceFallbackMp = false;
     clearMiniplayerMarkup();
     try { window.dispatchEvent(new Event('resize')); } catch(_) {}
     setTimeout(() => {
@@ -1939,7 +1946,7 @@
 
   function updateHoverPipAtPointer() {
     hoverRafPending = false;
-    if (!IS_TOP_FRAME || window.__feroxHoverPipEnabled === false || mpActive || document.fullscreenElement) {
+    if (!IS_TOP_FRAME || ns.hoverPipEnabled === false || mpActive || document.fullscreenElement) {
       hideHoverPipButton();
       return;
     }
@@ -1994,8 +2001,8 @@
     });
   }
 
-  window.__feroxHideHoverPip = hideHoverPipButton;
-  window.__feroxMedia = {
+  ns.hideHoverPip = hideHoverPipButton;
+  ns.media = {
     snapshot: readSnapshot,
     action: runAction,
     enterMiniplayer: enterMiniplayer,

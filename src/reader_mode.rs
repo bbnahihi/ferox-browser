@@ -1,10 +1,12 @@
-pub fn build_reader_mode_script(lang_en: bool, bridge_token: &str) -> String {
-    let prefix = if lang_en {
-        "window.__feroxReaderLang='en';"
-    } else {
-        "window.__feroxReaderLang='vi';"
-    };
-    let body = READER_MODE_TOGGLE_SCRIPT.replace("__FEROX_BRIDGE_TOKEN__", bridge_token);
+pub fn build_reader_mode_script(lang_en: bool, bridge_token: &str, internal_key: &str) -> String {
+    let key_json = serde_json::to_string(internal_key).unwrap_or_else(|_| "\"\"".to_string());
+    let lang = if lang_en { "en" } else { "vi" };
+    let prefix = format!(
+        "(() => {{ const s = Symbol.for({key_json}); let n = window[s]; if (!n) {{ n = Object.create(null); Object.defineProperty(window, s, {{ value: n, enumerable: false, configurable: true, writable: false }}); }} n.readerLang = '{lang}'; }})();",
+    );
+    let body = READER_MODE_TOGGLE_SCRIPT
+        .replace("__FEROX_BRIDGE_TOKEN__", bridge_token)
+        .replace("__FEROX_INTERNAL_KEY__", internal_key);
     format!("{}{}", prefix, body)
 }
 

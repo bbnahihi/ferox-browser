@@ -2,8 +2,8 @@ use std::time::Instant;
 
 use crate::ipc::MediaSessionInfo;
 use crate::media_bridge::{
-    build_enter_miniplayer_script, build_media_action_script, MEDIA_EXIT_MINIPLAYER_SCRIPT,
-    MEDIA_SNAPSHOT_SCRIPT,
+    build_enter_miniplayer_script, build_media_action_script, build_media_exit_miniplayer_script,
+    build_media_snapshot_script,
 };
 use crate::util::extract_host;
 use crate::webview::{
@@ -97,7 +97,8 @@ impl BrowserApp {
                 return;
             }
             if let Some(wv) = &t.webview {
-                execute_media_script(wv, MEDIA_SNAPSHOT_SCRIPT, tab_id, self.tx.clone());
+                let script = build_media_snapshot_script(&t.internal_sym_key);
+                execute_media_script(wv, &script, tab_id, self.tx.clone());
             }
         }
     }
@@ -161,7 +162,11 @@ impl BrowserApp {
             if let Some(wv) = &self.tabs[pos].webview {
                 set_muted(wv, next_muted);
                 if !next_muted && dom_muted {
-                    let script = build_media_action_script("set_muted", 0.0);
+                    let script = build_media_action_script(
+                        &self.tabs[pos].internal_sym_key,
+                        "set_muted",
+                        0.0,
+                    );
                     execute_media_script(wv, &script, tab_id, self.tx.clone());
                 }
             }
@@ -177,7 +182,8 @@ impl BrowserApp {
             }
         }
         if let Some(wv) = &self.tabs[pos].webview {
-            let script = build_media_action_script(action, value);
+            let script =
+                build_media_action_script(&self.tabs[pos].internal_sym_key, action, value);
             execute_media_script(wv, &script, tab_id, self.tx.clone());
         }
         self.sync_media_poll_timer();
@@ -236,7 +242,8 @@ impl BrowserApp {
 
         if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) {
             if let Some(wv) = &tab.webview {
-                let script = build_enter_miniplayer_script(nonce, is_pinned, lang_en);
+                let script =
+                    build_enter_miniplayer_script(&tab.internal_sym_key, nonce, is_pinned, lang_en);
                 execute_media_script(wv, &script, tab_id, self.tx.clone());
             }
         }
@@ -268,16 +275,18 @@ impl BrowserApp {
             }
             if let Some(wv) = &tab.webview {
                 if pause {
-                    let pause_script = build_media_action_script("pause", 0.0);
+                    let pause_script =
+                        build_media_action_script(&tab.internal_sym_key, "pause", 0.0);
                     execute_script(wv, &pause_script);
                     tab.is_playing_audio = false;
                     if let Some(snap) = tab.media_snapshot.as_mut() {
                         snap.is_playing = false;
                     }
                 }
+                let exit_script = build_media_exit_miniplayer_script(&tab.internal_sym_key);
                 execute_media_exit_script_and_close(
                     wv,
-                    MEDIA_EXIT_MINIPLAYER_SCRIPT,
+                    &exit_script,
                     tab_id,
                     self.tx.clone(),
                     popup_ctrl,

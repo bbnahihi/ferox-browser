@@ -9,8 +9,9 @@
   ) {
     return;
   }
-  if (window.__feroxYtAdblockInstalled) return;
-  window.__feroxYtAdblockInstalled = true;
+  const ytGuardSym = Symbol.for('ferox.yt.adblock.v1');
+  if (window[ytGuardSym]) return;
+  Object.defineProperty(window, ytGuardSym, { value: true, enumerable: false, configurable: true, writable: false });
 
   const AD_OBJECT_KEYS = [
     'adSlotRenderer',

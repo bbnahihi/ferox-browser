@@ -13,6 +13,7 @@ use crate::importer::{
     default_export_path, export_netscape_bookmarks_html, parse_netscape_bookmarks_html,
 };
 use crate::ipc::{BrowserSettings, HostEvent, UiCommand};
+use crate::media_bridge::build_hover_pip_toggle_script;
 use crate::os_integration::{
     open_default_apps_settings, register_default_browser, spawn_new_window, spawn_new_window_opts,
 };
@@ -800,6 +801,7 @@ impl BrowserApp {
                     .set_whitelisted(&host, next);
                 let _ = self.storage.set_whitelisted(&host, next);
                 self.sync_youtube_adblock_scripts();
+                self.sync_privacy_scripts();
                 self.mark_shell_dirty();
                 self.refresh_popup_if_open();
                 self.refresh_open_internal_pages("adblock");
@@ -1219,14 +1221,13 @@ impl BrowserApp {
             self.sync_password_autofill_all_tabs();
         }
         if prev_hover_pip != self.settings.hover_miniplayer_btn {
-            let js = if self.settings.hover_miniplayer_btn {
-                "window.__feroxHoverPipEnabled = true;"
-            } else {
-                "window.__feroxHoverPipEnabled = false; window.__feroxHideHoverPip && window.__feroxHideHoverPip();"
-            };
             for t in &self.tabs {
                 if let Some(wv) = &t.webview {
-                    execute_script(wv, js);
+                    let js = build_hover_pip_toggle_script(
+                        &t.internal_sym_key,
+                        self.settings.hover_miniplayer_btn,
+                    );
+                    execute_script(wv, &js);
                 }
             }
         }
@@ -1944,7 +1945,12 @@ impl BrowserApp {
                         && crate::security::can_autofill_origin(&tab_origin, &item.origin)
                     {
                         if let Some(wv) = &tab.webview {
-                            let script = build_fill_password_script(&item.username, &pw, false);
+                            let script = build_fill_password_script(
+                                &tab.internal_sym_key,
+                                &item.username,
+                                &pw,
+                                false,
+                            );
                             execute_script(wv, &script);
                             filled = true;
                         }

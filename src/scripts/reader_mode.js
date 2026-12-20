@@ -1,9 +1,17 @@
 (() => {
-    const IS_EN = window.__feroxReaderLang !== 'vi';
+    const nsSym = Symbol.for('__FEROX_INTERNAL_KEY__');
+    let ns = window[nsSym];
+    if (!ns) {
+        ns = Object.create(null);
+        Object.defineProperty(window, nsSym, { value: ns, enumerable: false, configurable: true, writable: false });
+    }
+    const IS_EN = ns.readerLang !== 'vi';
     const FEROX_BRIDGE_TOKEN = '__FEROX_BRIDGE_TOKEN__';
-    const feroxPostMsg = (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
-        ? window.chrome.webview.postMessage.bind(window.chrome.webview)
-        : null;
+    const feroxPostMsg = (ns && typeof ns.postMessage === 'function')
+        ? ns.postMessage
+        : ((window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
+            ? window.chrome.webview.postMessage.bind(window.chrome.webview)
+            : null);
     const objCreate = Object.create;
     const objKeys = Object.keys;
     const HOST_ID = 'ferox-reader-host';
@@ -24,7 +32,7 @@
     const WIDTH_MAP = { narrow: 620, medium: 740, wide: 860 };
 
     function exitReaderMode() {
-        const state = window.__feroxReaderMode;
+        const state = ns.__feroxReaderMode;
         if (state && typeof state.onKeyDown === 'function') {
             document.removeEventListener('keydown', state.onKeyDown, true);
         }
@@ -38,7 +46,7 @@
         if (document.body) {
             document.body.style.overflow = prevBody;
         }
-        window.__feroxReaderMode = { active: false };
+        ns.__feroxReaderMode = { active: false };
         try {
             if (feroxPostMsg) {
                 const msg = objCreate(null);
@@ -51,7 +59,7 @@
         return 'exited';
     }
 
-    if (window.__feroxReaderMode && window.__feroxReaderMode.active) {
+    if (ns.__feroxReaderMode && ns.__feroxReaderMode.active) {
         return exitReaderMode();
     }
 
@@ -774,7 +782,7 @@
     };
     document.addEventListener('keydown', onKeyDown, true);
 
-    window.__feroxReaderMode = {
+    ns.__feroxReaderMode = {
         active: true,
         host,
         prevHtmlOverflow,

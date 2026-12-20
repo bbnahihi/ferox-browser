@@ -326,6 +326,12 @@ impl AdblockEngine {
         self.clear_cosmetic_cache();
     }
 
+    pub fn list_whitelist(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.whitelist.iter().cloned().collect();
+        out.sort();
+        out
+    }
+
     pub fn is_host_whitelisted(&self, host: &str) -> bool {
         if self.whitelist.is_empty() {
             return false;

@@ -1,9 +1,15 @@
 (function(){
-  if (window.__feroxGlanceLinkInstalled) return;
   try {
     if (location && location.hostname === 'ferox.app') return;
   } catch(_) { return; }
-  window.__feroxGlanceLinkInstalled = true;
+  const nsSym = Symbol.for('__FEROX_INTERNAL_KEY__');
+  let ns = window[nsSym];
+  if (!ns) {
+    ns = Object.create(null);
+    Object.defineProperty(window, nsSym, { value: ns, enumerable: false, configurable: true, writable: false });
+  }
+  if (ns.glanceLinkInstalled) return;
+  ns.glanceLinkInstalled = true;
   const FEROX_BRIDGE_TOKEN = '__FEROX_BRIDGE_TOKEN__';
   const feroxPostMsg = (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
     ? window.chrome.webview.postMessage.bind(window.chrome.webview)

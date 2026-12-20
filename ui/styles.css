@@ -1616,6 +1616,9 @@ body.popup-body {
 }
 .row-item:last-child { border-bottom: none; }
 .row-main { min-width: 0; flex: 1; }
+.settings-pane .row-item > div:first-child { min-width: 0; flex: 1; }
+.settings-pane .row-item .row-meta { white-space: normal; line-height: 1.4; }
+.settings-pane .row-item .select-input { flex-shrink: 0; max-width: 260px; }
 .row-link {
   display: block;
   width: 100%;

@@ -83,6 +83,7 @@ pub enum AppEvent {
         source_tag: &'static str,
         json: String,
     },
+    NativeBrowserIdentityDetected(String),
     AdBlocked,
     TabNavStarting {
         tab_id: u64,

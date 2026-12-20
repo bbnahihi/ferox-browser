@@ -6,14 +6,16 @@ use directories::UserDirs;
 use crate::events::BgEvent;
 use crate::ipc::WebPanelItem;
 use crate::reader_mode::build_reader_mode_script;
+use crate::security::{build_webview_cloak_script, generate_bridge_token};
 use crate::storage::{Storage, StoredWebPanel};
 use crate::updater;
 use crate::url_cleaner::clean_tracking_url;
 use crate::util::extract_host;
 use crate::webview::{
-    capture_screenshot_cdp, close_controller, create_controller_sync, ensure_webview_resumed,
-    execute_reader_mode_script, navigate, set_controller_bounds, set_controller_visible,
-    set_memory_target_low, wire_auxiliary_events, AuxWebViewTarget,
+    add_document_created_script_fire_and_forget, apply_browser_identity, capture_screenshot_cdp,
+    close_controller, create_controller_sync, ensure_webview_resumed, execute_reader_mode_script,
+    navigate, set_controller_bounds, set_controller_visible, set_memory_target_low,
+    wire_auxiliary_events, AuxWebViewTarget,
 };
 use crate::window::copy_text_to_clipboard;
 
@@ -54,7 +56,8 @@ impl BrowserApp {
             return;
         }
         let tab_id = tab.id;
-        let script = build_reader_mode_script(self.is_en(), &tab.reader_token);
+        let script =
+            build_reader_mode_script(self.is_en(), &tab.reader_token, &tab.internal_sym_key);
         if let Some(wv) = &tab.webview {
             execute_reader_mode_script(wv, &script, tab_id, self.tx.clone());
         }
@@ -99,6 +102,9 @@ impl BrowserApp {
         else {
             return false;
         };
+        apply_browser_identity(&wv, &self.browser_identity);
+        let cloak = build_webview_cloak_script(&generate_bridge_token());
+        add_document_created_script_fire_and_forget(&wv, &cloak);
         wire_auxiliary_events(
             AuxWebViewTarget::SidePanel,
             &wv,
@@ -402,6 +408,9 @@ impl BrowserApp {
         ) else {
             return false;
         };
+        apply_browser_identity(&wv, &self.browser_identity);
+        let cloak = build_webview_cloak_script(&generate_bridge_token());
+        add_document_created_script_fire_and_forget(&wv, &cloak);
         wire_auxiliary_events(
             AuxWebViewTarget::Glance,
             &wv,

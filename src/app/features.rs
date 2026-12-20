@@ -52,19 +52,18 @@ impl BrowserApp {
     }
 
     pub(super) fn should_enable_privacy_script(&self) -> bool {
-        self.settings.gpc_enabled || self.settings.anti_fingerprint != "off"
+        self.settings.anti_fingerprint.eq_ignore_ascii_case("strict")
     }
 
     pub(super) fn sync_privacy_scripts(&mut self) {
         let enable = self.should_enable_privacy_script();
-        let script = if enable {
-            build_privacy_shield_script(
-                self.settings.gpc_enabled,
-                &self.settings.anti_fingerprint,
-                self.privacy_seed,
-            )
+        let wl = if enable {
+            self.adblock
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .list_whitelist()
         } else {
-            String::new()
+            Vec::new()
         };
         for t in &mut self.tabs {
             let Some(wv) = &t.webview else {
@@ -75,6 +74,12 @@ impl BrowserApp {
                 remove_document_created_script(wv, &old_id);
             }
             if enable {
+                let script = build_privacy_shield_script(
+                    &self.settings.anti_fingerprint,
+                    self.privacy_seed,
+                    &t.internal_sym_key,
+                    &wl,
+                );
                 add_document_created_script(
                     wv,
                     &script,
@@ -1317,10 +1322,6 @@ impl BrowserApp {
                         &self.settings.doh_custom_url,
                     );
                 }
-                if prev_gpc != self.settings.gpc_enabled || prev_fp != self.settings.anti_fingerprint {
-                    self.sync_privacy_scripts();
-                }
-
                 let new_rules_items = self.storage.list_custom_rules();
                 let new_rules: Vec<String> = new_rules_items.iter().map(|r| r.rule.clone()).collect();
                 let new_wl = self.storage.list_whitelist();
@@ -1336,6 +1337,12 @@ impl BrowserApp {
                     if rules_changed {
                         ab.set_custom_rules_no_rebuild(new_rules_items);
                     }
+                }
+                if prev_gpc != self.settings.gpc_enabled
+                    || prev_fp != self.settings.anti_fingerprint
+                    || wl_changed
+                {
+                    self.sync_privacy_scripts();
                 }
                 if rules_changed {
                     self.spawn_adblock_rebuild();

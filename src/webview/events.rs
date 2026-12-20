@@ -425,6 +425,14 @@ pub fn attach_internal_message_handler(
             let mut pw = PWSTR::null();
             if args.WebMessageAsJson(&mut pw).is_ok() {
                 let json = take_pwstr(pw);
+                if source_tag == "shell" && json.contains("\"__feroxNativeIdentity\"") {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json) {
+                        if val.get("__feroxNativeIdentity").and_then(|v| v.as_bool()) == Some(true) {
+                            tx.emit(AppEvent::NativeBrowserIdentityDetected(json));
+                            return Ok(());
+                        }
+                    }
+                }
                 tx.emit(AppEvent::WebMessage { source_tag, json });
             }
         }
@@ -504,9 +512,26 @@ fn attach_adblock_handlers(
                 return Ok(());
             }
 
+            let source_url = sender
+                .as_ref()
+                .map(get_source_url)
+                .unwrap_or_default();
+            if is_virtual_host_url(&source_url) {
+                return Ok(());
+            }
+
             if gpc_req.load(Ordering::Relaxed) {
-                if let Ok(headers) = req.Headers() {
-                    let _ = headers.SetHeader(w!("Sec-GPC"), w!("1"));
+                let skip_gpc = {
+                    let guard = ab_req.read().unwrap_or_else(|e| e.into_inner());
+                    let src_host = extract_host(&source_url);
+                    let req_host = extract_host(&uri);
+                    (!src_host.is_empty() && guard.is_host_whitelisted(&src_host))
+                        || (!req_host.is_empty() && guard.is_host_whitelisted(&req_host))
+                };
+                if !skip_gpc {
+                    if let Ok(headers) = req.Headers() {
+                        let _ = headers.SetHeader(w!("Sec-GPC"), w!("1"));
+                    }
                 }
             }
 
@@ -515,13 +540,6 @@ fn attach_adblock_handlers(
             }
             let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
             let _ = args.ResourceContext(&mut ctx);
-            let source_url = sender
-                .as_ref()
-                .map(get_source_url)
-                .unwrap_or_default();
-            if is_virtual_host_url(&source_url) {
-                return Ok(());
-            }
 
             let res_type = if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
                 // Allow top-level navigations (including cross-host transitions and redirects before

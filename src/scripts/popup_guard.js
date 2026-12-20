@@ -8,8 +8,14 @@
     try { return window === window.top; } catch (_) { return false; }
   })();
   if (!IS_TOP_FRAME) return;
-  if (window.__feroxPopupGuardInstalled) return;
-  window.__feroxPopupGuardInstalled = true;
+  const nsSym = Symbol.for('__FEROX_INTERNAL_KEY__');
+  let ns = window[nsSym];
+  if (!ns) {
+    ns = Object.create(null);
+    Object.defineProperty(window, nsSym, { value: ns, enumerable: false, configurable: true, writable: false });
+  }
+  if (ns.popupGuardInstalled) return;
+  ns.popupGuardInstalled = true;
 
   const FEROX_BRIDGE_TOKEN = '__FEROX_BRIDGE_TOKEN__';
   const FEROX_HOST_TOKEN = '__FEROX_HOST_TOKEN__';
@@ -61,7 +67,8 @@
     'auth0.com',
     'okta.com',
     'login.yahoo.com',
-    'id.zalo.me'
+    'id.zalo.me',
+    'twitch.tv'
   ];
 
   function siteKey(host) {
@@ -96,11 +103,6 @@
     } catch (_) {
       return { href: String(raw || ''), protocol: '', host: '', site: '' };
     }
-  }
-
-  function isPopunderFeatures(features) {
-    if (!features) return false;
-    return /(?:^|[,\s])(width|height|left|top|popup|menubar|toolbar|location|status|resizable|scrollbars)\b/i.test(String(features));
   }
 
   function isSuspiciousOverlayAnchor(anchor) {
@@ -145,41 +147,6 @@
     } catch (_) {}
   }
 
-  let lastGestureTs = 0;
-  let lastGestureOpenedCount = 0;
-  let lastRealAnchorSite = '';
-  let lastClickHadAnchor = false;
-  let lastAnchorSuspicious = false;
-
-  function recordGesture(e) {
-    if (e && e.isTrusted === false) return;
-    lastGestureTs = Date.now();
-    lastGestureOpenedCount = 0;
-    lastRealAnchorSite = '';
-    lastClickHadAnchor = false;
-    lastAnchorSuspicious = false;
-    const target = e && e.target;
-    const anchor = target && typeof target.closest === 'function' ? target.closest('a[href]') : null;
-    if (anchor) {
-      lastClickHadAnchor = true;
-      if (isSuspiciousOverlayAnchor(anchor)) {
-        lastAnchorSuspicious = true;
-      } else {
-        const info = parseUrlInfo(anchor.getAttribute('href'));
-        if (info.protocol === 'http:' || info.protocol === 'https:') {
-          lastRealAnchorSite = info.site;
-        }
-      }
-    }
-  }
-
-  window.addEventListener('pointerdown', recordGesture, true);
-  window.addEventListener('keydown', (e) => {
-    if (e && e.isTrusted !== false && (e.key === 'Enter' || e.key === ' ')) {
-      recordGesture(e);
-    }
-  }, true);
-
   window.addEventListener('click', (e) => {
     if (!guardEnabled) return;
     if (!e || e.isTrusted === false) return;
@@ -202,67 +169,4 @@
       notifyBlocked(info.href);
     }
   }, true);
-
-  const origOpen = window.open;
-  if (IS_TOP_FRAME && typeof origOpen === 'function') {
-    window.open = function(rawUrl, target, features) {
-      if (!guardEnabled) {
-        return origOpen.apply(this, arguments);
-      }
-      const tgt = String(target || '').toLowerCase();
-      if (tgt === '_self' || tgt === '_top' || tgt === '_parent') {
-        return origOpen.apply(this, arguments);
-      }
-      const trimmedRaw = rawUrl == null ? '' : String(rawUrl).trim();
-      const isJsUrl = /^javascript:/i.test(trimmedRaw);
-      const isBlank = trimmedRaw === '' || /^about:blank$/i.test(trimmedRaw);
-      const info = parseUrlInfo(rawUrl);
-      const pageSite = siteKey(location.hostname);
-
-      if (!isBlank && !isJsUrl && info.protocol !== 'http:' && info.protocol !== 'https:') {
-        return origOpen.apply(this, arguments);
-      }
-      if (!isBlank && !isJsUrl && info.site && pageSite && info.site === pageSite) {
-        return origOpen.apply(this, arguments);
-      }
-      if (!isBlank && !isJsUrl && isTrustedHost(info.host)) {
-        return origOpen.apply(this, arguments);
-      }
-
-      const now = Date.now();
-      const recentGesture = now - lastGestureTs <= 1200;
-      const hasFeatures = isPopunderFeatures(features);
-      const anchorMismatch = lastClickHadAnchor && (lastAnchorSuspicious || (lastRealAnchorSite && info.site && info.site !== lastRealAnchorSite));
-
-      if (isJsUrl || hasFeatures || !recentGesture || lastGestureOpenedCount >= 1 || anchorMismatch) {
-        notifyBlocked((isBlank || isJsUrl) ? location.href : info.href);
-        return null;
-      }
-
-      lastGestureOpenedCount += 1;
-      return origOpen.apply(this, arguments);
-    };
-  }
-
-  const origAnchorClick = HTMLAnchorElement.prototype.click;
-  if (IS_TOP_FRAME && typeof origAnchorClick === 'function') {
-    HTMLAnchorElement.prototype.click = function() {
-      if (guardEnabled && !this.isConnected && !this.hasAttribute('download')) {
-        const tgt = (this.getAttribute('target') || '').toLowerCase();
-        if (tgt === '_blank' || tgt === '') {
-          const info = parseUrlInfo(this.getAttribute('href'));
-          const pageSite = siteKey(location.hostname);
-          if ((info.protocol === 'http:' || info.protocol === 'https:') && info.site !== pageSite && !isTrustedHost(info.host)) {
-            const recentGesture = Date.now() - lastGestureTs <= 1200;
-            if (!recentGesture || lastGestureOpenedCount >= 1) {
-              notifyBlocked(info.href);
-              return;
-            }
-            lastGestureOpenedCount += 1;
-          }
-        }
-      }
-      return origAnchorClick.apply(this, arguments);
-    };
-  }
 })();

@@ -22,7 +22,8 @@ mod tests {
     #[test]
     fn test_youtube_adblock_script_contains_core_guards() {
         assert!(!YOUTUBE_ADBLOCK_SCRIPT.is_empty());
-        assert!(YOUTUBE_ADBLOCK_SCRIPT.contains("__feroxYtAdblockInstalled"));
+        assert!(YOUTUBE_ADBLOCK_SCRIPT.contains("Symbol.for('ferox.yt.adblock.v1')"));
+        assert!(!YOUTUBE_ADBLOCK_SCRIPT.contains("window.__ferox"));
         assert!(YOUTUBE_ADBLOCK_SCRIPT.contains("ytInitialPlayerResponse"));
         assert!(YOUTUBE_ADBLOCK_SCRIPT.contains("adPlacements"));
         assert!(YOUTUBE_ADBLOCK_SCRIPT.contains("ytd-enforcement-message-view-model"));

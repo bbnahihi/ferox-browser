@@ -4,8 +4,14 @@
   } catch (_) {
     return;
   }
-  if (window.__feroxPwBridgeInstalled) return;
-  window.__feroxPwBridgeInstalled = true;
+  const nsSym = Symbol.for('__FEROX_INTERNAL_KEY__');
+  let ns = window[nsSym];
+  if (!ns) {
+    ns = Object.create(null);
+    Object.defineProperty(window, nsSym, { value: ns, enumerable: false, configurable: true, writable: false });
+  }
+  if (ns.pwBridgeInstalled) return;
+  ns.pwBridgeInstalled = true;
 
   const FEROX_BRIDGE_TOKEN = '__FEROX_BRIDGE_TOKEN__';
   const FEROX_HOST_TOKEN = '__FEROX_HOST_TOKEN__';
@@ -338,7 +344,7 @@
 
   function requestFill(id, isAuto, elHint) {
     if (!IS_TOP_FRAME || !feroxPostMsg || !id) return;
-    window.__feroxPwActiveInput = elHint || activeInput || null;
+    ns.pwActiveInput = elHint || activeInput || null;
     safePost({
       __feroxPwFill: true,
       ferox_token: FEROX_BRIDGE_TOKEN,
@@ -792,7 +798,7 @@
     });
   }
 
-  window.__feroxPwMarkFilled = (pwEl, userEl, u, p) => {
+  ns.pwMarkFilled = (pwEl, userEl, u, p) => {
     if (p) {
       lastFilledSig = `${u || ''}\0${p}`;
     }
@@ -808,7 +814,7 @@
         return;
       }
       activeInput = inp;
-      window.__feroxPwActiveInput = inp;
+      ns.pwActiveInput = inp;
       if (pwState.origin !== location.origin) {
         requestCredentials(true);
       }
