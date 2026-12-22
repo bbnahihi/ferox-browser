@@ -378,7 +378,7 @@ function renderSettingsPage(data) {
   const accentsCatalog = window.FEROX_ACCENTS || [];
   const solidAccents = accentsCatalog.filter((a) => a.kind === "solid");
   const gradAccents = accentsCatalog.filter((a) => a.kind === "gradient");
-  const appVersion = data.app_version || "1.2.2";
+  const appVersion = data.app_version || "1.3.0";
   const upd = data.update_status || {};
   const updState = upd.state || "idle";
   const latestVer = upd.latest_version || "";

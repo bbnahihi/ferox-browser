@@ -12,7 +12,7 @@
 
   <p>
     <a href="https://github.com/bbnahihi/ferox-browser/releases/latest">
-      <img src="https://img.shields.io/badge/Version-1.2.2-blue?style=flat-square" alt="Version 1.2.2" />
+      <img src="https://img.shields.io/badge/Version-1.3.0-blue?style=flat-square" alt="Version 1.3.0" />
     </a>
     <a href="https://github.com/bbnahihi/ferox-browser/actions/workflows/ci.yml">
       <img src="https://img.shields.io/badge/Windows%20CI-passing-22c55e?style=flat-square" alt="Windows CI" />
@@ -26,7 +26,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/bbnahihi/ferox-browser/releases/latest/download/FeroxBrowser-Setup-1.2.2-windows-x64.exe"><strong>Download for Windows</strong></a> ·
+    <a href="https://github.com/bbnahihi/ferox-browser/releases/latest/download/FeroxBrowser-Setup-1.3.0-windows-x64.exe"><strong>Download for Windows</strong></a> ·
     <a href="#visual-showcase">Showcase</a> ·
     <a href="#feature-highlights">Features</a> ·
     <a href="#installation">Install</a> ·
@@ -97,10 +97,10 @@ Ferox pairs a native **Win32 + Rust** host with Windows' built-in **Edge WebView
 
 ### 1. Windows Installer (Recommended)
 
-1. Download **`FeroxBrowser-Setup-1.2.2-windows-x64.exe`** and **`SHA256SUMS.txt`** from [GitHub Releases](https://github.com/bbnahihi/ferox-browser/releases/latest).
+1. Download **`FeroxBrowser-Setup-1.3.0-windows-x64.exe`** and **`SHA256SUMS.txt`** from [GitHub Releases](https://github.com/bbnahihi/ferox-browser/releases/latest).
 2. Verify the SHA-256 checksum in PowerShell:
    ```powershell
-   Get-FileHash .\FeroxBrowser-Setup-1.2.2-windows-x64.exe -Algorithm SHA256
+   Get-FileHash .\FeroxBrowser-Setup-1.3.0-windows-x64.exe -Algorithm SHA256
    Get-Content .\SHA256SUMS.txt
    ```
 3. Run the installer (per-user by default; no administrator rights required). Because the community installer is not yet Authenticode-signed, Windows SmartScreen may prompt on first run—verify `SHA256SUMS.txt` above first.
@@ -108,19 +108,19 @@ Ferox pairs a native **Win32 + Rust** host with Windows' built-in **Edge WebView
 ### 2. Silent PowerShell Install / Update
 
 ```powershell
-$setup = "$env:TEMP\FeroxBrowser-Setup-1.2.2-windows-x64.exe"
-Invoke-WebRequest "https://github.com/bbnahihi/ferox-browser/releases/latest/download/FeroxBrowser-Setup-1.2.2-windows-x64.exe" -OutFile $setup
+$setup = "$env:TEMP\FeroxBrowser-Setup-1.3.0-windows-x64.exe"
+Invoke-WebRequest "https://github.com/bbnahihi/ferox-browser/releases/latest/download/FeroxBrowser-Setup-1.3.0-windows-x64.exe" -OutFile $setup
 Get-FileHash $setup -Algorithm SHA256
 Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS" -Wait
 ```
 
 ### 3. WinGet Package Manifests
 
-Schema `1.6.0` manifests for `bbnahihi.FeroxBrowser` live under [`packaging/winget/manifests/b/bbnahihi/FeroxBrowser/1.2.2/`](packaging/winget/manifests/b/bbnahihi/FeroxBrowser/1.2.2/) and can be regenerated and validated for any release with:
+Schema `1.6.0` manifests for `bbnahihi.FeroxBrowser` live under [`packaging/winget/manifests/b/bbnahihi/FeroxBrowser/1.3.0/`](packaging/winget/manifests/b/bbnahihi/FeroxBrowser/1.3.0/) and can be regenerated and validated for any release with:
 
 ```powershell
 .\scripts\generate_winget_manifests.ps1
-winget validate --manifest .\packaging\winget\manifests\b\bbnahihi\FeroxBrowser\1.2.2
+winget validate --manifest .\packaging\winget\manifests\b\bbnahihi\FeroxBrowser\1.3.0
 ```
 
 ### 4. Building from Source
@@ -139,7 +139,7 @@ cargo build --release
 # Launch release binary
 .\target\release\ferox-browser.exe
 
-# (Optional) Build Windows installer -> target\dist\FeroxBrowser-Setup-1.2.2-windows-x64.exe
+# (Optional) Build Windows installer -> target\dist\FeroxBrowser-Setup-1.3.0-windows-x64.exe
 iscc installer\ferox-browser.iss
 ```
 
