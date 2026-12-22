@@ -697,6 +697,18 @@ impl Storage {
         Ok(())
     }
 
+    pub fn update_saved_password_enc_preserving_ts(
+        &self,
+        id: i64,
+        password_enc: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE saved_passwords SET password_enc = ?2 WHERE id = ?1",
+            params![id, password_enc],
+        )?;
+        Ok(())
+    }
+
     pub fn record_tombstone(&self, entity: &str, item_key: &str, deleted_at: i64) -> Result<()> {
         if entity.trim().is_empty() || item_key.is_empty() {
             return Ok(());

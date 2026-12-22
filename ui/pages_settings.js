@@ -837,18 +837,26 @@ function renderSettingsPage(data) {
               <div class="card" data-setting-item style="display:flex;flex-direction:column;gap:10px;margin-top:12px;">
                 <div class="section-heading" style="margin-bottom:0;">
                   <span style="display:inline-flex;align-items:center;gap:8px;">${ICONS.key}<span>${esc(t("pinLockTitle"))}</span></span>
-                  <span class="badge ${hasPin ? "badge-ok" : ""}">${esc(t(hasPin ? "pinStatusEnabled" : "pinStatusDisabled"))}</span>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span class="badge ${data.vault_status?.tpm_backed || data.vault_status?.pin_protected ? "badge-ok" : "badge-info"}">${esc(t(({
+                      pin_tpm_dpapi: "pwProtPinTpm",
+                      pin_dpapi: "pwProtPinDpapi",
+                      tpm_dpapi: "pwProtTpmDpapi",
+                      dpapi: "pwProtDpapi",
+                    })[data.vault_status?.protection] || "pwProtDpapi"))}</span>
+                    <span class="badge ${hasPin ? "badge-ok" : ""}">${esc(t(hasPin ? "pinStatusEnabled" : "pinStatusDisabled"))}</span>
+                  </div>
                 </div>
                 <div class="row-meta">${esc(t("pinLockSub"))}</div>
                 ${hasPin ? `
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
                     <label for="pinCurrent" class="row-title">${esc(t("pinCurrentLabel"))}</label>
-                    <input id="pinCurrent" type="password" maxlength="16" autocomplete="off" class="text-input" placeholder="${esc(t("pinPlaceholder"))}" style="width:200px;" />
+                    <input id="pinCurrent" type="password" maxlength="64" autocomplete="off" class="text-input" placeholder="${esc(t("pinPlaceholder"))}" style="width:200px;" />
                   </div>
                 ` : ""}
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
                   <label for="pinNew" class="row-title">${esc(t("pinNewLabel"))}</label>
-                  <input id="pinNew" type="password" maxlength="16" autocomplete="off" class="text-input" placeholder="${esc(t("pinPlaceholder"))}" style="width:200px;" />
+                  <input id="pinNew" type="password" maxlength="64" autocomplete="off" class="text-input" placeholder="${esc(t("pinPlaceholder"))}" style="width:200px;" />
                 </div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                   <button id="btnSavePin" type="button" class="btn btn-primary">${esc(t(hasPin ? "pinChangeBtn" : "pinSetBtn"))}</button>

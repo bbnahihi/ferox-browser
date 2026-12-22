@@ -2185,9 +2185,14 @@ body.theme-light .switch input:checked + .slider { background: var(--accent-grad
   background: var(--shield-soft);
 }
 .badge-info {
-  color: var(--border-focus);
-  border-color: var(--border-focus);
-  background: var(--accent-soft);
+  color: #93c5fd;
+  border-color: rgba(147, 197, 253, 0.35);
+  background: rgba(59, 130, 246, 0.16);
+}
+body.theme-light .badge-info {
+  color: #1d4ed8;
+  border-color: rgba(29, 78, 216, 0.32);
+  background: rgba(29, 78, 216, 0.09);
 }
 .badge-err {
   color: var(--danger);

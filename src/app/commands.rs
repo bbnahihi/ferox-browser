@@ -18,10 +18,9 @@ use crate::os_integration::{
     open_default_apps_settings, register_default_browser, spawn_new_window, spawn_new_window_opts,
 };
 use crate::security::{
-    build_fill_password_script, decrypt_secret_dpapi, decrypt_vault_payload, encrypt_secret_dpapi,
-    encrypt_vault_payload, format_passwords_csv, generate_salt, hash_pin,
-    normalize_password_origin, parse_passwords_universal, pin_hash_needs_upgrade, verify_pin,
-    PortablePasswordRecord,
+    build_fill_password_script, decrypt_vault_payload, encrypt_vault_payload,
+    format_passwords_csv, generate_salt, hash_pin, normalize_password_origin,
+    parse_passwords_universal, pin_hash_needs_upgrade, verify_pin, PortablePasswordRecord,
 };
 use crate::storage::ExtensionMeta;
 use crate::url_cleaner::clean_tracking_url;
@@ -230,6 +229,8 @@ impl BrowserApp {
             | UiCommand::RemovePinLock { .. }
             | UiCommand::LockBrowser
             | UiCommand::UnlockBrowser { .. }
+            | UiCommand::LockVault
+            | UiCommand::UnlockVault { .. }
             | UiCommand::SavePassword { .. }
             | UiCommand::UpdatePassword { .. }
             | UiCommand::DeletePassword { .. }
@@ -1746,50 +1747,89 @@ impl BrowserApp {
                 new_pin,
             } => {
                 let clean_new = new_pin.trim();
-                if clean_new.len() < 4 || clean_new.len() > 16 {
+                let new_len = clean_new.chars().count();
+                if !(4..=64).contains(&new_len) {
                     self.send_toast(
-                        self.tr("Mã PIN phải từ 4 đến 16 ký tự", "PIN must be 4 to 16 characters"),
+                        self.tr("Mã PIN phải từ 4 đến 64 ký tự", "PIN must be 4 to 64 characters"),
                         "error",
                     );
-                } else if let Some(ref existing) = self.pin_hash {
-                    if !verify_pin(current_pin.trim(), existing) {
-                        self.send_toast(
-                            self.tr("Mã PIN hiện tại không đúng", "Current PIN is incorrect"),
-                            "error",
-                        );
-                    } else {
-                        self.apply_new_pin_hash(clean_new, "Đã đổi mã PIN khóa", "PIN updated");
+                } else if let Some(ref existing) = self.pin_hash.clone() {
+                    if let Some(msg) = self.check_pin_lockout_message() {
+                        self.send_toast(&msg, "error");
+                        return;
                     }
-                } else {
-                    self.apply_new_pin_hash(
-                        clean_new,
-                        "Đã bật khóa PIN cho Ferox",
-                        "Browser PIN lock enabled",
+                    let cur = current_pin.trim();
+                    if !verify_pin(cur, existing) {
+                        let msg = self.record_pin_failure();
+                        self.send_toast(&msg, "error");
+                    } else {
+                        self.pin_failed_attempts = 0;
+                        self.pin_locked_until = None;
+                        match self.vault.prepare_change_pin(&self.storage, cur, clean_new) {
+                            Ok((rec, created_tpm_key)) => {
+                                self.commit_pin_and_vault(
+                                    Some(clean_new),
+                                    rec,
+                                    created_tpm_key,
+                                    "Đã đổi mã PIN khóa",
+                                    "PIN updated",
+                                );
+                            }
+                            Err(err) => self.send_toast(&err, "error"),
+                        }
+                    }
+                } else if !self.vault.is_unlocked() {
+                    self.send_toast(
+                        self.tr(
+                            "Kho mật khẩu đang khóa — không thể đặt mã PIN mới",
+                            "Password vault is locked — cannot set a new PIN",
+                        ),
+                        "error",
                     );
+                } else {
+                    match self.vault.prepare_enable_pin(clean_new) {
+                        Ok((rec, created_tpm_key)) => {
+                            self.commit_pin_and_vault(
+                                Some(clean_new),
+                                rec,
+                                created_tpm_key,
+                                "Đã bật khóa PIN và mã hóa kho mật khẩu",
+                                "PIN lock and encrypted vault protection enabled",
+                            );
+                        }
+                        Err(err) => self.send_toast(&err, "error"),
+                    }
                 }
             }
             UiCommand::RemovePinLock { current_pin } => {
-                if let Some(ref existing) = self.pin_hash {
-                    if !verify_pin(current_pin.trim(), existing) {
-                        self.send_toast(
-                            self.tr("Mã PIN hiện tại không đúng", "Current PIN is incorrect"),
-                            "error",
-                        );
-                    } else if self.storage.set_pin_hash(None).is_err() {
-                        self.send_toast(
-                            self.tr(
-                                "Không thể lưu thay đổi khóa PIN vào cơ sở dữ liệu",
-                                "Failed to save PIN lock removal to database",
-                            ),
-                            "error",
-                        );
+                if let Some(ref existing) = self.pin_hash.clone() {
+                    if let Some(msg) = self.check_pin_lockout_message() {
+                        self.send_toast(&msg, "error");
+                        return;
+                    }
+                    let cur = current_pin.trim();
+                    if !verify_pin(cur, existing) {
+                        let msg = self.record_pin_failure();
+                        self.send_toast(&msg, "error");
                     } else {
-                        self.pin_hash = None;
-                        self.settings.pin_lock_on_startup = false;
-                        let _ = self.storage.save_settings(&self.settings);
-                        self.mark_shell_dirty();
-                        self.refresh_open_internal_pages("settings");
-                        self.send_toast(self.tr("Đã gỡ khóa PIN", "PIN lock removed"), "info");
+                        self.pin_failed_attempts = 0;
+                        self.pin_locked_until = None;
+                        match self.vault.prepare_remove_pin(&self.storage, cur) {
+                            Ok((rec, created_tpm_key)) => {
+                                if self.commit_pin_and_vault(
+                                    None,
+                                    rec,
+                                    created_tpm_key,
+                                    "Đã gỡ khóa PIN",
+                                    "PIN lock removed",
+                                ) {
+                                    self.settings.pin_lock_on_startup = false;
+                                    let _ = self.storage.save_settings(&self.settings);
+                                    self.sync_password_autofill_all_tabs();
+                                }
+                            }
+                            Err(err) => self.send_toast(&err, "error"),
+                        }
                     }
                 }
             }
@@ -1797,6 +1837,56 @@ impl BrowserApp {
                 self.dismiss_all_pending_dialogs();
                 self.close_popup();
                 self.request_lock_browser();
+            }
+            UiCommand::LockVault => {
+                self.lock_vault_only();
+                self.send_toast(
+                    self.tr("Đã khóa kho mật khẩu", "Password vault locked"),
+                    "info",
+                );
+            }
+            UiCommand::UnlockVault { pin } => {
+                if let Some(msg) = self.check_pin_lockout_message() {
+                    self.send_vault_unlock_result(false, msg);
+                    return;
+                }
+                let clean_pin = pin.trim();
+                let hash_ok = self
+                    .pin_hash
+                    .as_deref()
+                    .map(|h| verify_pin(clean_pin, h))
+                    .unwrap_or(true);
+                if hash_ok {
+                    if self.pin_hash.as_deref().is_some_and(pin_hash_needs_upgrade) {
+                        let upgraded = hash_pin(clean_pin, &generate_salt());
+                        if self.storage.set_pin_hash(Some(&upgraded)).is_ok() {
+                            self.pin_hash = Some(upgraded);
+                        }
+                    }
+                    match self.unlock_vault_with_pin(clean_pin) {
+                        Ok(()) => {
+                            self.pin_failed_attempts = 0;
+                            self.pin_locked_until = None;
+                            self.send_vault_unlock_result(true, String::new());
+                            self.send_toast(
+                                self.tr("Đã mở khóa kho mật khẩu", "Password vault unlocked"),
+                                "success",
+                            );
+                        }
+                        Err(err) => {
+                            let lockout_msg = self.record_pin_failure();
+                            let msg = if self.pin_locked_until.is_some() {
+                                lockout_msg
+                            } else {
+                                err
+                            };
+                            self.send_vault_unlock_result(false, msg);
+                        }
+                    }
+                } else {
+                    let msg = self.record_pin_failure();
+                    self.send_vault_unlock_result(false, msg);
+                }
             }
             UiCommand::RespondPermissionPrompt {
                 id,
@@ -1874,19 +1964,9 @@ impl BrowserApp {
                 }
             }
             UiCommand::UnlockBrowser { pin } => {
-                if let Some(until) = self.pin_locked_until {
-                    let now = std::time::Instant::now();
-                    if now < until {
-                        let secs = (until - now).as_secs().max(1);
-                        let msg = if self.is_en() {
-                            format!("Too many failed attempts. Try again in {}s", secs)
-                        } else {
-                            format!("Nhập sai quá nhiều lần. Vui lòng thử lại sau {} giây", secs)
-                        };
-                        self.send_chrome_event(&HostEvent::UnlockResult { ok: false, message: msg });
-                        return;
-                    }
-                    self.pin_locked_until = None;
+                if let Some(msg) = self.check_pin_lockout_message() {
+                    self.send_chrome_event(&HostEvent::UnlockResult { ok: false, message: msg });
+                    return;
                 }
                 let ok = self
                     .pin_hash
@@ -1904,33 +1984,21 @@ impl BrowserApp {
                             self.pin_hash = Some(upgraded);
                         }
                     }
+                    if let Err(err) = self.unlock_vault_with_pin(pin.trim()) {
+                        let msg = if self.is_en() {
+                            format!("Browser unlocked, but password vault could not be unlocked: {}", err)
+                        } else {
+                            format!("Đã mở khóa trình duyệt, nhưng không giải mã được kho mật khẩu: {}", err)
+                        };
+                        self.send_toast(&msg, "error");
+                    }
                     self.unlock_browser();
                     self.send_chrome_event(&HostEvent::UnlockResult {
                         ok: true,
                         message: String::new(),
                     });
                 } else {
-                    self.pin_failed_attempts = self.pin_failed_attempts.saturating_add(1);
-                    let lockout_secs = match self.pin_failed_attempts {
-                        0..=4 => 0,
-                        5 => 5,
-                        6 => 15,
-                        7 => 30,
-                        _ => 60,
-                    };
-                    if lockout_secs > 0 {
-                        self.pin_locked_until =
-                            Some(std::time::Instant::now() + std::time::Duration::from_secs(lockout_secs));
-                    }
-                    let msg = if lockout_secs > 0 {
-                        if self.is_en() {
-                            format!("Incorrect PIN. Wait {}s before trying again.", lockout_secs)
-                        } else {
-                            format!("Mã PIN không đúng. Chờ {} giây trước khi thử lại.", lockout_secs)
-                        }
-                    } else {
-                        self.tr("Mã PIN không đúng", "Incorrect PIN").to_string()
-                    };
+                    let msg = self.record_pin_failure();
                     self.send_chrome_event(&HostEvent::UnlockResult { ok: false, message: msg });
                 }
             }
@@ -1939,6 +2007,9 @@ impl BrowserApp {
                 username,
                 password,
             } => {
+                if !self.require_vault_unlocked() {
+                    return;
+                }
                 let Some(norm_origin) = normalize_password_origin(&origin) else {
                     self.send_toast(
                         self.tr("URL trang web không hợp lệ", "Invalid website URL"),
@@ -1953,11 +2024,15 @@ impl BrowserApp {
                     );
                     return;
                 }
-                match encrypt_secret_dpapi(&password).and_then(|enc| {
-                    self.storage
-                        .upsert_saved_password(&norm_origin, username.trim(), &enc)
-                        .map_err(|e| e.to_string())
-                }) {
+                let clean_user = username.trim();
+                match self
+                    .vault
+                    .encrypt_password(&norm_origin, clean_user, &password)
+                    .and_then(|enc| {
+                        self.storage
+                            .upsert_saved_password(&norm_origin, clean_user, &enc)
+                            .map_err(|e| e.to_string())
+                    }) {
                     Ok(()) => {
                         self.refresh_saved_passwords_cache();
                         self.mark_shell_dirty();
@@ -1979,6 +2054,9 @@ impl BrowserApp {
                 username,
                 password,
             } => {
+                if !self.require_vault_unlocked() {
+                    return;
+                }
                 let Some(norm_origin) = normalize_password_origin(&origin) else {
                     self.send_toast(
                         self.tr("URL trang web không hợp lệ", "Invalid website URL"),
@@ -1993,11 +2071,15 @@ impl BrowserApp {
                     );
                     return;
                 }
-                match encrypt_secret_dpapi(&password).and_then(|enc| {
-                    self.storage
-                        .update_saved_password(id, &norm_origin, username.trim(), &enc)
-                        .map_err(|e| e.to_string())
-                }) {
+                let clean_user = username.trim();
+                match self
+                    .vault
+                    .encrypt_password(&norm_origin, clean_user, &password)
+                    .and_then(|enc| {
+                        self.storage
+                            .update_saved_password(id, &norm_origin, clean_user, &enc)
+                            .map_err(|e| e.to_string())
+                    }) {
                     Ok(()) => {
                         self.refresh_saved_passwords_cache();
                         self.mark_shell_dirty();
@@ -2014,6 +2096,9 @@ impl BrowserApp {
                 }
             }
             UiCommand::DeletePassword { id } => {
+                if !self.require_vault_unlocked() {
+                    return;
+                }
                 let _ = self.storage.delete_saved_password(id);
                 self.refresh_saved_passwords_cache();
                 self.mark_shell_dirty();
@@ -2022,11 +2107,14 @@ impl BrowserApp {
                 self.send_toast(self.tr("Đã xóa mật khẩu đã lưu", "Deleted saved password"), "info");
             }
             UiCommand::RevealSavedPassword { id, purpose } => {
-                if source_tag != "tab" {
+                if source_tag != "tab" || !self.require_vault_unlocked() {
                     return;
                 }
                 if let Some(item) = self.storage.get_saved_password_by_id(id) {
-                    if let Ok(pw) = decrypt_secret_dpapi(&item.password_enc) {
+                    if let Ok(pw) =
+                        self.vault
+                            .decrypt_password(&item.origin, &item.username, &item.password_enc)
+                    {
                         let ev = HostEvent::PasswordRevealed {
                             id,
                             password: pw,
@@ -2050,8 +2138,14 @@ impl BrowserApp {
                 }
             }
             UiCommand::CopySavedPassword { id } => {
+                if !self.require_vault_unlocked() {
+                    return;
+                }
                 if let Some(item) = self.storage.get_saved_password_by_id(id) {
-                    if let Ok(pw) = decrypt_secret_dpapi(&item.password_enc) {
+                    if let Ok(pw) =
+                        self.vault
+                            .decrypt_password(&item.origin, &item.username, &item.password_enc)
+                    {
                         if copy_text_to_clipboard(self.window.hwnd_main, &pw) {
                             self.clipboard_clear_seq = self.clipboard_clear_seq.wrapping_add(1);
                             let seq = self.clipboard_clear_seq;
@@ -2078,10 +2172,16 @@ impl BrowserApp {
                 }
             }
             UiCommand::FillSavedPassword { id } => {
+                if !self.require_vault_unlocked() {
+                    return;
+                }
                 let Some(item) = self.storage.get_saved_password_by_id(id) else {
                     return;
                 };
-                let Ok(pw) = decrypt_secret_dpapi(&item.password_enc) else {
+                let Ok(pw) =
+                    self.vault
+                        .decrypt_password(&item.origin, &item.username, &item.password_enc)
+                else {
                     self.send_toast(
                         self.tr("Không thể giải mã mật khẩu", "Failed to decrypt password"),
                         "error",
@@ -2126,12 +2226,18 @@ impl BrowserApp {
                 let pending = self.pending_password_save.take();
                 self.close_popup();
                 if save {
+                    if !self.require_vault_unlocked() {
+                        return;
+                    }
                     if let Some(p) = pending {
-                        match encrypt_secret_dpapi(&p.password).and_then(|enc| {
-                            self.storage
-                                .upsert_saved_password(&p.origin, &p.username, &enc)
-                                .map_err(|e| e.to_string())
-                        }) {
+                        match self
+                            .vault
+                            .encrypt_password(&p.origin, &p.username, &p.password)
+                            .and_then(|enc| {
+                                self.storage
+                                    .upsert_saved_password(&p.origin, &p.username, &enc)
+                                    .map_err(|e| e.to_string())
+                            }) {
                             Ok(()) => {
                                 self.refresh_saved_passwords_cache();
                                 self.sync_password_autofill_all_tabs();
@@ -2157,6 +2263,9 @@ impl BrowserApp {
                 self.mark_shell_dirty();
             }
             UiCommand::ExportPasswordsEncrypted { passphrase } => {
+                if !self.require_vault_unlocked() {
+                    return;
+                }
                 if passphrase.chars().count() < 6 {
                     self.send_toast(
                         self.tr(
@@ -2172,7 +2281,10 @@ impl BrowserApp {
                     .list_saved_passwords()
                     .into_iter()
                     .filter_map(|p| {
-                        let password = decrypt_secret_dpapi(&p.password_enc).ok()?;
+                        let password = self
+                            .vault
+                            .decrypt_password(&p.origin, &p.username, &p.password_enc)
+                            .ok()?;
                         Some(PortablePasswordRecord {
                             origin: p.origin,
                             username: p.username,
@@ -2203,6 +2315,9 @@ impl BrowserApp {
                 }
             }
             UiCommand::ImportPasswordsEncrypted { passphrase } => {
+                if !self.require_vault_unlocked() {
+                    return;
+                }
                 if passphrase.is_empty() {
                     self.send_toast(
                         self.tr("Hãy nhập mật khẩu giải mã tệp sao lưu", "Enter backup passphrase"),
@@ -2237,12 +2352,16 @@ impl BrowserApp {
                     if rec.password.is_empty() {
                         continue;
                     }
-                    if let Ok(enc) = encrypt_secret_dpapi(&rec.password) {
+                    let clean_user = rec.username.trim();
+                    if let Ok(enc) = self
+                        .vault
+                        .encrypt_password(&origin, clean_user, &rec.password)
+                    {
                         if self
                             .storage
                             .upsert_saved_password_with_timestamp(
                                 &origin,
-                                rec.username.trim(),
+                                clean_user,
                                 &enc,
                                 rec.updated_at,
                             )
@@ -2264,6 +2383,9 @@ impl BrowserApp {
                 self.send_toast(&msg, "success");
             }
             UiCommand::ImportPasswordsCsv => {
+                if !self.require_vault_unlocked() {
+                    return;
+                }
                 let Some(src) = self.window.pick_passwords_csv_open() else {
                     return;
                 };
@@ -2287,19 +2409,23 @@ impl BrowserApp {
                 }
                 let mut imported = 0usize;
                 for rec in parsed {
-                    if let Ok(enc) = encrypt_secret_dpapi(&rec.password) {
+                    let clean_user = rec.username.trim();
+                    if let Ok(enc) = self
+                        .vault
+                        .encrypt_password(&rec.origin, clean_user, &rec.password)
+                    {
                         let ok = if rec.updated_at > 0 {
                             self.storage
                                 .upsert_saved_password_with_timestamp(
                                     &rec.origin,
-                                    rec.username.trim(),
+                                    clean_user,
                                     &enc,
                                     rec.updated_at,
                                 )
                                 .is_ok()
                         } else {
                             self.storage
-                                .upsert_saved_password(&rec.origin, rec.username.trim(), &enc)
+                                .upsert_saved_password(&rec.origin, clean_user, &enc)
                                 .is_ok()
                         };
                         if ok {
@@ -2319,12 +2445,18 @@ impl BrowserApp {
                 self.send_toast(&msg, "success");
             }
             UiCommand::ExportPasswordsCsv => {
+                if !self.require_vault_unlocked() {
+                    return;
+                }
                 let records: Vec<PortablePasswordRecord> = self
                     .storage
                     .list_saved_passwords()
                     .into_iter()
                     .filter_map(|p| {
-                        let password = decrypt_secret_dpapi(&p.password_enc).ok()?;
+                        let password = self
+                            .vault
+                            .decrypt_password(&p.origin, &p.username, &p.password_enc)
+                            .ok()?;
                         Some(PortablePasswordRecord {
                             origin: p.origin,
                             username: p.username,
@@ -2525,6 +2657,9 @@ impl BrowserApp {
                 }
             }
             UiCommand::SetSyncPassphrase { passphrase } => {
+                if !self.require_vault_unlocked() {
+                    return;
+                }
                 let clean = passphrase.trim();
                 if clean.chars().count() < 6 {
                     self.send_toast(
@@ -2536,11 +2671,14 @@ impl BrowserApp {
                     );
                     return;
                 }
-                match encrypt_secret_dpapi(clean).and_then(|enc| {
-                    self.storage
-                        .set_sync_passphrase_enc(&enc)
-                        .map_err(|e| e.to_string())
-                }) {
+                match self
+                    .vault
+                    .encrypt_sync_passphrase(clean)
+                    .and_then(|enc| {
+                        self.storage
+                            .set_sync_passphrase_enc(&enc)
+                            .map_err(|e| e.to_string())
+                    }) {
                     Ok(()) => {
                         self.has_sync_passphrase = true;
                         self.mark_shell_dirty();
@@ -2639,21 +2777,123 @@ impl BrowserApp {
         self.refresh_open_internal_pages("adblock");
     }
 
-    fn apply_new_pin_hash(&mut self, clean_new: &str, msg_vi: &str, msg_en: &str) {
-        let hash = hash_pin(clean_new, &generate_salt());
-        if self.storage.set_pin_hash(Some(&hash)).is_err() {
+    fn require_vault_unlocked(&mut self) -> bool {
+        if self.vault.is_unlocked() {
+            return true;
+        }
+        self.send_toast(
+            self.tr(
+                "Kho mật khẩu đang khóa — hãy mở khóa bằng mã PIN trước",
+                "Password vault is locked — unlock with your PIN first",
+            ),
+            "error",
+        );
+        false
+    }
+
+    fn check_pin_lockout_message(&mut self) -> Option<String> {
+        let until = self.pin_locked_until?;
+        let now = std::time::Instant::now();
+        if now < until {
+            let secs = (until - now).as_secs().max(1);
+            let msg = if self.is_en() {
+                format!("Too many failed attempts. Try again in {}s", secs)
+            } else {
+                format!("Nhập sai quá nhiều lần. Vui lòng thử lại sau {} giây", secs)
+            };
+            return Some(msg);
+        }
+        self.pin_locked_until = None;
+        None
+    }
+
+    fn record_pin_failure(&mut self) -> String {
+        self.pin_failed_attempts = self.pin_failed_attempts.saturating_add(1);
+        let lockout_secs = match self.pin_failed_attempts {
+            0..=4 => 0,
+            5 => 5,
+            6 => 15,
+            7 => 30,
+            _ => 60,
+        };
+        if lockout_secs > 0 {
+            self.pin_locked_until =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(lockout_secs));
+        }
+        if lockout_secs > 0 {
+            if self.is_en() {
+                format!("Incorrect PIN. Wait {}s before trying again.", lockout_secs)
+            } else {
+                format!("Mã PIN không đúng. Chờ {} giây trước khi thử lại.", lockout_secs)
+            }
+        } else {
+            self.tr("Mã PIN không đúng", "Incorrect PIN").to_string()
+        }
+    }
+
+    fn send_vault_unlock_result(&self, ok: bool, message: String) {
+        let ev = HostEvent::VaultUnlockResult { ok, message };
+        if let Ok(json) = serde_json::to_string(&ev) {
+            for tab in &self.tabs {
+                if internal_page_name(&tab.url).as_deref() == Some("passwords") {
+                    if let Some(wv) = &tab.webview {
+                        post_json(wv, &json);
+                    }
+                }
+            }
+            if matches!(&self.popup_kind, Some(PopupKind::Custom(k)) if k == "passwords") {
+                if let Some(wv) = &self.popup_wv {
+                    post_json(wv, &json);
+                }
+            }
+        }
+    }
+
+    fn commit_pin_and_vault(
+        &mut self,
+        new_pin: Option<&str>,
+        rec: crate::vault::VaultKeyRecord,
+        created_tpm_key: Option<String>,
+        msg_vi: &str,
+        msg_en: &str,
+    ) -> bool {
+        let Ok(vault_json) = serde_json::to_string(&rec) else {
+            if let Some(k) = created_tpm_key {
+                crate::vault::tpm_delete_key(&k);
+            }
+            self.send_toast(
+                self.tr("Lỗi tuần tự hóa khóa kho mật khẩu", "Failed to serialize vault key"),
+                "error",
+            );
+            return false;
+        };
+        let hash = new_pin.map(|p| hash_pin(p, &generate_salt()));
+        if self
+            .storage
+            .set_pin_and_vault_atomically(hash.as_deref(), &vault_json)
+            .is_err()
+        {
+            if let Some(k) = created_tpm_key {
+                crate::vault::tpm_delete_key(&k);
+            }
             self.send_toast(
                 self.tr(
-                    "Không thể lưu mã PIN vào cơ sở dữ liệu",
-                    "Failed to save PIN to database",
+                    "Không thể lưu thay đổi khóa PIN và kho mật khẩu vào cơ sở dữ liệu",
+                    "Failed to save PIN and vault key update to database",
                 ),
                 "error",
             );
-            return;
+            return false;
         }
-        self.pin_hash = Some(hash);
+        self.vault.commit_record(rec);
+        self.pin_hash = hash;
+        if self.vault.migrate_legacy_records(&self.storage) > 0 {
+            self.refresh_saved_passwords_cache();
+        }
         self.mark_shell_dirty();
         self.refresh_open_internal_pages("settings");
+        self.refresh_open_internal_pages("passwords");
         self.send_toast(self.tr(msg_vi, msg_en), "success");
+        true
     }
 }

@@ -11,20 +11,122 @@ function generateStrongPassword(length = 16) {
 
 function renderPasswordsPage(data) {
   const list = data.passwords || [];
+  const vs = data.vault_status || { protection: "dpapi", tpm_backed: false, pin_protected: false, unlocked: true };
+  const protKeyMap = {
+    pin_tpm_dpapi: "pwProtPinTpm",
+    pin_dpapi: "pwProtPinDpapi",
+    tpm_dpapi: "pwProtTpmDpapi",
+    dpapi: "pwProtDpapi",
+  };
+  const protLabel = t(protKeyMap[vs.protection] || "pwProtDpapi");
+  const protBadgeCls = vs.tpm_backed || vs.pin_protected ? "badge-ok" : "badge-info";
+  const isVaultLocked = Boolean(vs.pin_protected && !vs.unlocked);
+  const isVaultUnavailable = Boolean(!vs.pin_protected && !vs.unlocked);
   const queryEl = document.getElementById("pwSearchInput");
   const prevQuery = queryEl ? queryEl.value : "";
 
   const enterClass = didInitialAnimate ? "" : " page-enter";
   didInitialAnimate = true;
 
+  if (isVaultUnavailable) {
+    if (window.__feroxPwRevealTimers) {
+      window.__feroxPwRevealTimers.forEach((tm) => clearTimeout(tm));
+      window.__feroxPwRevealTimers.clear();
+    }
+    window.__feroxOnPasswordRevealed = null;
+    window.__feroxOnVaultUnlockResult = null;
+    root.innerHTML = `
+      <main class="page-shell${enterClass}">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">${ICONS.key}<span>${esc(t("pwTitle"))}</span></h1>
+            <div class="page-subtitle" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span>${esc(t("pwSub"))}</span>
+              <span class="badge badge-err">${ICONS.shield}<span>${esc(protLabel)}</span></span>
+            </div>
+          </div>
+        </div>
+        <section class="card" style="max-width:460px;margin:32px auto;padding:22px;display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span style="color:var(--danger);display:inline-flex;">${ICONS.lock}</span>
+            <div class="row-title" style="font-size:15px;">${esc(t("pwUnavailableTitle"))}</div>
+          </div>
+          <div class="row-meta" style="white-space:normal;">${esc(t("pwUnavailableSub"))}</div>
+        </section>
+      </main>
+    `;
+    return;
+  }
+
+  if (isVaultLocked) {
+    if (window.__feroxPwRevealTimers) {
+      window.__feroxPwRevealTimers.forEach((tm) => clearTimeout(tm));
+      window.__feroxPwRevealTimers.clear();
+    }
+    window.__feroxOnPasswordRevealed = null;
+    root.innerHTML = `
+      <main class="page-shell${enterClass}">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">${ICONS.key}<span>${esc(t("pwTitle"))}</span></h1>
+            <div class="page-subtitle" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span>${esc(t("pwSub"))}</span>
+              <span class="badge ${protBadgeCls}">${ICONS.shield}<span>${esc(protLabel)}</span></span>
+            </div>
+          </div>
+        </div>
+        <section class="card" style="max-width:440px;margin:32px auto;padding:22px;display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span style="color:var(--accent);display:inline-flex;">${ICONS.lock}</span>
+            <div class="row-title" style="font-size:15px;">${esc(t("pwLockedTitle"))}</div>
+          </div>
+          <div class="row-meta" style="white-space:normal;">${esc(t("pwLockedSub"))}</div>
+          <form id="pwUnlockForm" style="display:flex;flex-direction:column;gap:10px;">
+            <input id="pwUnlockPin" type="password" maxlength="64" autocomplete="off" class="text-input" placeholder="${esc(t("pwUnlockPinPlaceholder"))}" required style="width:100%;" />
+            <div id="pwUnlockError" class="row-meta" style="color:var(--danger);min-height:16px;white-space:normal;"></div>
+            <button type="submit" class="btn btn-primary" style="justify-content:center;">${ICONS.key}<span>${esc(t("pwUnlockBtn"))}</span></button>
+          </form>
+        </section>
+      </main>
+    `;
+    const unlockInput = document.getElementById("pwUnlockPin");
+    const unlockErr = document.getElementById("pwUnlockError");
+    document.getElementById("pwUnlockForm")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const pin = unlockInput?.value || "";
+      if (!pin) return;
+      if (unlockErr) unlockErr.textContent = "";
+      send("UnlockVault", { pin });
+    });
+    window.__feroxOnVaultUnlockResult = ({ ok, message }) => {
+      if (ok) {
+        if (unlockErr) unlockErr.textContent = "";
+        if (unlockInput) unlockInput.value = "";
+      } else {
+        if (unlockErr) unlockErr.textContent = message || "Incorrect PIN";
+        if (unlockInput) {
+          unlockInput.value = "";
+          unlockInput.focus();
+        }
+      }
+    };
+    unlockInput?.focus();
+    return;
+  }
+
+  window.__feroxOnVaultUnlockResult = null;
   root.innerHTML = `
     <main class="page-shell${enterClass}">
       <div class="page-header">
         <div>
           <h1 class="page-title">${ICONS.key}<span>${esc(t("pwTitle"))}</span></h1>
-          <div class="page-subtitle">${esc(t("pwSub"))}</div>
+          <div class="page-subtitle" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>${esc(t("pwSub"))}</span>
+            <span class="badge ${protBadgeCls}">${ICONS.shield}<span>${esc(protLabel)}</span></span>
+          </div>
         </div>
         <div class="pw-action-bar">
+          ${vs.pin_protected && vs.unlocked ? `<button id="btnPwLockVault" type="button" class="btn">${ICONS.lock}<span>${esc(t("pwLockVaultBtn"))}</span></button>` : ""}
           <button id="btnAddPwOpen" type="button" class="btn btn-primary">${ICONS.plus}<span>${esc(t("pwAddBtn"))}</span></button>
           <button id="btnPwImportGuide" type="button" class="btn">${ICONS.importIcon}<span>${esc(t("pwImportBrowserBtn"))}</span></button>
           <button id="btnPwExportVault" type="button" class="btn">${ICONS.lock}<span>${esc(t("pwExportVaultBtn"))}</span></button>
@@ -144,6 +246,7 @@ function renderPasswordsPage(data) {
     vaultPassEl.focus();
   };
 
+  document.getElementById("btnPwLockVault")?.addEventListener("click", () => send("LockVault"));
   document.getElementById("btnAddPwOpen")?.addEventListener("click", () => openEditor(null));
   document.getElementById("btnPwImportGuide")?.addEventListener("click", () => {
     editorCard.hidden = true;

@@ -585,6 +585,25 @@ window.chrome.webview.addEventListener("message", (ev) => {
       omniboxQuery = p.query;
     }
     renderOmnibox(p.items, p.selected, omniboxQuery);
+  } else if (msg.type === "VaultUnlockResult") {
+    const inputEl = document.getElementById("pwPopupUnlockPin");
+    const errEl = document.getElementById("pwPopupUnlockError");
+    if (msg.payload?.ok) {
+      if (errEl) errEl.textContent = "";
+      if (inputEl) {
+        inputEl.value = "";
+        inputEl.blur();
+      }
+    } else {
+      if (errEl) errEl.textContent = msg.payload?.message || "Incorrect PIN";
+      if (inputEl) {
+        inputEl.value = "";
+        inputEl.focus();
+      }
+      const h = Math.min(460, Math.max(240, Math.ceil(root.scrollHeight) + 20));
+      send("ResizePopup", { width: 330, height: h });
+    }
+    return;
   } else if (
     msg.type === "StateUpdate" &&
     currentKind &&

@@ -76,6 +76,12 @@ window.chrome.webview.addEventListener("message", (ev) => {
     }
     return;
   }
+  if (msg.type === "VaultUnlockResult") {
+    if (PAGE === "passwords" && typeof window.__feroxOnVaultUnlockResult === "function") {
+      window.__feroxOnVaultUnlockResult(msg.payload);
+    }
+    return;
+  }
   if (msg.type !== "PageData") return;
   const focusSel = capturePageFocus();
   const data = msg.payload;

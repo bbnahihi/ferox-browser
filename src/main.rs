@@ -18,6 +18,7 @@ mod updater;
 mod url_cleaner;
 mod urls;
 mod util;
+mod vault;
 mod webview;
 mod window;
 mod youtube_adblock;

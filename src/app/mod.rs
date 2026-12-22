@@ -35,6 +35,7 @@ use crate::storage::{ExtensionMeta, Storage, StoredPassword};
 use crate::updater::{UpdateReleaseInfo, VerifiedInstaller};
 use crate::url_cleaner::clean_tracking_url;
 use crate::util::{DEFAULT_WORKSPACE_ID, VIRTUAL_HOST};
+use crate::vault::PasswordVault;
 use crate::webview::{
     apply_tracking_prevention, attach_accelerator_handler, attach_internal_message_handler,
     attach_shell_identity_probe, build_fallback_browser_identity, configure_chrome_webview_settings,
@@ -199,6 +200,7 @@ pub struct BrowserApp {
     pub(super) clipboard_clear_secret: Option<(u64, String)>,
     pub(super) clipboard_clear_seq: u64,
     pub(super) has_sync_passphrase: bool,
+    pub(super) vault: PasswordVault,
     pub(super) is_locked: bool,
     pub(super) esc_intercept_active: Arc<AtomicBool>,
     pub(super) html_fullscreen: bool,
@@ -249,7 +251,7 @@ impl BrowserApp {
         crate::webview::seed_next_download_id(max_dl_id.saturating_add(1));
         let bookmarks_cache = storage.list_bookmarks();
         let site_zooms = storage.list_site_zooms();
-        let saved_passwords_cache = storage.list_saved_passwords();
+        let mut saved_passwords_cache = storage.list_saved_passwords();
         let favicon_cache: HashMap<String, String> =
             storage.list_favicons(500).unwrap_or_default().into_iter().collect();
         let web_panels = load_web_panel_items(&storage);
@@ -312,6 +314,16 @@ impl BrowserApp {
             }
         }
         let pin_hash = storage.get_pin_hash();
+        let vault = match PasswordVault::init_or_load(&storage, pin_hash.is_some()) {
+            Ok(v) => v,
+            Err(err) => {
+                eprintln!("[Ferox] Password vault init failed: {}", err);
+                PasswordVault::fallback_locked(pin_hash.is_some())
+            }
+        };
+        if vault.is_unlocked() && vault.migrate_legacy_records(&storage) > 0 {
+            saved_passwords_cache = storage.list_saved_passwords();
+        }
         let has_sync_passphrase = storage.get_sync_passphrase_enc().is_some();
         let initial_locked = settings.pin_lock_on_startup && pin_hash.is_some();
         let security_state = Arc::new(RwLock::new(RuntimeSecurityState::from_settings(&settings)));
@@ -437,6 +449,7 @@ impl BrowserApp {
             clipboard_clear_secret: None,
             clipboard_clear_seq: 0,
             has_sync_passphrase,
+            vault,
             is_locked: initial_locked,
             esc_intercept_active: Arc::new(AtomicBool::new(false)),
             html_fullscreen: false,
@@ -484,7 +497,8 @@ impl BrowserApp {
             if app.settings.auto_update_app {
                 app.window.start_auto_update_timer(8_000);
             }
-            if app.settings.sync_auto_enabled
+            if app.vault.is_unlocked()
+                && app.settings.sync_auto_enabled
                 && !app.settings.sync_folder_path.trim().is_empty()
                 && app.has_sync_passphrase
             {

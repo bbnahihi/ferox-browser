@@ -442,6 +442,14 @@ pub struct PendingPasswordPrompt {
     pub is_update: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultStatusInfo {
+    pub protection: String,
+    pub tpm_backed: bool,
+    pub pin_protected: bool,
+    pub unlocked: bool,
+}
+
 impl Default for UpdateStatusInfo {
     fn default() -> Self {
         Self {
@@ -530,6 +538,8 @@ pub struct BrowserStateSnapshot {
     pub pending_password_prompt: Option<PendingPasswordPrompt>,
     #[serde(default)]
     pub has_sync_passphrase: bool,
+    #[serde(default)]
+    pub vault_status: VaultStatusInfo,
     #[serde(default)]
     pub memory: MemorySnapshot,
 }
@@ -842,6 +852,10 @@ pub enum UiCommand {
     UnlockBrowser {
         pin: String,
     },
+    LockVault,
+    UnlockVault {
+        pin: String,
+    },
     RestartBrowser,
     RespondPermissionPrompt {
         id: u64,
@@ -955,6 +969,8 @@ pub enum HostEvent {
         has_pin: bool,
         #[serde(default)]
         has_sync_passphrase: bool,
+        #[serde(default)]
+        vault_status: VaultStatusInfo,
         restart_required: bool,
     },
     FocusOmnibox,
@@ -967,6 +983,7 @@ pub enum HostEvent {
     OpenFindBar,
     Toast { message: String, level: String },
     UnlockResult { ok: bool, message: String },
+    VaultUnlockResult { ok: bool, message: String },
     PasswordRevealed {
         id: i64,
         password: String,

@@ -806,14 +806,71 @@ function renderMemoryPopup(state) {
 }
 
 function renderPasswordsPopup(state) {
+  const vs = state.vault_status || { pin_protected: false, unlocked: true };
+  const isVaultLocked = Boolean(vs.pin_protected && !vs.unlocked);
+  const isVaultUnavailable = Boolean(!vs.pin_protected && !vs.unlocked);
   const prompt = state.pending_password_prompt || null;
   const creds = state.active_site_passwords || [];
 
+  if (isVaultUnavailable) {
+    root.innerHTML = `
+      <div style="padding:4px;display:flex;flex-direction:column;gap:8px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:2px 4px;">
+          <strong style="display:flex;align-items:center;gap:7px;font-size:14px;">${ICONS.lock}<span>${esc(t("pwUnavailableTitle"))}</span></strong>
+          <button id="btnPwManageAll" type="button" class="btn-sm">${esc(t("pwManageAll"))}</button>
+        </div>
+        <div class="card" style="padding:10px;margin-bottom:0;">
+          <div class="row-meta" style="white-space:normal;color:var(--danger);">${esc(t("pwUnavailableSub"))}</div>
+        </div>
+      </div>
+    `;
+    document.getElementById("btnPwManageAll")?.addEventListener("click", () => send("OpenInternalPage", { page: "passwords" }));
+    const h = Math.min(460, Math.max(145, Math.ceil(root.scrollHeight) + 16));
+    send("ResizePopup", { width: 330, height: h });
+    return;
+  }
+
+  if (isVaultLocked) {
+    root.innerHTML = `
+      <div style="padding:4px;display:flex;flex-direction:column;gap:8px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:2px 4px;">
+          <strong style="display:flex;align-items:center;gap:7px;font-size:14px;">${ICONS.lock}<span>${esc(t("pwLockedTitle"))}</span></strong>
+          <button id="btnPwManageAll" type="button" class="btn-sm">${esc(t("pwManageAll"))}</button>
+        </div>
+        <div class="card" style="padding:10px;margin-bottom:0;display:flex;flex-direction:column;gap:8px;">
+          <div class="row-meta" style="white-space:normal;">${esc(t("pwPopupLockedHint"))}</div>
+          <form id="pwPopupUnlockForm" style="display:flex;flex-direction:column;gap:6px;">
+            <input id="pwPopupUnlockPin" type="password" maxlength="64" autocomplete="off" class="text-input" placeholder="${esc(t("pwUnlockPinPlaceholder"))}" required style="width:100%;" />
+            <div id="pwPopupUnlockError" class="row-meta" style="color:var(--danger);min-height:14px;white-space:normal;"></div>
+            <button type="submit" class="btn btn-primary" style="justify-content:center;">${ICONS.key}<span>${esc(t("pwUnlockBtn"))}</span></button>
+          </form>
+        </div>
+      </div>
+    `;
+    document.getElementById("btnPwManageAll")?.addEventListener("click", () => send("OpenInternalPage", { page: "passwords" }));
+    document.getElementById("pwPopupUnlockForm")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inputEl = document.getElementById("pwPopupUnlockPin");
+      const errEl = document.getElementById("pwPopupUnlockError");
+      const pin = inputEl?.value || "";
+      if (!pin) return;
+      if (errEl) errEl.textContent = "";
+      send("UnlockVault", { pin });
+    });
+    document.getElementById("pwPopupUnlockPin")?.focus();
+    const h = Math.min(460, Math.max(240, Math.ceil(root.scrollHeight) + 20));
+    send("ResizePopup", { width: 330, height: h });
+    return;
+  }
+
   root.innerHTML = `
     <div style="padding:4px;display:flex;flex-direction:column;gap:8px;">
-      <div style="display:flex;align-items:center;justify-content:space-between;padding:2px 4px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:2px 4px;gap:6px;">
         <strong style="display:flex;align-items:center;gap:7px;font-size:14px;">${ICONS.key}<span>${esc(t("passwords"))}</span></strong>
-        <button id="btnPwManageAll" type="button" class="btn-sm">${esc(t("pwManageAll"))}</button>
+        <div style="display:flex;align-items:center;gap:6px;">
+          ${vs.pin_protected && vs.unlocked ? `<button id="btnPwPopupLock" type="button" class="btn-sm" title="${esc(t("pwLockVaultBtn"))}" aria-label="${esc(t("pwLockVaultBtn"))}">${ICONS.lock}</button>` : ""}
+          <button id="btnPwManageAll" type="button" class="btn-sm">${esc(t("pwManageAll"))}</button>
+        </div>
       </div>
       ${prompt ? `
         <div class="card" style="padding:10px;border-color:var(--border-focus);display:flex;flex-direction:column;gap:6px;">
@@ -843,6 +900,7 @@ function renderPasswordsPopup(state) {
     </div>
   `;
 
+  document.getElementById("btnPwPopupLock")?.addEventListener("click", () => send("LockVault"));
   document.getElementById("btnPwManageAll")?.addEventListener("click", () => send("OpenInternalPage", { page: "passwords" }));
   document.getElementById("btnPwConfirmSave")?.addEventListener("click", () => send("ConfirmPendingPasswordSave", { save: true }));
   document.getElementById("btnPwDismissSave")?.addEventListener("click", () => send("ConfirmPendingPasswordSave", { save: false }));

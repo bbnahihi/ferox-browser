@@ -6,11 +6,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::ipc::{BrowserSettings, WorkspaceInfo};
 use crate::security::{
-    decrypt_secret_dpapi, decrypt_vault_payload, encrypt_secret_dpapi, encrypt_vault_payload,
-    normalize_password_origin, PortablePasswordRecord,
+    decrypt_vault_payload, encrypt_vault_payload, normalize_password_origin,
+    PortablePasswordRecord,
 };
 use crate::storage::{password_tombstone_key, Storage, StoredWebPanel, SyncTombstone};
 use crate::util::{is_http_url, write_atomic};
+use crate::vault::PasswordVault;
 
 const SYNC_FILENAME: &str = "ferox-sync-v1.feroxsync";
 const SYNC_SCHEMA_VERSION: u32 = 1;
@@ -223,9 +224,13 @@ pub struct SyncSummary {
 pub fn sync_with_folder(
     storage: &Storage,
     settings: &mut BrowserSettings,
+    vault: &PasswordVault,
     sync_dir: &Path,
     passphrase: &str,
 ) -> Result<SyncSummary, String> {
+    if !vault.is_unlocked() {
+        return Err("Kho mật khẩu đang khóa — vui lòng mở khóa bằng mã PIN trước khi đồng bộ".into());
+    }
     if passphrase.chars().count() < 6 {
         return Err("Mật khẩu đồng bộ phải có ít nhất 6 ký tự".into());
     }
@@ -395,7 +400,7 @@ pub fn sync_with_folder(
             {
                 continue;
             }
-            if let Ok(enc) = encrypt_secret_dpapi(&pw.password) {
+            if let Ok(enc) = vault.encrypt_password(&origin, user, &pw.password) {
                 if storage
                     .upsert_saved_password_with_timestamp(&origin, user, &enc, pw.updated_at)
                     .is_ok()
@@ -415,7 +420,9 @@ pub fn sync_with_folder(
         .list_saved_passwords()
         .into_iter()
         .filter_map(|p| {
-            let plain = decrypt_secret_dpapi(&p.password_enc).ok()?;
+            let plain = vault
+                .decrypt_password(&p.origin, &p.username, &p.password_enc)
+                .ok()?;
             Some(PortablePasswordRecord {
                 origin: p.origin,
                 username: p.username,
@@ -478,37 +485,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         let db1 = Storage::open_in_memory().unwrap();
+        let vault1 = PasswordVault::new_in_memory_for_test();
         let mut s1 = BrowserSettings::default();
         db1.add_bookmark_with_folder("Rust", "https://www.rust-lang.org", "Dev")
             .unwrap();
-        let enc1 = encrypt_secret_dpapi("old-pass-1").unwrap();
+        let enc1 = vault1
+            .encrypt_password("https://example.com", "alice", "old-pass-1")
+            .unwrap();
+        assert!(enc1.starts_with("vault:v3:"));
         db1.upsert_saved_password_with_timestamp("https://example.com", "alice", &enc1, 100)
             .unwrap();
         db1.add_custom_rule("||ads1.example^").unwrap();
 
-        sync_with_folder(&db1, &mut s1, &dir, "syncSecret!123").unwrap();
+        sync_with_folder(&db1, &mut s1, &vault1, &dir, "syncSecret!123").unwrap();
 
         let db2 = Storage::open_in_memory().unwrap();
+        let vault2 = PasswordVault::new_in_memory_for_test();
         let mut s2 = BrowserSettings::default();
         db2.add_bookmark_with_folder("Docs", "https://docs.rs", "Dev")
             .unwrap();
-        let enc2 = encrypt_secret_dpapi("newer-pass-2").unwrap();
+        let enc2 = vault2
+            .encrypt_password("https://example.com", "alice", "newer-pass-2")
+            .unwrap();
         db2.upsert_saved_password_with_timestamp("https://example.com", "alice", &enc2, 200)
             .unwrap();
 
         // Wrong passphrase must fail
-        assert!(sync_with_folder(&db2, &mut s2, &dir, "wrongSecret!123").is_err());
+        assert!(sync_with_folder(&db2, &mut s2, &vault2, &dir, "wrongSecret!123").is_err());
 
-        let sum2 = sync_with_folder(&db2, &mut s2, &dir, "syncSecret!123").unwrap();
+        let sum2 = sync_with_folder(&db2, &mut s2, &vault2, &dir, "syncSecret!123").unwrap();
         assert_eq!(sum2.merged_bookmarks, 1);
 
         // Sync db1 back to receive db2's additions & newer password
-        let sum1 = sync_with_folder(&db1, &mut s1, &dir, "syncSecret!123").unwrap();
+        let sum1 = sync_with_folder(&db1, &mut s1, &vault1, &dir, "syncSecret!123").unwrap();
         assert_eq!(sum1.merged_bookmarks, 1);
         let pws1 = db1.list_saved_passwords_for_origin("https://example.com");
         assert_eq!(pws1.len(), 1);
+        assert!(pws1[0].password_enc.starts_with("vault:v3:"));
         assert_eq!(
-            decrypt_secret_dpapi(&pws1[0].password_enc).unwrap(),
+            vault1
+                .decrypt_password(&pws1[0].origin, &pws1[0].username, &pws1[0].password_enc)
+                .unwrap(),
             "newer-pass-2"
         );
 
@@ -522,6 +539,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         let db1 = Storage::open_in_memory().unwrap();
+        let vault1 = PasswordVault::new_in_memory_for_test();
         let mut s1 = BrowserSettings::default();
         db1.add_bookmark_with_folder_and_timestamp(
             "Keep",
@@ -537,7 +555,9 @@ mod tests {
             1_700_000_000,
         )
         .unwrap();
-        let enc = encrypt_secret_dpapi("pw12345").unwrap();
+        let enc = vault1
+            .encrypt_password("https://drop.example.com", "bob", "pw12345")
+            .unwrap();
         db1.upsert_saved_password_with_timestamp("https://drop.example.com", "bob", &enc, 1_700_000_000)
             .unwrap();
         db1.upsert_workspace(
@@ -551,11 +571,12 @@ mod tests {
             1,
         )
         .unwrap();
-        sync_with_folder(&db1, &mut s1, &dir, "syncSecret!123").unwrap();
+        sync_with_folder(&db1, &mut s1, &vault1, &dir, "syncSecret!123").unwrap();
 
         let db2 = Storage::open_in_memory().unwrap();
+        let vault2 = PasswordVault::new_in_memory_for_test();
         let mut s2 = BrowserSettings::default();
-        sync_with_folder(&db2, &mut s2, &dir, "syncSecret!123").unwrap();
+        sync_with_folder(&db2, &mut s2, &vault2, &dir, "syncSecret!123").unwrap();
         assert_eq!(db2.list_bookmarks().len(), 2);
         assert_eq!(db2.list_saved_passwords().len(), 1);
         assert!(db2.list_workspaces().iter().any(|w| w.id == "ws-temp"));
@@ -571,10 +592,10 @@ mod tests {
         let pw_id = db1.list_saved_passwords()[0].id;
         db1.delete_saved_password(pw_id).unwrap();
         db1.delete_workspace("ws-temp").unwrap();
-        sync_with_folder(&db1, &mut s1, &dir, "syncSecret!123").unwrap();
+        sync_with_folder(&db1, &mut s1, &vault1, &dir, "syncSecret!123").unwrap();
 
         // Sync db2: deletions must propagate and stay deleted
-        sync_with_folder(&db2, &mut s2, &dir, "syncSecret!123").unwrap();
+        sync_with_folder(&db2, &mut s2, &vault2, &dir, "syncSecret!123").unwrap();
         let bms2 = db2.list_bookmarks();
         assert_eq!(bms2.len(), 1);
         assert_eq!(bms2[0].url, "https://keep.example.com");
@@ -582,7 +603,7 @@ mod tests {
         assert!(!db2.list_workspaces().iter().any(|w| w.id == "ws-temp"));
 
         // Re-sync db1 to ensure db2 didn't resurrect anything
-        sync_with_folder(&db1, &mut s1, &dir, "syncSecret!123").unwrap();
+        sync_with_folder(&db1, &mut s1, &vault1, &dir, "syncSecret!123").unwrap();
         assert_eq!(db1.list_bookmarks().len(), 1);
         assert!(db1.list_saved_passwords().is_empty());
 

@@ -12,8 +12,10 @@ use psl::Psl;
 use sha2::Sha256;
 use url::Url;
 use windows::Win32::Foundation::{LocalFree, HLOCAL};
+#[cfg(test)]
+use windows::Win32::Security::Cryptography::CryptProtectData;
 use windows::Win32::Security::Cryptography::{
-    CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
 use zeroize::Zeroize;
 
@@ -740,6 +742,7 @@ pub fn can_autofill_origin(page_origin: &str, cred_origin: &str) -> bool {
 
 const FEROX_DPAPI_ENTROPY_V2: &[u8] = b"FeroxBrowser.DPAPI.VaultEntropy.v2";
 
+#[cfg(test)]
 pub fn encrypt_secret_dpapi(plaintext: &str) -> Result<String, String> {
     let bytes = plaintext.as_bytes();
     let in_blob = CRYPT_INTEGER_BLOB {

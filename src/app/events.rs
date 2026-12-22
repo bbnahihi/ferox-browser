@@ -17,7 +17,6 @@ use crate::media_bridge::{
 use crate::os_integration::spawn_new_window;
 use crate::security::{
     assess_download_risk, build_fill_password_script, can_autofill_origin, check_homograph_host,
-    decrypt_secret_dpapi,
 };
 use crate::shortcuts::{match_shortcut, BrowserShortcut};
 use crate::storage::ExtensionMeta;
@@ -125,6 +124,7 @@ impl BrowserApp {
                 password,
             } => {
                 if self.is_locked
+                    || !self.vault.is_unlocked()
                     || !self.settings.password_autosave_enabled
                     || origin.is_empty()
                     || password.is_empty()
@@ -142,7 +142,12 @@ impl BrowserApp {
                 let existing = self.storage.list_saved_passwords_for_origin(&origin);
                 let matched = existing.iter().find(|p| p.username == username);
                 if let Some(prev) = matched {
-                    if decrypt_secret_dpapi(&prev.password_enc).as_deref() == Ok(password.as_str()) {
+                    if self
+                        .vault
+                        .decrypt_password(&prev.origin, &prev.username, &prev.password_enc)
+                        .as_deref()
+                        == Ok(password.as_str())
+                    {
                         return;
                     }
                 }
@@ -180,7 +185,7 @@ impl BrowserApp {
                 id,
                 auto,
             } => {
-                if !self.settings.autofill_enabled {
+                if !self.settings.autofill_enabled || !self.vault.is_unlocked() {
                     return;
                 }
                 let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
@@ -204,7 +209,10 @@ impl BrowserApp {
                 if !allowed {
                     return;
                 }
-                if let Ok(pw) = decrypt_secret_dpapi(&item.password_enc) {
+                if let Ok(pw) =
+                    self.vault
+                        .decrypt_password(&item.origin, &item.username, &item.password_enc)
+                {
                     if let Some(wv) = &tab.webview {
                         let script = build_fill_password_script(
                             &tab.internal_sym_key,

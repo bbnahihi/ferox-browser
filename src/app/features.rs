@@ -15,7 +15,7 @@ use crate::ipc::{
     RecentlyClosedTabItem, SavedPasswordItem, SiteCredentialSummary, SitePermissionItem,
     TabSummary,
 };
-use crate::security::{build_privacy_shield_script, decrypt_secret_dpapi};
+use crate::security::build_privacy_shield_script;
 use crate::sync::sync_with_folder;
 use crate::urls::{internal_page_name, to_display_url, to_real_url, INTERNAL_PAGES};
 use crate::util::{extract_host, is_http_url, PERMISSION_KINDS};
@@ -152,6 +152,11 @@ impl BrowserApp {
         }
         self.is_locked = true;
         self.clear_saved_password_clipboard();
+        if self.vault.requires_pin() {
+            self.vault.lock();
+            self.pending_password_save = None;
+            self.sync_password_autofill_all_tabs();
+        }
         self.dismiss_all_pending_dialogs();
         self.dismiss_floating_overlays();
         self.close_popup_with_opts(true, false);
@@ -169,7 +174,41 @@ impl BrowserApp {
         set_controller_visible(&self.shell_ctrl, true);
         move_focus_programmatic(&self.shell_ctrl);
         self.mark_shell_dirty();
+        self.refresh_open_internal_pages("passwords");
+        self.refresh_open_internal_pages("settings");
         self.flush_ui_updates();
+    }
+
+    pub(super) fn lock_vault_only(&mut self) {
+        if !self.vault.requires_pin() {
+            return;
+        }
+        self.vault.lock();
+        self.clear_saved_password_clipboard();
+        self.pending_password_save = None;
+        self.sync_password_autofill_all_tabs();
+        self.mark_shell_dirty();
+        self.refresh_open_internal_pages("passwords");
+        self.refresh_open_internal_pages("settings");
+    }
+
+    pub(super) fn unlock_vault_with_pin(&mut self, pin: &str) -> Result<(), String> {
+        self.vault.unlock_with_pin(&self.storage, pin)?;
+        if self.vault.migrate_legacy_records(&self.storage) > 0 {
+            self.refresh_saved_passwords_cache();
+        }
+        self.sync_password_autofill_all_tabs();
+        self.mark_shell_dirty();
+        self.refresh_open_internal_pages("passwords");
+        self.refresh_open_internal_pages("settings");
+        if !self.is_secondary_window
+            && self.settings.sync_auto_enabled
+            && !self.settings.sync_folder_path.trim().is_empty()
+            && self.has_sync_passphrase
+        {
+            self.run_sync_now(true);
+        }
+        Ok(())
     }
 
     pub(super) fn unlock_browser(&mut self) {
@@ -201,6 +240,9 @@ impl BrowserApp {
         self.dismiss_all_pending_dialogs();
         self.clear_saved_password_clipboard();
         self.pending_password_save = None;
+        if self.vault.requires_pin() {
+            self.vault.lock();
+        }
         if self.miniplayer_tab_id.is_some() {
             self.exit_miniplayer(true, false);
         }
@@ -812,7 +854,7 @@ impl BrowserApp {
         let active_host = extract_host(active_url);
         let origin = url_origin(active_url);
         let active_site_passwords: Vec<SiteCredentialSummary> =
-            if !active_is_priv && !origin.is_empty() {
+            if self.vault.is_unlocked() && !active_is_priv && !origin.is_empty() {
                 let mut exact_list = Vec::new();
                 let mut same_site_list = Vec::new();
                 for p in &self.saved_passwords_cache {
@@ -837,16 +879,19 @@ impl BrowserApp {
             } else {
                 Vec::new()
             };
-        let pending_password_prompt = self
-            .pending_password_save
-            .as_ref()
-            .filter(|p| !active_is_priv && p.origin == origin)
-            .map(|p| PendingPasswordPrompt {
-                origin: p.origin.clone(),
-                host: p.host.clone(),
-                username: p.username.clone(),
-                is_update: p.is_update,
-            });
+        let pending_password_prompt = if self.vault.is_unlocked() {
+            self.pending_password_save
+                .as_ref()
+                .filter(|p| !active_is_priv && p.origin == origin)
+                .map(|p| PendingPasswordPrompt {
+                    origin: p.origin.clone(),
+                    host: p.host.clone(),
+                    username: p.username.clone(),
+                    is_update: p.is_update,
+                })
+        } else {
+            None
+        };
         let current_is_bookmarked =
             !active_url.is_empty() && self.bookmarks_cache.iter().any(|b| b.url == active_url);
         let current_site_whitelisted = ab.is_host_whitelisted(&active_host);
@@ -920,6 +965,7 @@ impl BrowserApp {
             active_site_passwords,
             pending_password_prompt,
             has_sync_passphrase: self.has_sync_passphrase,
+            vault_status: self.vault.status_info(),
             memory: self.memory_snapshot.clone(),
         }
     }
@@ -1046,6 +1092,9 @@ impl BrowserApp {
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             update_status: (page == "settings").then(|| self.update_status.clone()),
             passwords: (page == "passwords").then(|| {
+                if !self.vault.is_unlocked() {
+                    return Vec::new();
+                }
                 self.saved_passwords_cache
                     .iter()
                     .map(|p| {
@@ -1068,6 +1117,7 @@ impl BrowserApp {
                 .then(|| self.favicon_cache.clone()),
             has_pin: self.pin_hash.is_some(),
             has_sync_passphrase: self.has_sync_passphrase,
+            vault_status: self.vault.status_info(),
             restart_required: self.restart_required,
         };
         if let Ok(json) = serde_json::to_string(&ev) {
@@ -1221,6 +1271,18 @@ impl BrowserApp {
     }
 
     pub(super) fn run_sync_now(&mut self, silent: bool) {
+        if !self.vault.is_unlocked() {
+            if !silent {
+                self.send_toast(
+                    self.tr(
+                        "Kho mật khẩu đang khóa — hãy mở khóa bằng mã PIN trước khi đồng bộ",
+                        "Password vault is locked — unlock with your PIN before syncing",
+                    ),
+                    "error",
+                );
+            }
+            return;
+        }
         let folder = self.settings.sync_folder_path.trim().to_string();
         if folder.is_empty() {
             if !silent {
@@ -1243,7 +1305,7 @@ impl BrowserApp {
             }
             return;
         };
-        let Ok(passphrase) = decrypt_secret_dpapi(&enc_pass) else {
+        let Ok(passphrase) = self.vault.decrypt_sync_passphrase(&enc_pass) else {
             if !silent {
                 self.send_toast(
                     self.tr(
@@ -1278,6 +1340,7 @@ impl BrowserApp {
         match sync_with_folder(
             &self.storage,
             &mut self.settings,
+            &self.vault,
             std::path::Path::new(&folder),
             &passphrase,
         ) {
@@ -1407,7 +1470,7 @@ impl BrowserApp {
             return;
         }
         let enabled = self.settings.autofill_enabled;
-        let items: Vec<serde_json::Value> = if enabled {
+        let items: Vec<serde_json::Value> = if enabled && self.vault.is_unlocked() {
             self.storage
                 .list_saved_passwords_matching_origin(&origin)
                 .into_iter()

@@ -159,6 +159,63 @@ impl Storage {
             _ => self.delete_kv("browser_pin_hash"),
         }
     }
+
+    pub fn get_vault_key_record_raw(&self) -> Option<String> {
+        self.get_kv("vault_dek_v1")
+            .filter(|s| !s.trim().is_empty())
+    }
+
+    pub fn set_vault_key_record_if_absent(&self, json: &str) -> Result<bool> {
+        let rows = self.conn.execute(
+            "INSERT OR IGNORE INTO settings(key, value) VALUES('vault_dek_v1', ?1)",
+            params![json],
+        )?;
+        Ok(rows > 0)
+    }
+
+    pub fn set_pin_and_vault_atomically(
+        &self,
+        pin_hash: Option<&str>,
+        vault_json: &str,
+    ) -> Result<()> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let res = (|| -> Result<()> {
+            match pin_hash {
+                Some(h) if !h.trim().is_empty() => {
+                    self.conn.execute(
+                        "INSERT INTO settings(key, value) VALUES('browser_pin_hash', ?1)
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        params![h],
+                    )?;
+                }
+                _ => {
+                    self.conn.execute(
+                        "DELETE FROM settings WHERE key = 'browser_pin_hash'",
+                        [],
+                    )?;
+                }
+            }
+            self.conn.execute(
+                "INSERT INTO settings(key, value) VALUES('vault_dek_v1', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![vault_json],
+            )?;
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                if let Err(e) = self.conn.execute_batch("COMMIT") {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                    return Err(e);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
