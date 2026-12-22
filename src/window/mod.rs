@@ -1,3 +1,4 @@
+mod auth_popup;
 mod chrome_header;
 mod dialogs;
 mod layout;
@@ -62,9 +63,12 @@ use crate::events::{AppEvent, EventSender};
 use crate::os_integration::COPYDATA_OPEN_URLS;
 use crate::util::{MAIN_WINDOW_CLASS, MAIN_WINDOW_CLASS_DEV};
 
+pub use self::auth_popup::{
+    create_auth_popup_hwnd, destroy_auth_popup_hwnd, set_auth_popup_title,
+};
 pub use self::dialogs::{
-    clear_clipboard_if_matches, copy_text_to_clipboard, open_shell_path, pick_download_save_path,
-    read_text_from_clipboard, set_process_eco_qos, show_in_explorer,
+    clear_clipboard_if_matches, copy_text_to_clipboard, default_downloads_dir, open_shell_path,
+    pick_download_save_path, read_text_from_clipboard, set_process_eco_qos, show_in_explorer,
 };
 pub use self::overlays::{clear_miniplayer_resize_callback, set_miniplayer_resize_callback};
 
@@ -78,6 +82,7 @@ pub const TIMER_TOP_CHROME_HOVER: usize = 1005;
 pub const TIMER_TOP_CHROME_ANIM: usize = 1006;
 pub const TIMER_MEDIA_POLL: usize = 1007;
 pub const TIMER_AUTO_UPDATE: usize = 1008;
+pub const TIMER_MEMORY_POLL: usize = 1009;
 
 type ResizeCallback = Box<dyn Fn(bool)>;
 
@@ -765,6 +770,7 @@ impl BrowserWindow {
             let _ = ShowWindow(hwnd_main, SW_SHOWNORMAL);
             let _ = SetTimer(Some(hwnd_main), TIMER_TAB_SLEEP, 30_000, None);
             let _ = SetTimer(Some(hwnd_main), TIMER_SESSION_SAVE, 15_000, None);
+            let _ = SetTimer(Some(hwnd_main), TIMER_MEMORY_POLL, 4_000, None);
 
             Ok(Self {
                 hwnd_main,
@@ -1475,6 +1481,19 @@ impl BrowserWindow {
             w!("Chọn thư mục đồng bộ (OneDrive / Google Drive / nội bộ)"),
             true,
             &[],
+        )
+    }
+
+    pub fn pick_wallpaper_image(&self) -> Option<PathBuf> {
+        let filters = [windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC {
+            pszName: w!("Images (*.png;*.jpg;*.jpeg;*.webp)"),
+            pszSpec: w!("*.png;*.jpg;*.jpeg;*.webp"),
+        }];
+        pick_open_file_dialog(
+            self.hwnd_main,
+            w!("Select New Tab Wallpaper Image"),
+            false,
+            &filters,
         )
     }
 }

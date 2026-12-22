@@ -351,8 +351,11 @@ impl BrowserApp {
                 tab_id,
                 is_private: private,
                 profile_name,
+                hwnd_main: self.window.hwnd_main,
                 hwnd_miniplayer_content: self.window.hwnd_miniplayer_content,
                 miniplayer_pending: Arc::clone(&self.miniplayer_pending),
+                browser_identity: self.browser_identity.clone(),
+                internal_sym_key: Arc::clone(tab_internal_key),
                 adblock: self.adblock_event_refs(),
                 security_state: self.security_state.clone(),
                 bridge_token: Arc::clone(tab_bridge_token),
@@ -936,6 +939,64 @@ impl BrowserApp {
 
         for id in ids {
             self.sleep_tab_by_id(id);
+        }
+    }
+
+    pub(super) fn sleep_all_background_tabs(&mut self) -> usize {
+        let split = self.active_split_pair();
+        let mp_id = self.miniplayer_tab_id;
+        let mut candidates: Vec<(u64, std::time::Instant)> = self
+            .tabs
+            .iter()
+            .filter(|t| {
+                t.id != self.active_tab_id
+                    && mp_id != Some(t.id)
+                    && !split.is_some_and(|(l, r)| t.id == l || t.id == r)
+                    && !t.is_pinned
+                    && !t.is_sleeping
+                    && !t.is_playing_audio
+                    && !t.url.starts_with("ferox://")
+            })
+            .map(|t| (t.id, t.last_active))
+            .collect();
+        candidates.sort_by_key(|&(_, last_active)| last_active);
+        let count = candidates.len();
+        for (id, _) in candidates {
+            self.sleep_tab_by_id(id);
+        }
+        count
+    }
+
+    pub(super) fn enforce_memory_ceiling(&mut self) {
+        let limit_mb = self.settings.memory_limit_mb as u64;
+        if limit_mb == 0 {
+            return;
+        }
+        let used_mb = self.memory_snapshot.total_bytes / (1024 * 1024);
+        if used_mb < limit_mb {
+            return;
+        }
+        if self
+            .last_mem_ceiling_sleep_at
+            .is_some_and(|t| t.elapsed().as_secs() < 20)
+        {
+            return;
+        }
+        let count = self.sleep_all_background_tabs();
+        if count > 0 {
+            self.last_mem_ceiling_sleep_at = Some(Instant::now());
+            let msg = if self.is_en() {
+                format!(
+                    "Memory limit ({} MB) reached — put {} background tab(s) to sleep",
+                    limit_mb, count
+                )
+            } else {
+                format!(
+                    "Đạt ngưỡng RAM ({} MB) — đã cho {} tab nền ngủ",
+                    limit_mb, count
+                )
+            };
+            self.send_toast(&msg, "info");
         }
     }
 

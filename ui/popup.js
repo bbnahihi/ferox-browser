@@ -6,6 +6,8 @@ let lastState = null;
 let lastAdblock = null;
 let currentKind = null;
 let mediaRangeDragging = false;
+let cachedPopupDownloads = [];
+const popupDlSpeedMap = new Map();
 
 const t = (key, vars) => window.FEROX_T(lastState?.settings?.language || "en", key, vars);
 
@@ -32,6 +34,9 @@ function renderPopup(kind, state, adblock, suggestions, selectedIdx = null, quer
   currentKind = kind;
   lastState = state;
   lastAdblock = adblock;
+  if (Array.isArray(state?.downloads)) {
+    cachedPopupDownloads = state.downloads;
+  }
   if (typeof popupWidth === "number" && popupWidth >= 320) {
     omniboxPopupWidth = popupWidth;
   }
@@ -65,6 +70,8 @@ function renderPopup(kind, state, adblock, suggestions, selectedIdx = null, quer
     renderExtensions(state);
   } else if (kind === "media") {
     renderMediaPopup(state);
+  } else if (kind === "memory") {
+    renderMemoryPopup(state);
   } else if (kind === "downloads") {
     renderDownloads(state);
   } else if (kind === "menu") {

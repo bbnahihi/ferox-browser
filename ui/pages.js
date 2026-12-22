@@ -120,6 +120,21 @@ window.chrome.webview.addEventListener("message", (ev) => {
 
 function renderNewTab(data) {
   const ab = data.adblock || { total_blocked_count: 0, compiled_rules_count: 0 };
+  const ntSettings = data.settings || {};
+  const wpId = ntSettings.newtab_wallpaper || "none";
+  const wpFile = String(ntSettings.newtab_wallpaper_file || "");
+  const wpRev = Number(ntSettings.newtab_wallpaper_rev || 0);
+  const validCustomWp = /^user_wallpaper\.(png|jpe?g|webp)$/i.test(wpFile);
+  const effectiveWp = (wpId === "custom" && validCustomWp) ? "custom" : (wpId === "custom" ? "none" : wpId);
+  document.body.dataset.wallpaper = effectiveWp;
+  document.body.classList.toggle("has-wallpaper", effectiveWp !== "none");
+  document.documentElement.style.setProperty(
+    "--nt-custom-bg",
+    effectiveWp === "custom" ? `url("${wpFile}?v=${wpRev}")` : "none"
+  );
+  const wpPresets = window.FEROX_WALLPAPERS || [];
+  const isLightTheme = ntSettings.theme === "light";
+
   const shortcuts = (data.bookmarks && data.bookmarks.length > 0)
     ? data.bookmarks.slice(0, 9)
     : [
@@ -174,6 +189,31 @@ function renderNewTab(data) {
           </button>`).join("")}
       </div>
     </main>
+
+    <div class="nt-customize-anchor">
+      <div id="ntCustomizeDrawer" class="nt-customize-drawer" role="dialog" aria-label="${esc(t("ntCustomizeTitle"))}" hidden>
+        <div class="nt-customize-head">
+          <span>${esc(t("ntCustomizeTitle"))}</span>
+          <button id="btnNtCustomizeClose" type="button" class="icon-btn" aria-label="${esc(t("closePanel"))}">${ICONS.close}</button>
+        </div>
+        <div class="nt-wp-grid">
+          ${wpPresets.map((w) => `
+            <button type="button" class="nt-wp-chip ${effectiveWp === w.id ? "active" : ""}" data-nt-wp="${esc(w.id)}" aria-pressed="${effectiveWp === w.id ? "true" : "false"}">
+              <span class="nt-wp-swatch" style="background:${esc(isLightTheme ? w.swatchLight : w.swatchDark)};" aria-hidden="true"></span>
+              <span>${esc(t(w.nameKey))}</span>
+            </button>
+          `).join("")}
+        </div>
+        <div class="nt-customize-actions">
+          <button id="btnNtPickWp" type="button" class="btn-sm">${ICONS.image}<span>${esc(t("ntWallpaperCustomBtn"))}</span></button>
+          ${effectiveWp === "custom" ? `<button id="btnNtClearWp" type="button" class="btn-sm">${esc(t("ntWallpaperClearBtn"))}</button>` : ""}
+          <button id="btnNtMoreAppearance" type="button" class="btn-sm">${ICONS.settings}<span>${esc(t("ntMoreAppearance"))}</span></button>
+        </div>
+      </div>
+      <button id="btnNtCustomize" type="button" class="nt-customize-btn" aria-expanded="false" aria-controls="ntCustomizeDrawer">
+        ${ICONS.image}<span>${esc(t("ntCustomizeBtn"))}</span>
+      </button>
+    </div>
   `;
 
   root.querySelectorAll(".quick-tile-logo img").forEach((img) => {
@@ -369,6 +409,67 @@ function renderNewTab(data) {
   });
   root.querySelectorAll("[data-url]").forEach((b) => {
     b.addEventListener("click", () => send("Navigate", { input: b.dataset.url }));
+  });
+
+  const customizeBtn = document.getElementById("btnNtCustomize");
+  const customizeDrawer = document.getElementById("ntCustomizeDrawer");
+  const setDrawerOpen = (open) => {
+    if (!customizeDrawer || !customizeBtn) return;
+    customizeDrawer.hidden = !open;
+    customizeBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  };
+  customizeBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setDrawerOpen(Boolean(customizeDrawer?.hidden));
+  });
+  document.getElementById("btnNtCustomizeClose")?.addEventListener("click", () => setDrawerOpen(false));
+  customizeDrawer?.addEventListener("click", (e) => e.stopPropagation());
+  if (!window.__feroxNtOutsideBound) {
+    window.__feroxNtOutsideBound = true;
+    document.addEventListener("click", () => {
+      const d = document.getElementById("ntCustomizeDrawer");
+      const b = document.getElementById("btnNtCustomize");
+      if (d && !d.hidden) {
+        d.hidden = true;
+        b?.setAttribute("aria-expanded", "false");
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        const d = document.getElementById("ntCustomizeDrawer");
+        const b = document.getElementById("btnNtCustomize");
+        if (d && !d.hidden) {
+          d.hidden = true;
+          b?.setAttribute("aria-expanded", "false");
+        }
+      }
+    });
+  }
+  root.querySelectorAll("[data-nt-wp]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextWp = btn.dataset.ntWp || "none";
+      const nextSettings = { ...(data.settings || {}), newtab_wallpaper: nextWp };
+      document.body.dataset.wallpaper = nextWp;
+      document.body.classList.toggle("has-wallpaper", nextWp !== "none");
+      document.documentElement.style.setProperty("--nt-custom-bg", "none");
+      root.querySelectorAll("[data-nt-wp]").forEach((el) => {
+        const active = el.dataset.ntWp === nextWp;
+        el.classList.toggle("active", active);
+        el.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+      send("SaveSettings", { settings: nextSettings });
+    });
+  });
+  document.getElementById("btnNtPickWp")?.addEventListener("click", () => {
+    setDrawerOpen(false);
+    send("PickNewTabWallpaper");
+  });
+  document.getElementById("btnNtClearWp")?.addEventListener("click", () => {
+    setDrawerOpen(false);
+    send("ClearNewTabWallpaper");
+  });
+  document.getElementById("btnNtMoreAppearance")?.addEventListener("click", () => {
+    send("OpenInternalPage", { page: "settings" });
   });
 }
 
@@ -1139,79 +1240,225 @@ function renderBookmarksWorkspace(mountEl, data, opts = {}) {
   mountEl.querySelector("#btnExportHtml")?.addEventListener("click", () => send("ExportBookmarksHtml"));
 }
 
+const dlSpeedMap = new Map();
+let latestDownloadsData = [];
+let dlPageLang = "";
+
+function formatPageDlSpeedEta(d) {
+  if (!d || d.state !== "in_progress") {
+    dlSpeedMap.delete(d?.id);
+    return "";
+  }
+  const now = Date.now();
+  const prev = dlSpeedMap.get(d.id);
+  let bps = prev?.bps || 0;
+  if (prev) {
+    const dt = (now - prev.ts) / 1000;
+    const db = (d.received_bytes || 0) - prev.bytes;
+    if (dt >= 0.35 && db >= 0) {
+      const inst = db / dt;
+      bps = prev.bps > 0 ? prev.bps * 0.65 + inst * 0.35 : inst;
+      dlSpeedMap.set(d.id, { bytes: d.received_bytes || 0, ts: now, bps });
+    }
+  } else {
+    dlSpeedMap.set(d.id, { bytes: d.received_bytes || 0, ts: now, bps: 0 });
+  }
+  if (bps < 1024) return "";
+  const speedText = `${fmtBytes(bps)}/s`;
+  if (d.total_bytes > 0 && d.received_bytes < d.total_bytes) {
+    const remSec = Math.max(1, Math.round((d.total_bytes - d.received_bytes) / bps));
+    const etaStr = remSec >= 3600
+      ? `${Math.floor(remSec / 3600)}h ${Math.floor((remSec % 3600) / 60)}m`
+      : remSec >= 60
+      ? `${Math.floor(remSec / 60)}m ${remSec % 60}s`
+      : `${remSec}s`;
+    return `${speedText} • ${t("dlEtaLeft", { t: etaStr })}`;
+  }
+  return speedText;
+}
+
+function buildDownloadRowHtml(d) {
+  const pct = d.total_bytes > 0 ? Math.min(100, Math.round((d.received_bytes / d.total_bytes) * 100)) : 0;
+  const speedEta = formatPageDlSpeedEta(d);
+  const riskLevel = d.risk_level || "safe";
+  const riskBadge = riskLevel === "danger"
+    ? `<span class="risk-badge danger">${esc(t("dlRiskDanger"))}</span>`
+    : riskLevel === "warn"
+    ? `<span class="risk-badge warn">${esc(t("dlRiskWarn"))}</span>`
+    : "";
+  const canRetry = d.state === "interrupted" && /^https?:\/\//i.test(d.url || "");
+  return `<div class="row-item" data-dl-id="${d.id}" data-dl-state="${esc(d.state)}">
+    <div class="row-main">
+      <div class="row-title">${esc(d.filename)} <span class="badge" data-dl-badge>${esc(dlStateLabel(d.state))}${d.total_bytes > 0 && (d.state === "in_progress" || d.state === "paused") ? ` ${pct}%` : ""}</span> ${riskBadge}</div>
+      <div class="row-meta" data-dl-meta>${esc(d.save_path)} • ${fmtBytes(d.received_bytes)}${d.total_bytes > 0 ? " / " + fmtBytes(d.total_bytes) : ""}${speedEta ? " • " + esc(speedEta) : ""}</div>
+      ${d.risk_reason ? `<div class="row-meta" style="color:var(--${riskLevel === "danger" ? "danger" : "warn"});white-space:normal;">${esc(d.risk_reason)}</div>` : ""}
+      ${(d.state === "in_progress" || d.state === "paused") ? `<div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="progress-fill${d.state === "paused" ? " paused" : ""}" style="width:${pct}%"></div></div>` : ""}
+    </div>
+    <div class="dl-row-actions">
+      ${d.url ? `<button type="button" class="btn-sm" data-copy-dl="${esc(d.url)}">${esc(t("dlCopyLink"))}</button>` : ""}
+      ${d.state === "pending_confirm" ? `<button type="button" class="btn-sm" data-approve="${d.id}">${esc(t("dlKeepBtn"))}</button><button type="button" class="btn-sm btn-danger" data-cancel="${d.id}">${esc(t("dlDiscardBtn"))}</button>` : ""}
+      ${d.state === "completed" ? `<button type="button" class="btn-sm" data-open="${d.id}">${esc(t("openFile"))}</button><button type="button" class="btn-sm" data-folder="${d.id}">${esc(t("openFolder"))}</button><button type="button" class="btn-sm" data-remove="${d.id}">${esc(t("dlRemove"))}</button>` : ""}
+      ${d.state === "in_progress" ? `<button type="button" class="btn-sm" data-pause="${d.id}">${esc(t("pause"))}</button><button type="button" class="btn-sm" data-cancel="${d.id}">${esc(t("cancel"))}</button>` : ""}
+      ${d.state === "paused" ? `<button type="button" class="btn-sm" data-resume="${d.id}">${esc(t("resume"))}</button><button type="button" class="btn-sm" data-cancel="${d.id}">${esc(t("cancel"))}</button>` : ""}
+      ${d.state === "interrupted" ? `${canRetry ? `<button type="button" class="btn-sm" data-retry="${d.id}">${esc(t("dlRetry"))}</button>` : ""}<button type="button" class="btn-sm" data-remove="${d.id}">${esc(t("dlRemove"))}</button>` : ""}
+    </div>
+  </div>`;
+}
+
+function bindDownloadRowActions(row) {
+  row.querySelectorAll("[data-copy-dl]").forEach((b) => b.addEventListener("click", () => send("CopyText", { text: b.dataset.copyDl, clean_url: false, toast: t("ctxCopiedText") })));
+  row.querySelectorAll("[data-approve]").forEach((b) => b.addEventListener("click", () => send("ApproveDownload", { id: Number(b.dataset.approve) })));
+  row.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => send("OpenDownloadFile", { id: Number(b.dataset.open) })));
+  row.querySelectorAll("[data-folder]").forEach((b) => b.addEventListener("click", () => send("ShowDownloadInFolder", { id: Number(b.dataset.folder) })));
+  row.querySelectorAll("[data-pause]").forEach((b) => b.addEventListener("click", () => send("PauseDownload", { id: Number(b.dataset.pause) })));
+  row.querySelectorAll("[data-resume]").forEach((b) => b.addEventListener("click", () => send("ResumeDownload", { id: Number(b.dataset.resume) })));
+  row.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", () => send("CancelDownload", { id: Number(b.dataset.cancel) })));
+  row.querySelectorAll("[data-retry]").forEach((b) => b.addEventListener("click", () => send("RetryDownload", { id: Number(b.dataset.retry) })));
+  row.querySelectorAll("[data-remove]").forEach((b) => b.addEventListener("click", () => send("RemoveDownload", { id: Number(b.dataset.remove) })));
+}
+
+function patchDownloadsList() {
+  const listWrap = document.getElementById("dlListWrap");
+  if (!listWrap) return;
+  const q = dlSearchQuery.trim().toLowerCase();
+  const filtered = latestDownloadsData.filter((d) => {
+    if (dlStatusFilter === "active" && !["in_progress", "paused", "pending_confirm"].includes(d.state)) return false;
+    if (dlStatusFilter === "completed" && d.state !== "completed") return false;
+    if (dlStatusFilter === "interrupted" && d.state !== "interrupted") return false;
+    if (q && !`${d.filename} ${d.url} ${d.save_path}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    listWrap.innerHTML = `<div class="row-meta" style="padding:12px 0;">${esc(t("noDownloads"))}</div>`;
+    return;
+  }
+
+  const existingRows = new Map();
+  listWrap.querySelectorAll("[data-dl-id]").forEach((el) => {
+    existingRows.set(Number(el.dataset.dlId), el);
+  });
+
+  const keepIds = new Set(filtered.map((d) => d.id));
+  const emptyMsg = listWrap.querySelector(".row-meta:not([data-dl-meta])");
+  if (emptyMsg && emptyMsg.parentElement === listWrap) emptyMsg.remove();
+
+  // Remove stale rows
+  for (const [id, el] of existingRows.entries()) {
+    if (!keepIds.has(id)) {
+      el.remove();
+      existingRows.delete(id);
+    }
+  }
+
+  // Update in place whenever state is unchanged so clicks/focus/confirm never get interrupted.
+  let prevNode = null;
+  for (const d of filtered) {
+    const pct = d.total_bytes > 0 ? Math.min(100, Math.round((d.received_bytes / d.total_bytes) * 100)) : 0;
+    let row = existingRows.get(d.id);
+    if (!row || row.dataset.dlState !== d.state) {
+      const tpl = document.createElement("div");
+      tpl.innerHTML = buildDownloadRowHtml(d);
+      const nextRow = tpl.firstElementChild;
+      bindDownloadRowActions(nextRow);
+      if (row) row.replaceWith(nextRow);
+      else if (prevNode) prevNode.after(nextRow);
+      else listWrap.prepend(nextRow);
+      row = nextRow;
+    } else {
+      const badgeEl = row.querySelector("[data-dl-badge]");
+      if (badgeEl) {
+        badgeEl.textContent = `${dlStateLabel(d.state)}${d.total_bytes > 0 && (d.state === "in_progress" || d.state === "paused") ? ` ${pct}%` : ""}`;
+      }
+      const metaEl = row.querySelector("[data-dl-meta]");
+      if (metaEl) {
+        const speedEta = formatPageDlSpeedEta(d);
+        metaEl.textContent = `${d.save_path} • ${fmtBytes(d.received_bytes)}${d.total_bytes > 0 ? " / " + fmtBytes(d.total_bytes) : ""}${speedEta ? " • " + speedEta : ""}`;
+      }
+      const bar = row.querySelector(".progress-bar");
+      if (bar) {
+        bar.setAttribute("aria-valuenow", String(pct));
+        const fill = bar.querySelector(".progress-fill");
+        if (fill) {
+          fill.style.width = `${pct}%`;
+          fill.classList.toggle("paused", d.state === "paused");
+        }
+      }
+    }
+    if (prevNode && prevNode.nextElementSibling !== row) {
+      prevNode.after(row);
+    }
+    prevNode = row;
+  }
+}
+
 function renderDownloadsPage(data) {
-  const dls = data.downloads || [];
+  latestDownloadsData = data.downloads || [];
+  const dls = latestDownloadsData;
+  const s = data.settings || {};
+  const askSave = Boolean(s.ask_where_to_save);
+  const saveDirText = s.download_dir || t("downloadDirDefault");
+
+  if (document.getElementById("dlListWrap") && dlPageLang === currentLang) {
+    const countEl = document.getElementById("dlSubtitleCount");
+    if (countEl) countEl.textContent = t("downloadsCount", { n: dls.length });
+    const askEl = document.getElementById("dlAskSaveToggle");
+    if (askEl) askEl.checked = askSave;
+    const dirEl = document.getElementById("dlCurrentDir");
+    if (dirEl) dirEl.textContent = saveDirText;
+    const clearBtn = document.getElementById("btnClearDl");
+    if (clearBtn) clearBtn.hidden = dls.length === 0;
+    const filterBar = document.getElementById("dlFilterBar");
+    if (filterBar) filterBar.hidden = dls.length === 0;
+    patchDownloadsList();
+    return;
+  }
+
+  dlPageLang = currentLang;
   root.innerHTML = `
     <main class="page-shell">
       <div class="page-header">
         <div>
           <h1 class="page-title">${ICONS.download}<span>${esc(t("downloadsTitle"))}</span></h1>
-          <div class="page-subtitle">${esc(t("downloadsCount", { n: dls.length }))}</div>
+          <div id="dlSubtitleCount" class="page-subtitle">${esc(t("downloadsCount", { n: dls.length }))}</div>
         </div>
-        ${dls.length > 0 ? `<button id="btnClearDl" type="button" class="btn btn-danger">${esc(t("clearFinished"))}</button>` : ""}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button id="btnOpenDlFolder" type="button" class="btn">${ICONS.folder}<span>${esc(t("dlOpenFolderBtn"))}</span></button>
+          <button id="btnClearDl" type="button" class="btn btn-danger" ${dls.length === 0 ? "hidden" : ""}>${esc(t("clearFinished"))}</button>
+        </div>
       </div>
-      ${dls.length > 0 ? `
-        <div class="dl-filter-bar">
-          <input id="dlSearchInput" type="search" class="text-input" value="${esc(dlSearchQuery)}" placeholder="${esc(t("dlSearchPlaceholder"))}" aria-label="${esc(t("dlSearchPlaceholder"))}" style="flex:1;max-width:340px;" />
-          <div class="dl-filter-pills" role="tablist">
-            <button type="button" role="tab" class="dl-filter-pill ${dlStatusFilter === "all" ? "active" : ""}" data-dl-filter="all" aria-selected="${dlStatusFilter === "all" ? "true" : "false"}">${esc(t("dlFilterAll"))}</button>
-            <button type="button" role="tab" class="dl-filter-pill ${dlStatusFilter === "active" ? "active" : ""}" data-dl-filter="active" aria-selected="${dlStatusFilter === "active" ? "true" : "false"}">${esc(t("dlFilterActive"))}</button>
-            <button type="button" role="tab" class="dl-filter-pill ${dlStatusFilter === "completed" ? "active" : ""}" data-dl-filter="completed" aria-selected="${dlStatusFilter === "completed" ? "true" : "false"}">${esc(t("dlFilterCompleted"))}</button>
-          </div>
+      <div class="dl-toolbar-card">
+        <label class="dl-ask-toggle">
+          <input id="dlAskSaveToggle" type="checkbox" ${askSave ? "checked" : ""} />
+          <span>${esc(t("askWhereToSaveLabel"))}</span>
+        </label>
+        <div class="dl-dir-row">
+          <span class="row-meta" id="dlCurrentDir" title="${esc(saveDirText)}">${esc(saveDirText)}</span>
+          <button id="btnPickDlDirPage" type="button" class="btn-sm">${esc(t("dlChangeDirBtn"))}</button>
         </div>
-      ` : ""}
+      </div>
+      <div id="dlFilterBar" class="dl-filter-bar" ${dls.length === 0 ? "hidden" : ""}>
+        <input id="dlSearchInput" type="search" class="text-input" value="${esc(dlSearchQuery)}" placeholder="${esc(t("dlSearchPlaceholder"))}" aria-label="${esc(t("dlSearchPlaceholder"))}" style="flex:1;max-width:340px;" />
+        <div class="dl-filter-pills" role="tablist">
+          <button type="button" role="tab" class="dl-filter-pill ${dlStatusFilter === "all" ? "active" : ""}" data-dl-filter="all" aria-selected="${dlStatusFilter === "all" ? "true" : "false"}">${esc(t("dlFilterAll"))}</button>
+          <button type="button" role="tab" class="dl-filter-pill ${dlStatusFilter === "active" ? "active" : ""}" data-dl-filter="active" aria-selected="${dlStatusFilter === "active" ? "true" : "false"}">${esc(t("dlFilterActive"))}</button>
+          <button type="button" role="tab" class="dl-filter-pill ${dlStatusFilter === "completed" ? "active" : ""}" data-dl-filter="completed" aria-selected="${dlStatusFilter === "completed" ? "true" : "false"}">${esc(t("dlFilterCompleted"))}</button>
+          <button type="button" role="tab" class="dl-filter-pill ${dlStatusFilter === "interrupted" ? "active" : ""}" data-dl-filter="interrupted" aria-selected="${dlStatusFilter === "interrupted" ? "true" : "false"}">${esc(t("dlFilterInterrupted"))}</button>
+        </div>
+      </div>
       <section id="dlListWrap" class="section-block" style="padding-top:0;"></section>
     </main>
   `;
 
-  const listWrap = document.getElementById("dlListWrap");
-  const drawDownloads = () => {
-    const q = dlSearchQuery.trim().toLowerCase();
-    const filtered = dls.filter((d) => {
-      if (dlStatusFilter === "active" && !["in_progress", "paused", "pending_confirm"].includes(d.state)) return false;
-      if (dlStatusFilter === "completed" && d.state !== "completed") return false;
-      if (q && !`${d.filename} ${d.url} ${d.save_path}`.toLowerCase().includes(q)) return false;
-      return true;
-    });
-
-    listWrap.innerHTML = filtered.map((d) => {
-      const pct = d.total_bytes > 0 ? Math.min(100, Math.round((d.received_bytes / d.total_bytes) * 100)) : 0;
-      const riskLevel = d.risk_level || "safe";
-      const riskBadge = riskLevel === "danger"
-        ? `<span class="risk-badge danger">${esc(t("dlRiskDanger"))}</span>`
-        : riskLevel === "warn"
-        ? `<span class="risk-badge warn">${esc(t("dlRiskWarn"))}</span>`
-        : "";
-      return `<div class="row-item">
-        <div class="row-main">
-          <div class="row-title">${esc(d.filename)} <span class="badge">${esc(dlStateLabel(d.state))}</span> ${riskBadge}</div>
-          <div class="row-meta">${esc(d.save_path)} • ${fmtBytes(d.received_bytes)}${d.total_bytes > 0 ? " / " + fmtBytes(d.total_bytes) : ""}</div>
-          ${d.risk_reason ? `<div class="row-meta" style="color:var(--${riskLevel === "danger" ? "danger" : "warn"});white-space:normal;">${esc(d.risk_reason)}</div>` : ""}
-          ${d.state === "in_progress" ? `<div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="progress-fill" style="width:${pct}%"></div></div>` : ""}
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          ${d.url ? `<button type="button" class="btn-sm" data-copy-dl="${esc(d.url)}">${esc(t("dlCopyLink"))}</button>` : ""}
-          ${d.state === "pending_confirm" ? `<button type="button" class="btn-sm" data-approve="${d.id}">${esc(t("dlKeepBtn"))}</button><button type="button" class="btn-sm btn-danger" data-cancel="${d.id}">${esc(t("dlDiscardBtn"))}</button>` : ""}
-          ${d.state === "completed" ? `<button type="button" class="btn-sm" data-open="${d.id}">${esc(t("openFile"))}</button><button type="button" class="btn-sm" data-folder="${d.id}">${esc(t("openFolder"))}</button>` : ""}
-          ${d.state === "in_progress" ? `<button type="button" class="btn-sm" data-pause="${d.id}">${esc(t("pause"))}</button><button type="button" class="btn-sm" data-cancel="${d.id}">${esc(t("cancel"))}</button>` : ""}
-          ${d.state === "paused" ? `<button type="button" class="btn-sm" data-resume="${d.id}">${esc(t("resume"))}</button><button type="button" class="btn-sm" data-cancel="${d.id}">${esc(t("cancel"))}</button>` : ""}
-        </div>
-      </div>`;
-    }).join("") || `<div class="row-meta" style="padding:12px 0;">${esc(t("noDownloads"))}</div>`;
-
-    listWrap.querySelectorAll("[data-copy-dl]").forEach((b) => b.addEventListener("click", () => send("CopyText", { text: b.dataset.copyDl, clean_url: false, toast: t("ctxCopiedText") })));
-    listWrap.querySelectorAll("[data-approve]").forEach((b) => b.addEventListener("click", () => send("ApproveDownload", { id: Number(b.dataset.approve) })));
-    listWrap.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => send("OpenDownloadFile", { id: Number(b.dataset.open) })));
-    listWrap.querySelectorAll("[data-folder]").forEach((b) => b.addEventListener("click", () => send("ShowDownloadInFolder", { id: Number(b.dataset.folder) })));
-    listWrap.querySelectorAll("[data-pause]").forEach((b) => b.addEventListener("click", () => send("PauseDownload", { id: Number(b.dataset.pause) })));
-    listWrap.querySelectorAll("[data-resume]").forEach((b) => b.addEventListener("click", () => send("ResumeDownload", { id: Number(b.dataset.resume) })));
-    listWrap.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", () => send("CancelDownload", { id: Number(b.dataset.cancel) })));
-  };
-
-  drawDownloads();
+  patchDownloadsList();
+  document.getElementById("btnOpenDlFolder")?.addEventListener("click", () => send("OpenDownloadsFolder"));
+  document.getElementById("btnPickDlDirPage")?.addEventListener("click", () => send("PickDownloadFolder"));
+  document.getElementById("dlAskSaveToggle")?.addEventListener("change", (e) => {
+    send("SetAskWhereToSave", { enabled: Boolean(e.target.checked) });
+  });
   document.getElementById("dlSearchInput")?.addEventListener("input", (e) => {
     dlSearchQuery = e.target.value || "";
-    drawDownloads();
+    patchDownloadsList();
   });
   root.querySelectorAll("[data-dl-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1221,7 +1468,7 @@ function renderDownloadsPage(data) {
         b.classList.toggle("active", active);
         b.setAttribute("aria-selected", active ? "true" : "false");
       });
-      drawDownloads();
+      patchDownloadsList();
     });
   });
   const clearBtn = document.getElementById("btnClearDl");
@@ -1234,6 +1481,8 @@ function renderBlockedPage() {
   const targetUrl = qs.get("url") || "";
   const reason = qs.get("reason") || "";
   const issuer = qs.get("issuer") || "";
+  const rawHttpFallback = qs.get("http_url") || "";
+  const httpFallbackUrl = /^http:\/\//i.test(rawHttpFallback.trim()) ? rawHttpFallback.trim() : "";
   const titleKey = kind === "https"
     ? "blockedHttpsTitle"
     : kind === "cert"
@@ -1258,6 +1507,7 @@ function renderBlockedPage() {
         </div>
         <div class="blocked-actions">
           <button id="btnBlockedBack" type="button" class="btn btn-primary">${esc(t("blockedGoBack"))}</button>
+          ${kind === "cert" && httpFallbackUrl ? `<button id="btnBlockedHttpWifi" type="button" class="btn">${esc(t("blockedOpenHttpWifi"))}</button>` : ""}
           ${targetUrl ? `<button id="btnBlockedProceed" type="button" class="btn btn-danger">${esc(t("blockedProceedRisk"))}</button>` : ""}
         </div>
       </section>
@@ -1269,6 +1519,13 @@ function renderBlockedPage() {
     } else {
       send("Navigate", { input: "ferox://newtab" });
     }
+  });
+  document.getElementById("btnBlockedHttpWifi")?.addEventListener("click", () => {
+    send("BypassSecurityWarning", {
+      kind: "https",
+      url: httpFallbackUrl,
+      host: extractHost(httpFallbackUrl),
+    });
   });
   document.getElementById("btnBlockedProceed")?.addEventListener("click", () => {
     send("BypassSecurityWarning", {

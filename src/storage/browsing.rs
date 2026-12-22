@@ -555,6 +555,12 @@ impl Storage {
             .unwrap_or(0)
     }
 
+    pub fn delete_download(&self, id: u64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM downloads WHERE id = ?1", params![id as i64])?;
+        Ok(())
+    }
+
     pub fn clear_downloads(&self) -> Result<()> {
         self.conn.execute(
             "DELETE FROM downloads WHERE state NOT IN ('in_progress', 'paused', 'pending_confirm')",

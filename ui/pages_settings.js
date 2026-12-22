@@ -242,11 +242,14 @@ let lastSettingsMetaObj = null;
 let liveSettingsSnapshot = null;
 let liveSelectedTheme = "dark";
 let liveSelectedAccent = "cobalt";
+let liveSelectedWallpaper = "none";
 
 const IN_PLACE_SETTING_KEYS = new Set([
   "theme",
   "accent_color",
+  "newtab_wallpaper",
   "download_dir",
+  "ask_where_to_save",
   "sync_folder_path",
   "sidebar_collapsed",
   "active_workspace_id",
@@ -285,6 +288,7 @@ function patchSettingsInPlace(data, nextMetaObj, nextMetaSig) {
   liveSettingsSnapshot = nextS;
   liveSelectedTheme = nextS.theme === "light" ? "light" : "dark";
   liveSelectedAccent = nextS.accent_color || "cobalt";
+  liveSelectedWallpaper = nextS.newtab_wallpaper || "none";
 
   const themeSelect = document.getElementById("sTheme");
   if (themeSelect) themeSelect.value = liveSelectedTheme;
@@ -298,12 +302,19 @@ function patchSettingsInPlace(data, nextMetaObj, nextMetaSig) {
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-pressed", active ? "true" : "false");
   });
+  root.querySelectorAll("[data-wallpaper-pick]").forEach((btn) => {
+    const active = btn.dataset.wallpaperPick === liveSelectedWallpaper;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  });
   if (window.FEROX_APPLY_APPEARANCE) {
     window.FEROX_APPLY_APPEARANCE(nextS);
   }
 
   const dlDirEl = document.getElementById("sDownloadDir");
   if (dlDirEl) dlDirEl.textContent = nextS.download_dir || t("downloadDirDefault");
+  const askSaveEl = document.getElementById("sAskWhereToSave");
+  if (askSaveEl && typeof nextS.ask_where_to_save === "boolean") askSaveEl.checked = nextS.ask_where_to_save;
   const syncDirEl = document.getElementById("sSyncFolder");
   if (syncDirEl) syncDirEl.textContent = nextS.sync_folder_path || t("syncFolderEmpty");
   const syncLastEl = document.getElementById("sSyncLastAt");
@@ -356,6 +367,11 @@ function renderSettingsPage(data) {
   const restartRequired = Boolean(data.restart_required);
   liveSelectedTheme = s.theme === "light" ? "light" : "dark";
   liveSelectedAccent = s.accent_color || "cobalt";
+  liveSelectedWallpaper = s.newtab_wallpaper || "none";
+  const wallpapersCatalog = window.FEROX_WALLPAPERS || [];
+  const hasCustomWallpaper = s.newtab_wallpaper === "custom" && Boolean(s.newtab_wallpaper_file);
+  const memPresets = [512, 800, 1024, 1536, 2048, 4096];
+  const currentMemLimit = Number(s.memory_limit_mb || 0);
   let selectedDohMode = ["off", "default", "increased", "max"].includes(s.doh_mode) ? s.doh_mode : "default";
   const selectedDohProvider = s.doh_provider || "cloudflare";
   const dohCustomUrl = s.doh_custom_url || "";
@@ -614,6 +630,22 @@ function renderSettingsPage(data) {
                     `).join("")}
                   </div>
                 </div>
+                <div class="personalize-block">
+                  <div class="personalize-label">${esc(t("ntWallpaperTitle"))}</div>
+                  <div class="row-meta">${esc(t("ntWallpaperDesc"))}</div>
+                  <div class="wallpaper-grid">
+                    ${wallpapersCatalog.map((w) => `
+                      <button type="button" class="wallpaper-card ${liveSelectedWallpaper === w.id ? "active" : ""}" data-wallpaper-pick="${esc(w.id)}" aria-pressed="${liveSelectedWallpaper === w.id ? "true" : "false"}">
+                        <span class="wallpaper-thumb" style="background:${esc(liveSelectedTheme === "light" ? w.swatchLight : w.swatchDark)};" aria-hidden="true"></span>
+                        <span class="wallpaper-name">${esc(t(w.nameKey))}</span>
+                      </button>
+                    `).join("")}
+                  </div>
+                  <div class="wallpaper-custom-row">
+                    <button id="btnPickWallpaper" type="button" class="btn">${ICONS.image}<span>${esc(t("ntWallpaperCustomBtn"))}</span></button>
+                    ${hasCustomWallpaper ? `<span class="badge badge-ok">${esc(t("ntWallpaperCustomActive"))}</span><button id="btnClearWallpaper" type="button" class="btn">${esc(t("ntWallpaperClearBtn"))}</button>` : ""}
+                  </div>
+                </div>
               </div>
               <div class="row-item" data-setting-item>
                 <label for="sBmBar" class="row-title">${esc(t("bmBarLabel"))}</label>
@@ -637,6 +669,18 @@ function renderSettingsPage(data) {
               <div class="row-item" data-setting-item>
                 <div><label for="sSleep" class="row-title">${esc(t("sleepLabel"))}</label><div class="row-meta">${esc(t("sleepDesc"))}</div></div>
                 <input id="sSleep" type="number" min="0" max="240" class="text-input" value="${s.tab_sleep_minutes}" style="width:100px;" />
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sMemoryLimit" class="row-title">${esc(t("memLimitLabel"))}</label><div class="row-meta">${esc(t("memLimitDesc"))}</div></div>
+                <select id="sMemoryLimit" class="select-input">
+                  <option value="0" ${currentMemLimit === 0 ? "selected" : ""}>${esc(t("memLimitOffOpt"))}</option>
+                  ${memPresets.map((mb) => `<option value="${mb}" ${currentMemLimit === mb ? "selected" : ""}>${mb} MB</option>`).join("")}
+                  ${currentMemLimit > 0 && !memPresets.includes(currentMemLimit) ? `<option value="${currentMemLimit}" selected>${currentMemLimit} MB</option>` : ""}
+                </select>
+              </div>
+              <div class="row-item" data-setting-item>
+                <div><label for="sShowMemoryMeter" class="row-title">${esc(t("memShowMeterLabel"))}</label><div class="row-meta">${esc(t("memShowMeterDesc"))}</div></div>
+                <span class="switch"><input id="sShowMemoryMeter" type="checkbox" ${s.show_memory_meter !== false ? "checked" : ""}/><span class="slider"></span></span>
               </div>
               <div class="row-item" data-setting-item>
                 <div><label for="sAutoPip" class="row-title">${esc(t("autoPipLabel"))}</label><div class="row-meta">${esc(t("autoPipDesc"))}</div></div>
@@ -1236,11 +1280,14 @@ function renderSettingsPage(data) {
     language: document.getElementById("sLang").value,
     theme: liveSelectedTheme,
     accent_color: liveSelectedAccent,
+    newtab_wallpaper: liveSelectedWallpaper,
     search_engine: document.getElementById("sSearch").value,
     custom_search_url: document.getElementById("sCustomSearchUrl")?.value.trim() || "",
     home_url: document.getElementById("sHome").value.trim() || "ferox://newtab",
-    ask_where_to_save: document.getElementById("sAskWhereToSave")?.checked ?? false,
+    ask_where_to_save: document.getElementById("sAskWhereToSave")?.checked ?? true,
     tab_sleep_minutes: Math.max(0, Number(document.getElementById("sSleep").value) || 0),
+    memory_limit_mb: Math.max(0, Number(document.getElementById("sMemoryLimit")?.value) || 0),
+    show_memory_meter: document.getElementById("sShowMemoryMeter")?.checked ?? true,
     restore_session: document.getElementById("sRestore").checked,
     show_bookmarks_bar: document.getElementById("sBmBar").checked,
     auto_hide_top_bar: document.getElementById("sAutoHideTop").checked,
@@ -1288,11 +1335,24 @@ function renderSettingsPage(data) {
       btn.setAttribute("aria-pressed", active ? "true" : "false");
     });
   };
+  const syncWallpaperPickUi = () => {
+    root.querySelectorAll("[data-wallpaper-pick]").forEach((btn) => {
+      const active = btn.dataset.wallpaperPick === liveSelectedWallpaper;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+  };
   const applyAndPersistAppearance = () => {
     const base = liveSettingsSnapshot || s;
-    const appearanceOnly = { ...base, theme: liveSelectedTheme, accent_color: liveSelectedAccent };
+    const appearanceOnly = {
+      ...base,
+      theme: liveSelectedTheme,
+      accent_color: liveSelectedAccent,
+      newtab_wallpaper: liveSelectedWallpaper,
+    };
     base.theme = liveSelectedTheme;
     base.accent_color = liveSelectedAccent;
+    base.newtab_wallpaper = liveSelectedWallpaper;
     window.FEROX_APPLY_APPEARANCE(appearanceOnly);
     send("SaveSettings", { settings: appearanceOnly });
   };
@@ -1316,6 +1376,15 @@ function renderSettingsPage(data) {
       applyAndPersistAppearance();
     });
   });
+  root.querySelectorAll("[data-wallpaper-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      liveSelectedWallpaper = btn.dataset.wallpaperPick || "none";
+      syncWallpaperPickUi();
+      applyAndPersistAppearance();
+    });
+  });
+  document.getElementById("btnPickWallpaper")?.addEventListener("click", () => send("PickNewTabWallpaper"));
+  document.getElementById("btnClearWallpaper")?.addEventListener("click", () => send("ClearNewTabWallpaper"));
 
   document.getElementById("settingsForm").addEventListener("submit", (e) => {
     e.preventDefault();

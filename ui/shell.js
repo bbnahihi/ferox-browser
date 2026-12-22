@@ -66,6 +66,9 @@ const dom = {
   btnSplitView: el("btnSplitView"),
   btnScreenshot: el("btnScreenshot"),
   btnSidePanel: el("btnSidePanel"),
+  btnMemory: el("btnMemory"),
+  memoryIcon: el("memoryIcon"),
+  memoryText: el("memoryText"),
   btnShield: el("btnShield"),
   shieldIcon: el("shieldIcon"),
   shieldCount: el("shieldCount"),
@@ -142,6 +145,7 @@ function initStaticIcons() {
   dom.btnSplitView.innerHTML = ICONS.split;
   dom.btnScreenshot.innerHTML = ICONS.camera;
   dom.btnSidePanel.innerHTML = ICONS.panelRight;
+  if (dom.memoryIcon) dom.memoryIcon.innerHTML = ICONS.memory;
   dom.downloadsIcon.innerHTML = ICONS.download;
   dom.btnMenu.innerHTML = ICONS.menu;
   dom.btnFindPrev.innerHTML = ICONS.up;
@@ -496,6 +500,34 @@ function renderToolbar(s, langChanged) {
     shield.setAttribute("aria-label", shieldDesc);
   }
 
+  if (dom.btnMemory) {
+    const showMeter = s.settings?.show_memory_meter !== false;
+    dom.btnMemory.hidden = !showMeter;
+    const totalBytes = s.memory?.total_bytes || 0;
+    const usedMb = Math.round(totalBytes / 1048576);
+    const ramText = totalBytes <= 0
+      ? "-- MB"
+      : totalBytes >= 1073741824
+      ? `${(totalBytes / 1073741824).toFixed(2)} GB`
+      : `${usedMb} MB`;
+    if (dom.memoryText && dom.memoryText.textContent !== ramText) {
+      dom.memoryText.textContent = ramText;
+    }
+    const limitMb = Number(s.settings?.memory_limit_mb || 0);
+    const isHigh = limitMb > 0 && usedMb >= limitMb;
+    const isWarn = !isHigh && limitMb > 0 && usedMb >= limitMb * 0.8;
+    dom.btnMemory.classList.toggle("warn", isWarn);
+    dom.btnMemory.classList.toggle("high", isHigh);
+    const memTitle = t("memBtnTitle", {
+      ram: ramText,
+      limit: limitMb > 0 ? `${limitMb} MB` : t("memCeilingOff"),
+    });
+    if (dom.btnMemory.title !== memTitle) {
+      dom.btnMemory.title = memTitle;
+      dom.btnMemory.setAttribute("aria-label", memTitle);
+    }
+  }
+
   prevActiveTabId = active.id;
   prevWasLoading = isLoading;
   prevBookmarked = isBookmarked;
@@ -513,7 +545,9 @@ function renderToolbar(s, langChanged) {
     dom.btnMedia.setAttribute("aria-label", mediaLabel);
   }
 
-  const activeDlCount = cachedDownloads.filter((d) => d.state === "in_progress").length;
+  const activeDlCount = cachedDownloads.filter(
+    (d) => d.state === "in_progress" || d.state === "pending_confirm"
+  ).length;
   const badge = dom.dlBadge;
   badge.textContent = activeDlCount > 0 ? String(activeDlCount) : "";
   badge.classList.toggle("active", activeDlCount > 0);
@@ -868,6 +902,7 @@ dom.btnSplitView.addEventListener("click", (e) => {
 dom.btnScreenshot.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "screenshot", 256, 156));
 dom.btnSidePanel.addEventListener("click", () => send("ToggleSidePanel"));
 
+dom.btnMemory?.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "memory", 340, 390));
 dom.btnShield.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "adblock", 350, 410));
 dom.btnExtensionsDrawer.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "extensions", 350, 390));
 dom.btnMedia.addEventListener("click", (e) => openAnchoredPopup(e.currentTarget, "media", 380, 320));

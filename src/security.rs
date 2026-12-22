@@ -189,20 +189,35 @@ pub fn build_browser_security_args(settings: &BrowserSettings) -> String {
     args.join(" ")
 }
 
-fn is_local_or_private_host(host: &str) -> bool {
+pub fn is_local_or_private_host(host: &str) -> bool {
     let clean = host
         .trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
+        .trim_end_matches('.')
         .to_ascii_lowercase();
-    if clean.is_empty()
-        || clean == "localhost"
+    if clean.is_empty() {
+        return false;
+    }
+    if clean == "localhost"
         || clean == "::1"
         || clean.ends_with(".localhost")
         || clean.ends_with(".local")
+        || clean.ends_with(".localdomain")
         || clean.ends_with(".lan")
         || clean.ends_with(".internal")
+        || clean.ends_with(".home.arpa")
+        || clean.ends_with(".home")
+        || clean.ends_with(".arpa")
+        || clean.ends_with(".corp")
+        || clean.ends_with(".intranet")
+        || clean.ends_with(".router")
+        || clean.ends_with(".wifi")
+        || clean.ends_with(".hotspot")
     {
+        return true;
+    }
+    if !clean.contains('.') && !clean.contains(':') {
         return true;
     }
     if let Ok(ip) = clean.parse::<Ipv4Addr>() {
@@ -226,6 +241,60 @@ fn is_local_or_private_host(host: &str) -> bool {
     false
 }
 
+pub fn is_captive_portal_or_connectivity_host(host: &str) -> bool {
+    let clean = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if clean.is_empty() {
+        return false;
+    }
+    const CAPTIVE_HOSTS: &[&str] = &[
+        "msftconnecttest.com",
+        "msftncsi.com",
+        "connectivitycheck.gstatic.com",
+        "connectivitycheck.android.com",
+        "clients1.google.com",
+        "clients3.google.com",
+        "clients4.google.com",
+        "captive.apple.com",
+        "detectportal.firefox.com",
+        "detectportal.brave-http-only.com",
+        "networkcheck.kde.org",
+        "nmcheck.gnome.org",
+        "connectivity-check.ubuntu.com",
+        "neverssl.com",
+        "httpforever.com",
+        "routerlogin.net",
+        "routerlogin.com",
+        "tplinkwifi.net",
+        "tplinklogin.net",
+        "tplinkrepeater.net",
+        "tendawifi.com",
+        "mywifiext.net",
+        "mywifiext.com",
+        "miwifi.com",
+        "fritz.box",
+        "asusrouter.com",
+        "router.asus.com",
+        "linksyssmartwifi.com",
+        "orbilogin.com",
+        "orbilogin.net",
+        "dlinkrouter.local",
+        "setup.ubnt.com",
+        "securelogin.arubanetworks.com",
+        "securelogin.hpe.com",
+        "login.meraki.com",
+        "hotspot.ciscosystems.com",
+        "wifi.cisco.com",
+    ];
+    CAPTIVE_HOSTS
+        .iter()
+        .any(|&h| clean == h || clean.ends_with(&format!(".{}", h)))
+}
+
 pub fn should_upgrade_to_https(
     raw_url: &str,
     https_only: bool,
@@ -239,7 +308,10 @@ pub fn should_upgrade_to_https(
         return None;
     }
     let host = parsed.host_str()?.to_ascii_lowercase();
-    if is_local_or_private_host(&host) || exceptions.contains(&host) {
+    if is_local_or_private_host(&host)
+        || is_captive_portal_or_connectivity_host(&host)
+        || exceptions.contains(&host)
+    {
         return None;
     }
     let mut upgraded = parsed;
@@ -800,26 +872,149 @@ pub fn is_trusted_auth_or_payment_host(host: &str) -> bool {
     }
     const TRUSTED: &[&str] = &[
         "accounts.google.com",
+        "apis.google.com",
         "login.microsoftonline.com",
         "login.live.com",
+        "login.windows.net",
+        "account.microsoft.com",
         "appleid.apple.com",
+        "idmsa.apple.com",
         "github.com",
+        "gitlab.com",
+        "bitbucket.org",
         "facebook.com",
         "paypal.com",
         "checkout.stripe.com",
+        "billing.stripe.com",
         "discord.com",
         "x.com",
         "twitter.com",
         "linkedin.com",
         "auth0.com",
         "okta.com",
+        "oktapreview.com",
+        "onelogin.com",
+        "duosecurity.com",
+        "pingidentity.com",
+        "b2clogin.com",
+        "amazoncognito.com",
+        "clerk.accounts.dev",
+        "clerk.com",
+        "supabase.co",
+        "firebaseapp.com",
+        "workos.com",
+        "stytch.com",
+        "kinde.com",
+        "frontegg.com",
+        "descope.com",
+        "id.atlassian.com",
+        "login.salesforce.com",
+        "signin.aws.amazon.com",
+        "login.steampowered.com",
+        "steamcommunity.com",
+        "oauth.telegram.org",
+        "accounts.spotify.com",
+        "account.battle.net",
+        "accounts.nintendo.com",
+        "epicgames.com",
+        "sonyentertainmentnetwork.com",
+        "my.account.sony.com",
         "login.yahoo.com",
+        "login.yahoo.co.jp",
         "id.zalo.me",
+        "oauth.zaloapp.com",
         "twitch.tv",
+        "slack.com",
+        "accounts.snapchat.com",
+        "access.line.me",
+        "kakao.com",
+        "accounts.kakao.com",
+        "login.yandex.ru",
+        "id.vk.com",
+        "oauth.vk.com",
+        "accounts.shopify.com",
     ];
     TRUSTED
         .iter()
         .any(|&h| clean == h || clean.ends_with(&format!(".{}", h)))
+}
+
+/// Hosts that legitimately render federated login or anti-bot challenge iframes.
+pub fn is_auth_iframe_host(host: &str) -> bool {
+    let clean = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if clean.is_empty() {
+        return false;
+    }
+    const AUTH_IFRAME_HOSTS: &[&str] = &[
+        "accounts.google.com",
+        "login.microsoftonline.com",
+        "login.live.com",
+        "appleid.apple.com",
+        "idmsa.apple.com",
+        "auth0.com",
+        "okta.com",
+        "oktapreview.com",
+        "onelogin.com",
+        "duosecurity.com",
+        "b2clogin.com",
+        "amazoncognito.com",
+        "clerk.accounts.dev",
+        "clerk.com",
+        "firebaseapp.com",
+        "id.zalo.me",
+        "oauth.zaloapp.com",
+        "oauth.telegram.org",
+        "challenges.cloudflare.com",
+        "hcaptcha.com",
+        "recaptcha.net",
+    ];
+    AUTH_IFRAME_HOSTS
+        .iter()
+        .any(|&h| clean == h || clean.ends_with(&format!(".{}", h)))
+}
+
+/// Detects standard OAuth 2.0 / OIDC / SAML / SSO authorization endpoints.
+pub fn is_oauth_like_url(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let path = parsed.path().to_ascii_lowercase();
+    let query = parsed.query().unwrap_or("").to_ascii_lowercase();
+    let has_auth_path = [
+        "/oauth/",
+        "/oauth2/",
+        "/openid/",
+        "/saml/",
+        "/saml2/",
+        "/sso/",
+        "/__/auth/handler",
+        "/connect/authorize",
+        "/v1/authorize",
+        "/v2/authorize",
+        "/auth/login",
+        "/auth/realms/",
+        "/login/oauth",
+    ]
+    .iter()
+    .any(|p| path.contains(p))
+        || ["/oauth", "/oauth2", "/authorize", "/sso"]
+            .iter()
+            .any(|suffix| path.ends_with(suffix));
+    let has_oauth_query = [
+        "client_id=",
+        "redirect_uri=",
+        "response_type=",
+        "code_challenge=",
+        "samlrequest=",
+        "id_token_hint=",
+        "scope=openid",
+    ]
+    .iter()
+    .any(|q| query.contains(q));
+    has_auth_path || has_oauth_query
 }
 
 pub fn looks_like_ad_redirect_popup(target_url: &str) -> bool {
@@ -880,10 +1075,16 @@ pub fn evaluate_popup_policy(
         return PopupDecision::Block("unsolicited");
     }
     let lower_target = target_url.trim().to_ascii_lowercase();
-    if lower_target.is_empty()
-        || lower_target == "about:blank"
-        || lower_target.starts_with("javascript:")
-    {
+    let is_blank_target = lower_target.is_empty() || lower_target == "about:blank";
+    if lower_target.starts_with("javascript:") {
+        return PopupDecision::Block("blank_popup");
+    }
+    if is_blank_target {
+        // Many OAuth SDKs (Firebase, Google Sign-In, Auth0, Apple JS, MSAL) open a blank popup
+        // synchronously inside a user click handler and then assign popup.location.href asynchronously.
+        if has_window_features {
+            return PopupDecision::Allow;
+        }
         return PopupDecision::Block("blank_popup");
     }
     let same_origin = match (
@@ -899,7 +1100,10 @@ pub fn evaluate_popup_policy(
             && registrable_site_key(source_url) == registrable_site_key(target_url));
     if !same_site {
         let target_host = extract_host(target_url);
-        if is_trusted_auth_or_payment_host(&target_host) {
+        if is_trusted_auth_or_payment_host(&target_host)
+            || is_oauth_like_url(target_url)
+            || (!target_host.is_empty() && is_local_or_private_host(&target_host))
+        {
             return PopupDecision::Allow;
         }
         if has_window_features {
@@ -1810,16 +2014,81 @@ mod tests {
             evaluate_popup_policy(true, false, false, src, "https://other.org/", false, 0, 0, false, false),
             PopupDecision::Block("unsolicited")
         );
-        // Blank popup blocked
+        // Blank popup without window features blocked; user-initiated blank popup WITH features allowed for OAuth SDKs
         assert_eq!(
             evaluate_popup_policy(true, false, true, src, "about:blank", false, 0, 0, false, false),
             PopupDecision::Block("blank_popup")
+        );
+        assert_eq!(
+            evaluate_popup_policy(true, false, true, src, "about:blank", true, 0, 0, false, false),
+            PopupDecision::Allow
+        );
+        assert_eq!(
+            evaluate_popup_policy(true, false, false, src, "about:blank", true, 0, 0, false, false),
+            PopupDecision::Block("unsolicited")
         );
         // Cross-site popunder with window features blocked
         assert_eq!(
             evaluate_popup_policy(true, false, true, src, "https://other.org/", true, 0, 0, false, false),
             PopupDecision::Block("popunder_features")
         );
+        // Custom enterprise SSO / OAuth2 popup allowed with window features
+        assert_eq!(
+            evaluate_popup_policy(
+                true,
+                false,
+                true,
+                src,
+                "https://sso.company.org/oauth2/authorize?client_id=abc&response_type=code",
+                true,
+                0,
+                0,
+                false,
+                false
+            ),
+            PopupDecision::Allow
+        );
+        // Captive portal & local router URLs skip HTTPS-Only upgrade
+        let empty_exc = HashSet::new();
+        assert_eq!(
+            should_upgrade_to_https("http://www.msftconnecttest.com/redirect", true, &empty_exc),
+            None
+        );
+        assert_eq!(
+            should_upgrade_to_https("http://captive.apple.com/hotspot-detect.html", true, &empty_exc),
+            None
+        );
+        assert_eq!(
+            should_upgrade_to_https("http://connectivitycheck.gstatic.com/generate_204", true, &empty_exc),
+            None
+        );
+        assert_eq!(
+            should_upgrade_to_https("http://neverssl.com/", true, &empty_exc),
+            None
+        );
+        assert_eq!(
+            should_upgrade_to_https("http://router/", true, &empty_exc),
+            None
+        );
+        assert_eq!(
+            should_upgrade_to_https("http://tplinkwifi.net/", true, &empty_exc),
+            None
+        );
+        assert_eq!(
+            should_upgrade_to_https("http://example.com/", true, &empty_exc),
+            Some("https://example.com/".to_string())
+        );
+        // Empty host must never be treated as local/private (prevents adblock/popup bypass)
+        assert!(!is_local_or_private_host(""));
+        assert!(!is_local_or_private_host("   "));
+        // data:/blob: popups with windowFeatures must not bypass popup blocker
+        assert_eq!(
+            evaluate_popup_policy(true, false, true, src, "data:text/html,hi", true, 0, 0, false, false),
+            PopupDecision::Block("popunder_features")
+        );
+        // Blog/docs URLs mentioning oauth must not be misclassified as OAuth endpoints
+        assert!(!is_oauth_like_url("https://example.com/blog/oauth-tutorial"));
+        assert!(is_oauth_like_url("https://sso.company.org/oauth2/authorize?client_id=abc"));
         // Trusted OAuth/payment host allowed even with window features
         assert_eq!(
             evaluate_popup_policy(

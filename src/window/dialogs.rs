@@ -20,8 +20,9 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog, IShellItem,
-    SHCreateItemFromParsingName, ShellExecuteW, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
-    FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    SHCreateItemFromParsingName, SHGetKnownFolderPath, ShellExecuteW, FOLDERID_Downloads,
+    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS,
+    KF_FLAG_DEFAULT, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -87,6 +88,24 @@ pub(super) fn pick_save_file_dialog(
     }
 }
 
+pub fn default_downloads_dir() -> Option<PathBuf> {
+    unsafe {
+        if let Ok(pwstr) = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) {
+            let path_str = pwstr.to_string().ok();
+            CoTaskMemFree(Some(pwstr.0 as *const _));
+            if let Some(s) = path_str {
+                let p = PathBuf::from(s);
+                if p.is_dir() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    std::env::var_os("USERPROFILE")
+        .map(|u| PathBuf::from(u).join("Downloads"))
+        .filter(|p| p.is_dir())
+}
+
 pub fn pick_download_save_path(
     owner: Option<HWND>,
     title: &str,
@@ -100,16 +119,61 @@ pub fn pick_download_save_path(
         dialog
             .SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM)
             .ok()?;
+        let safe_name = if default_name.trim().is_empty() {
+            "download"
+        } else {
+            default_name.trim()
+        };
         let title_w = HSTRING::from(title);
-        let name_w = HSTRING::from(default_name);
+        let name_w = HSTRING::from(safe_name);
         dialog.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;
         dialog.SetFileName(PCWSTR(name_w.as_ptr())).ok()?;
-        if !initial_dir.trim().is_empty() {
-            let dir_w = HSTRING::from(initial_dir.trim());
+
+        // Keep extension filter strings alive until after dialog.Show() returns.
+        let ext_opt = std::path::Path::new(safe_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty() && e.len() <= 16 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .map(|e| e.to_ascii_lowercase());
+        let ext_w = ext_opt.as_deref().map(HSTRING::from);
+        let ext_spec_name = ext_opt.as_deref().map(|e| HSTRING::from(format!("{} (*.{})", e.to_ascii_uppercase(), e)));
+        let ext_spec_pat = ext_opt.as_deref().map(|e| HSTRING::from(format!("*.{}", e)));
+        if let (Some(ew), Some(sn), Some(sp)) = (&ext_w, &ext_spec_name, &ext_spec_pat) {
+            let _ = dialog.SetDefaultExtension(PCWSTR(ew.as_ptr()));
+            let filters = [
+                COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(sn.as_ptr()),
+                    pszSpec: PCWSTR(sp.as_ptr()),
+                },
+                COMDLG_FILTERSPEC {
+                    pszName: w!("All Files (*.*)"),
+                    pszSpec: w!("*.*"),
+                },
+            ];
+            let _ = dialog.SetFileTypes(&filters);
+            let _ = dialog.SetFileTypeIndex(1);
+        } else {
+            let filters = [COMDLG_FILTERSPEC {
+                pszName: w!("All Files (*.*)"),
+                pszSpec: w!("*.*"),
+            }];
+            let _ = dialog.SetFileTypes(&filters);
+        }
+
+        let target_dir = if !initial_dir.trim().is_empty()
+            && std::path::Path::new(initial_dir.trim()).is_dir()
+        {
+            Some(PathBuf::from(initial_dir.trim()))
+        } else {
+            default_downloads_dir()
+        };
+        if let Some(dir) = target_dir {
+            let dir_w = HSTRING::from(dir.to_string_lossy().as_ref());
             if let Ok(folder_item) =
                 SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(dir_w.as_ptr()), None)
             {
-                let _ = dialog.SetDefaultFolder(&folder_item);
+                // SetFolder ensures we open the configured Downloads directory rather than a stale MRU folder.
+                let _ = dialog.SetFolder(&folder_item);
             }
         }
         if dialog.Show(owner).is_err() {

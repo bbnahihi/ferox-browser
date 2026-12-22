@@ -25,6 +25,78 @@ const UI_FILES: &[(&str, &str)] = &[
 ];
 
 const STAMP_FILE: &str = ".ferox-ui-stamp";
+const MAX_CUSTOM_WALLPAPER_BYTES: u64 = 15 * 1024 * 1024;
+const VALID_CUSTOM_WALLPAPERS: &[&str] = &[
+    "user_wallpaper.png",
+    "user_wallpaper.jpg",
+    "user_wallpaper.jpeg",
+    "user_wallpaper.webp",
+];
+
+pub fn is_valid_custom_wallpaper_name(name: &str) -> bool {
+    VALID_CUSTOM_WALLPAPERS.contains(&name)
+}
+
+pub fn sync_custom_wallpaper_to_ui(data_dir: &Path, ui_dir: &Path, file_name: &str) {
+    if !is_valid_custom_wallpaper_name(file_name) {
+        return;
+    }
+    let src = data_dir.join("wallpapers").join(file_name);
+    let dst = ui_dir.join(file_name);
+    let Ok(src_meta) = std::fs::metadata(&src) else {
+        return;
+    };
+    let needs_copy = match std::fs::metadata(&dst) {
+        Ok(dst_meta) => {
+            dst_meta.len() != src_meta.len()
+                || dst_meta.modified().ok() != src_meta.modified().ok()
+        }
+        Err(_) => true,
+    };
+    if needs_copy {
+        let _ = std::fs::copy(&src, &dst);
+    }
+}
+
+pub fn install_custom_wallpaper(
+    src: &Path,
+    data_dir: &Path,
+    ui_dir: &Path,
+) -> Result<String, String> {
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let dest_name = match ext.as_str() {
+        "png" => "user_wallpaper.png",
+        "jpg" => "user_wallpaper.jpg",
+        "jpeg" => "user_wallpaper.jpeg",
+        "webp" => "user_wallpaper.webp",
+        _ => return Err("Unsupported image format (use PNG, JPG, or WebP)".to_string()),
+    };
+    let meta = std::fs::metadata(src).map_err(|e| format!("Failed to read image: {}", e))?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err("Selected file is not a valid image".to_string());
+    }
+    if meta.len() > MAX_CUSTOM_WALLPAPER_BYTES {
+        return Err("Wallpaper image exceeds 15 MB limit".to_string());
+    }
+
+    let wp_dir = data_dir.join("wallpapers");
+    std::fs::create_dir_all(&wp_dir).map_err(|e| format!("Failed to create folder: {}", e))?;
+    for old_name in VALID_CUSTOM_WALLPAPERS {
+        let _ = std::fs::remove_file(wp_dir.join(old_name));
+        let _ = std::fs::remove_file(ui_dir.join(old_name));
+    }
+
+    let stored_path = wp_dir.join(dest_name);
+    std::fs::copy(src, &stored_path).map_err(|e| format!("Failed to save wallpaper: {}", e))?;
+    let ui_path = ui_dir.join(dest_name);
+    std::fs::copy(&stored_path, &ui_path)
+        .map_err(|e| format!("Failed to stage wallpaper: {}", e))?;
+    Ok(dest_name.to_string())
+}
 
 fn compute_ui_stamp() -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -71,7 +143,9 @@ pub fn ensure_ui_dir(data_dir: &Path) -> std::io::Result<PathBuf> {
         for entry in entries.flatten() {
             let file_name = entry.file_name();
             let name = file_name.to_string_lossy();
-            let is_known = name == STAMP_FILE || UI_FILES.iter().any(|(f, _)| *f == name.as_ref());
+            let is_known = name == STAMP_FILE
+                || is_valid_custom_wallpaper_name(name.as_ref())
+                || UI_FILES.iter().any(|(f, _)| *f == name.as_ref());
             if !is_known {
                 let path = entry.path();
                 if path.is_dir() {
@@ -107,10 +181,17 @@ mod tests {
         std::fs::remove_file(ui_dir.join("shell.html")).unwrap();
         std::fs::write(ui_dir.join("chrome.html"), "<p>stale</p>").unwrap();
         std::fs::write(ui_dir.join("sidebar.js"), "console.log('stale')").unwrap();
+        std::fs::write(ui_dir.join("user_wallpaper.png"), "pngbytes").unwrap();
         ensure_ui_dir(&temp_root).unwrap();
         assert!(ui_dir.join("shell.html").exists());
         assert!(!ui_dir.join("chrome.html").exists());
         assert!(!ui_dir.join("sidebar.js").exists());
+        assert!(ui_dir.join("user_wallpaper.png").exists());
+
+        assert!(is_valid_custom_wallpaper_name("user_wallpaper.png"));
+        assert!(is_valid_custom_wallpaper_name("user_wallpaper.webp"));
+        assert!(!is_valid_custom_wallpaper_name("../user_wallpaper.png"));
+        assert!(!is_valid_custom_wallpaper_name("user_wallpaper.svg"));
 
         let _ = std::fs::remove_dir_all(&temp_root);
     }

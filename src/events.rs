@@ -237,6 +237,19 @@ pub enum AppEvent {
         nonce: u64,
         controller: ICoreWebView2Controller,
     },
+    AuthPopupCreated {
+        popup_id: u64,
+        hwnd: HWND,
+        controller: ICoreWebView2Controller,
+    },
+    AuthPopupResized {
+        popup_id: u64,
+        width: i32,
+        height: i32,
+    },
+    AuthPopupClosed {
+        popup_id: u64,
+    },
     OpenGlance {
         url: String,
     },

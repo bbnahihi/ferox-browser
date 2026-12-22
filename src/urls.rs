@@ -151,12 +151,25 @@ pub fn internal_page_name(display_url: &str) -> Option<String> {
 }
 
 pub fn build_blocked_url(kind: &str, target_url: &str, reason: &str, issuer: &str) -> String {
+    build_blocked_url_with_fallback(kind, target_url, reason, issuer, "")
+}
+
+pub fn build_blocked_url_with_fallback(
+    kind: &str,
+    target_url: &str,
+    reason: &str,
+    issuer: &str,
+    http_url: &str,
+) -> String {
     let mut ser = url::form_urlencoded::Serializer::new(String::new());
     ser.append_pair("kind", kind);
     ser.append_pair("url", target_url);
     ser.append_pair("reason", reason);
     if !issuer.is_empty() {
         ser.append_pair("issuer", issuer);
+    }
+    if !http_url.is_empty() {
+        ser.append_pair("http_url", http_url);
     }
     format!("ferox://blocked?{}", ser.finish())
 }

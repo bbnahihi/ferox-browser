@@ -16,6 +16,10 @@ const SYNC_FILENAME: &str = "ferox-sync-v1.feroxsync";
 const SYNC_SCHEMA_VERSION: u32 = 1;
 const TOMBSTONE_RETENTION_SECS: i64 = 90 * 86_400;
 
+fn default_true_sync() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncBookmark {
     pub title: String,
@@ -58,6 +62,12 @@ pub struct PortableSettings {
     pub autofill_enabled: bool,
     pub password_autosave_enabled: bool,
     pub auto_update_app: bool,
+    #[serde(default)]
+    pub memory_limit_mb: u32,
+    #[serde(default = "default_true_sync")]
+    pub show_memory_meter: bool,
+    #[serde(default)]
+    pub newtab_wallpaper: String,
 }
 
 impl From<&BrowserSettings> for PortableSettings {
@@ -93,6 +103,13 @@ impl From<&BrowserSettings> for PortableSettings {
             autofill_enabled: s.autofill_enabled,
             password_autosave_enabled: s.password_autosave_enabled,
             auto_update_app: s.auto_update_app,
+            memory_limit_mb: s.memory_limit_mb,
+            show_memory_meter: s.show_memory_meter,
+            newtab_wallpaper: if s.newtab_wallpaper == "custom" {
+                "none".to_string()
+            } else {
+                s.newtab_wallpaper.clone()
+            },
         }
     }
 }
@@ -154,6 +171,11 @@ impl PortableSettings {
         dst.autofill_enabled = self.autofill_enabled;
         dst.password_autosave_enabled = self.password_autosave_enabled;
         dst.auto_update_app = self.auto_update_app;
+        dst.memory_limit_mb = self.memory_limit_mb;
+        dst.show_memory_meter = self.show_memory_meter;
+        if !self.newtab_wallpaper.is_empty() && self.newtab_wallpaper != "custom" {
+            dst.newtab_wallpaper = self.newtab_wallpaper.clone();
+        }
     }
 }
 

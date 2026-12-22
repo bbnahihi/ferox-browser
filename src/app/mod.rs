@@ -27,7 +27,7 @@ use crate::adblock_engine::AdblockEngine;
 use crate::events::{BgEvent, BgEventSender, EventSender, ExtensionRuntime};
 use crate::importer::DetectedBrowser;
 use crate::ipc::{
-    BookmarkItem, BrowserSettings, DownloadItem, ExtensionInfo, OmniboxSuggestion,
+    BookmarkItem, BrowserSettings, DownloadItem, ExtensionInfo, MemorySnapshot, OmniboxSuggestion,
     UpdateStatusInfo, WebPanelItem, WorkspaceInfo,
 };
 use crate::security::generate_session_seed;
@@ -38,9 +38,9 @@ use crate::util::{DEFAULT_WORKSPACE_ID, VIRTUAL_HOST};
 use crate::webview::{
     apply_tracking_prevention, attach_accelerator_handler, attach_internal_message_handler,
     attach_shell_identity_probe, build_fallback_browser_identity, configure_chrome_webview_settings,
-    configure_virtual_host, create_controller_sync, get_browser_version, get_profile7, navigate,
-    refresh_extensions, set_memory_target_low, AdblockEventRefs, BrowserIdentity,
-    RuntimeSecurityState,
+    configure_virtual_host, create_controller_sync, get_browser_version, get_profile7,
+    measure_browser_memory, navigate, refresh_extensions, set_memory_target_low, AdblockEventRefs,
+    BrowserIdentity, RuntimeSecurityState,
 };
 use crate::window::BrowserWindow;
 
@@ -121,6 +121,7 @@ pub struct BrowserApp {
     pub(super) downloads: Vec<DownloadItem>,
     pub(super) private_download_ids: std::collections::HashSet<u64>,
     pub(super) download_ops: HashMap<u64, ICoreWebView2DownloadOperation>,
+    pub(super) auth_popups: HashMap<u64, (windows::Win32::Foundation::HWND, ICoreWebView2Controller)>,
 
     pub(super) extensions_runtime: Vec<ExtensionRuntime>,
     pub(super) extensions_meta: HashMap<String, ExtensionMeta>,
@@ -208,6 +209,8 @@ pub struct BrowserApp {
     pub(super) is_secondary_window: bool,
     pub(super) start_private: bool,
     pub(super) closing_started: bool,
+    pub(super) memory_snapshot: MemorySnapshot,
+    pub(super) last_mem_ceiling_sleep_at: Option<Instant>,
 }
 
 impl BrowserApp {
@@ -228,7 +231,15 @@ impl BrowserApp {
         is_secondary_window: bool,
         start_private: bool,
     ) -> Result<Self, String> {
-        let downloads = storage.list_downloads();
+        let mut downloads = storage.list_downloads();
+        // Persisted active/paused/pending downloads have no live COM operation after restart.
+        for d in &mut downloads {
+            if matches!(d.state.as_str(), "in_progress" | "paused" | "pending_confirm") {
+                d.state = "interrupted".to_string();
+                d.can_resume = false;
+                let _ = storage.upsert_download(d);
+            }
+        }
         let max_dl_id = downloads
             .iter()
             .map(|d| d.id)
@@ -272,6 +283,13 @@ impl BrowserApp {
         let browser_identity = build_fallback_browser_identity(browser_version.as_deref());
 
         let (shell_ctrl, shell_wv) = create_controller_sync(&env, window.hwnd_shell, false, None)?;
+        if settings.newtab_wallpaper == "custom" && !settings.newtab_wallpaper_file.is_empty() {
+            crate::ui_assets::sync_custom_wallpaper_to_ui(
+                &data_dir,
+                &ui_dir,
+                &settings.newtab_wallpaper_file,
+            );
+        }
         configure_virtual_host(&shell_wv, &ui_dir);
         attach_accelerator_handler(&shell_ctrl, tx.clone(), None);
         attach_internal_message_handler(&shell_wv, tx.clone(), "shell");
@@ -305,6 +323,7 @@ impl BrowserApp {
         let top_chrome_overlay = FloatingOverlayState::new(!settings.auto_hide_top_bar);
         let adblock_enabled_flag = Arc::new(AtomicBool::new(settings.adblock_enabled));
         let adblock_event_pending = Arc::new(AtomicBool::new(false));
+        let memory_snapshot = measure_browser_memory(&env);
 
         let mut app = Self {
             data_dir,
@@ -342,6 +361,7 @@ impl BrowserApp {
             downloads,
             private_download_ids: std::collections::HashSet::new(),
             download_ops: HashMap::new(),
+            auth_popups: HashMap::new(),
             extensions_runtime: Vec::new(),
             extensions_meta,
             extensions_cache: Vec::new(),
@@ -427,6 +447,8 @@ impl BrowserApp {
             is_secondary_window,
             start_private,
             closing_started: false,
+            memory_snapshot,
+            last_mem_ceiling_sleep_at: None,
         };
 
         app.update_layout();

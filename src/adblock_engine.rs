@@ -447,6 +447,12 @@ impl AdblockEngine {
         {
             return None;
         }
+        let host = extract_host(url);
+        if crate::security::is_local_or_private_host(&host)
+            || crate::security::is_captive_portal_or_connectivity_host(&host)
+        {
+            return None;
+        }
         let req = Request::new(url, url, "document", "get").ok()?;
         let res = self.threat_engine.check_network_request(&req);
         if res.should_block() {

@@ -50,7 +50,8 @@ use webview2_com::{
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
     ScriptDialogOpeningEventHandler, ServerCertificateErrorDetectedEventHandler,
     SourceChangedEventHandler, StateChangedEventHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler, ZoomFactorChangedEventHandler,
+    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
+    ZoomFactorChangedEventHandler,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -62,16 +63,19 @@ use windows_core::{w, HSTRING, Interface, PCWSTR, PWSTR};
 
 use super::extensions_privacy::{apply_autofill_settings, url_origin};
 use super::{
-    apply_de_edge_settings, close_controller, configure_chrome_webview_settings,
-    create_controller_raw, execute_script, get_source_url, get_title, set_controller_bounds,
-    set_controller_visible, RuntimeSecurityState,
+    apply_browser_identity, apply_de_edge_settings, close_controller,
+    configure_chrome_webview_settings, create_controller_raw, execute_script, get_source_url,
+    get_title, set_controller_bounds, set_controller_visible, BrowserIdentity, RuntimeSecurityState,
 };
+use super::extensions_privacy::add_document_created_script_fire_and_forget;
 use crate::adblock_engine::AdblockEngine;
 use crate::events::{AppEvent, EventSender, PageContextAction};
 use crate::security::{
-    assess_download_risk, evaluate_popup_policy, registrable_site_key, should_upgrade_to_https,
-    PopupDecision,
+    assess_download_risk, build_webview_cloak_script, evaluate_popup_policy, is_auth_iframe_host,
+    is_captive_portal_or_connectivity_host, is_local_or_private_host, is_oauth_like_url,
+    registrable_site_key, should_upgrade_to_https, PopupDecision,
 };
+use crate::window::{create_auth_popup_hwnd, destroy_auth_popup_hwnd, set_auth_popup_title};
 use crate::shortcuts::is_browser_shortcut;
 use crate::urls::{looks_like_url, map_browser_internal_scheme, search_engine_label};
 use crate::util::{
@@ -128,8 +132,11 @@ pub struct TabEventContext {
     pub tab_id: u64,
     pub is_private: bool,
     pub profile_name: Option<String>,
+    pub hwnd_main: HWND,
     pub hwnd_miniplayer_content: HWND,
     pub miniplayer_pending: Arc<Mutex<Option<(u64, u64)>>>,
+    pub browser_identity: BrowserIdentity,
+    pub internal_sym_key: Arc<str>,
     pub adblock: AdblockEventRefs,
     pub security_state: Arc<RwLock<RuntimeSecurityState>>,
     pub bridge_token: Arc<str>,
@@ -520,11 +527,22 @@ fn attach_adblock_handlers(
                 return Ok(());
             }
 
+            let src_host = extract_host(&source_url);
+            let req_host = extract_host(&uri);
+            // Never block Wi-Fi captive portal / local router resources (guard non-empty hosts).
+            if (!src_host.is_empty()
+                && (is_local_or_private_host(&src_host)
+                    || is_captive_portal_or_connectivity_host(&src_host)))
+                || (!req_host.is_empty()
+                    && (is_local_or_private_host(&req_host)
+                        || is_captive_portal_or_connectivity_host(&req_host)))
+            {
+                return Ok(());
+            }
+
             if gpc_req.load(Ordering::Relaxed) {
                 let skip_gpc = {
                     let guard = ab_req.read().unwrap_or_else(|e| e.into_inner());
-                    let src_host = extract_host(&source_url);
-                    let req_host = extract_host(&uri);
                     (!src_host.is_empty() && guard.is_host_whitelisted(&src_host))
                         || (!req_host.is_empty() && guard.is_host_whitelisted(&req_host))
                 };
@@ -543,7 +561,7 @@ fn attach_adblock_handlers(
 
             let res_type = if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
                 // Allow top-level navigations (including cross-host transitions and redirects before
-                // webview.Source() commits), but check third-party ad iframes as subdocument.
+                // webview.Source() commits), as well as federated login / anti-bot iframes.
                 let is_top_nav = if tab_id == 0 {
                     aux_top_nav.as_ref().is_some_and(|store| {
                         let last = store.read().unwrap_or_else(|e| e.into_inner());
@@ -555,11 +573,9 @@ fn attach_adblock_handlers(
                         .get(&tab_id)
                         .is_some_and(|last| urls_match_top_nav(&uri, last.as_str()))
                 };
-                if is_top_nav {
+                if is_top_nav || is_auth_iframe_host(&req_host) {
                     return Ok(());
                 }
-                let src_host = extract_host(&source_url);
-                let req_host = extract_host(&uri);
                 if source_url.is_empty()
                     || src_host.is_empty()
                     || req_host.is_empty()
@@ -1186,6 +1202,21 @@ unsafe fn should_allow_new_window(
     }
 }
 
+static NEXT_AUTH_POPUP_ID: AtomicU64 = AtomicU64::new(1);
+
+fn format_auth_popup_title(url: &str, page_title: &str) -> String {
+    let host = extract_host(url);
+    let clean_title = page_title.trim();
+    match (host.is_empty(), clean_title.is_empty()) {
+        (true, true) => "Sign in — Ferox Browser".to_string(),
+        (false, true) => format!("{} — Ferox Browser", host),
+        (true, false) => format!("{} — Ferox Browser", clean_title),
+        // Always put host first so narrow popups never truncate the authentic domain.
+        (false, false) => format!("{} — {}", host, clean_title),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 unsafe fn attach_new_window_handler(
     webview: &ICoreWebView2,
     env: &ICoreWebView2Environment,
@@ -1193,6 +1224,7 @@ unsafe fn attach_new_window_handler(
 ) {
     let tab_id = ctx.tab_id;
     let is_private = ctx.is_private;
+    let hwnd_main = ctx.hwnd_main;
     let hwnd_miniplayer_content = ctx.hwnd_miniplayer_content;
     let tx_nw = ctx.tx.clone();
     let env_nw = env.clone();
@@ -1200,13 +1232,18 @@ unsafe fn attach_new_window_handler(
     let profile_nw = ctx.profile_name.clone();
     let sec_nw = ctx.security_state.clone();
     let ab_nw = ctx.adblock.clone();
+    let identity_nw = ctx.browser_identity.clone();
+    let sym_key_nw = Arc::clone(&ctx.internal_sym_key);
     let recent_nw: Arc<Mutex<VecDeque<Instant>>> = Arc::new(Mutex::new(VecDeque::new()));
     let nw_handler = NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
         if let Some(a) = args {
             let mut pw = PWSTR::null();
             if a.Uri(&mut pw).is_ok() {
                 let uri = take_pwstr(pw);
-                let pending_nonce = if uri.is_empty() || uri.starts_with("about:blank") {
+                let lower_uri = uri.trim().to_ascii_lowercase();
+                let is_blank_target = lower_uri.is_empty() || lower_uri.starts_with("about:blank");
+
+                let pending_nonce = if is_blank_target {
                     let mut guard = pending_nw.lock().unwrap_or_else(|e| e.into_inner());
                     match *guard {
                         Some((pending_tab, nonce)) if pending_tab == tab_id => {
@@ -1282,6 +1319,262 @@ unsafe fn attach_new_window_handler(
                     &tx_nw,
                 ) {
                     return Ok(());
+                }
+
+                let mut user_init = windows_core::BOOL(1);
+                let _ = a.IsUserInitiated(&mut user_init);
+                let (has_window_features, feat_w, feat_h) = if let Ok(wf) = a.WindowFeatures() {
+                    let mut has_size = windows_core::BOOL(0);
+                    let mut has_pos = windows_core::BOOL(0);
+                    let mut show_toolbar = windows_core::BOOL(1);
+                    let mut w_val = 0u32;
+                    let mut h_val = 0u32;
+                    let _ = wf.HasSize(&mut has_size);
+                    let _ = wf.HasPosition(&mut has_pos);
+                    let _ = wf.ShouldDisplayToolbar(&mut show_toolbar);
+                    let _ = wf.Width(&mut w_val);
+                    let _ = wf.Height(&mut h_val);
+                    let has_feat =
+                        has_size.as_bool() || has_pos.as_bool() || !show_toolbar.as_bool();
+                    let w_opt = (has_size.as_bool() && w_val > 0).then_some(w_val as i32);
+                    let h_opt = (has_size.as_bool() && h_val > 0).then_some(h_val as i32);
+                    (has_feat, w_opt, h_opt)
+                } else {
+                    (false, None, None)
+                };
+
+                // Open real owned WebView2 popup windows for OAuth/SSO/window.open popups so
+                // window.opener, window.opener.postMessage(), and window.close() work natively.
+                let open_as_real_popup = user_init.as_bool()
+                    && (is_blank_target || has_window_features || is_oauth_like_url(&uri));
+                if open_as_real_popup {
+                    let popup_id = NEXT_AUTH_POPUP_ID.fetch_add(1, Ordering::Relaxed);
+                    let init_title = format_auth_popup_title(&uri, "");
+                    if let Some(popup_hwnd) = create_auth_popup_hwnd(
+                        hwnd_main,
+                        popup_id,
+                        feat_w,
+                        feat_h,
+                        &init_title,
+                        tx_nw.clone(),
+                    ) {
+                        let deferral = a.GetDeferral()?;
+                        let args_c = a.clone();
+                        let deferral_c = deferral.clone();
+                        let tx_c = tx_nw.clone();
+                        let env_c = env_nw.clone();
+                        let ab_c = ab_nw.clone();
+                        let sec_c = Arc::clone(&sec_nw);
+                        let id_c = identity_nw.clone();
+                        let sk_c = Arc::clone(&sym_key_nw);
+                        let handler = CreateCoreWebView2ControllerCompletedHandler::create(
+                            Box::new(move |res, ctrl_opt| {
+                                if res.is_ok() {
+                                    if let Some(ctrl) = ctrl_opt {
+                                        if let Ok(wv) = ctrl.CoreWebView2() {
+                                            apply_browser_identity(&wv, &id_c);
+                                            let cloak = build_webview_cloak_script(&sk_c);
+                                            add_document_created_script_fire_and_forget(&wv, &cloak);
+                                            attach_accelerator_handler(&ctrl, tx_c.clone(), None);
+                                            attach_adblock_handlers(
+                                                0,
+                                                is_private,
+                                                &wv,
+                                                &env_c,
+                                                &ab_c,
+                                                &sec_c,
+                                                tx_c.clone(),
+                                            );
+                                            // Prevent untrusted popup content from navigating to internal ferox.app UI or known threats.
+                                            let ab_ns_popup = ab_c.adblock.clone();
+                                            let sec_ns_popup = Arc::clone(&sec_c);
+                                            let ns_popup = NavigationStartingEventHandler::create(
+                                                Box::new(move |_, ns_args| {
+                                                    if let Some(na) = ns_args {
+                                                        let mut u_pw = PWSTR::null();
+                                                        if na.Uri(&mut u_pw).is_ok() {
+                                                            let u = take_pwstr(u_pw);
+                                                            if is_virtual_host_url(&u) {
+                                                                let _ = na.SetCancel(true);
+                                                                return Ok(());
+                                                            }
+                                                            let host = extract_host(&u);
+                                                            let check_threat = {
+                                                                let sec = sec_ns_popup
+                                                                    .read()
+                                                                    .unwrap_or_else(|e| e.into_inner());
+                                                                sec.phishing_protection
+                                                                    && !sec
+                                                                        .threat_bypass_hosts
+                                                                        .contains(&host)
+                                                            };
+                                                            if check_threat
+                                                                && ab_ns_popup
+                                                                    .read()
+                                                                    .unwrap_or_else(|e| e.into_inner())
+                                                                    .check_navigation_threat(&u)
+                                                                    .is_some()
+                                                            {
+                                                                let _ = na.SetCancel(true);
+                                                            }
+                                                        }
+                                                    }
+                                                    Ok(())
+                                                }),
+                                            );
+                                            let mut t_ns = 0i64;
+                                            let _ = wv.add_NavigationStarting(&ns_popup, &mut t_ns);
+
+                                            // Guard nested window.open() inside auth popups so WebView2 never spawns unmanaged popups.
+                                            let tx_nested = tx_c.clone();
+                                            let ab_nested = ab_c.clone();
+                                            let sec_nested = Arc::clone(&sec_c);
+                                            let recent_nested: Arc<Mutex<VecDeque<Instant>>> =
+                                                Arc::new(Mutex::new(VecDeque::new()));
+                                            let nw_nested = NewWindowRequestedEventHandler::create(
+                                                Box::new(move |s, na| {
+                                                    if let Some(a2) = na {
+                                                        let mut u_pw = PWSTR::null();
+                                                        if a2.Uri(&mut u_pw).is_ok() {
+                                                            let u = take_pwstr(u_pw);
+                                                            let src = s
+                                                                .as_ref()
+                                                                .map(get_source_url)
+                                                                .unwrap_or_default();
+                                                            if should_allow_new_window(
+                                                                tab_id,
+                                                                is_private,
+                                                                &a2,
+                                                                &u,
+                                                                &src,
+                                                                &ab_nested,
+                                                                &sec_nested,
+                                                                &recent_nested,
+                                                                &tx_nested,
+                                                            ) {
+                                                                let _ = a2.SetHandled(true);
+                                                                tx_nested.emit(
+                                                                    AppEvent::OpenUrlInNewTab {
+                                                                        url: u,
+                                                                        from_tab_id: tab_id,
+                                                                    },
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                    Ok(())
+                                                }),
+                                            );
+                                            let mut t_nw2 = 0i64;
+                                            let _ = wv.add_NewWindowRequested(&nw_nested, &mut t_nw2);
+
+                                            // Deny sensitive device permissions inside transient auth popups.
+                                            let perm_popup = PermissionRequestedEventHandler::create(
+                                                Box::new(|_, pa| {
+                                                    if let Some(a2) = pa {
+                                                        let _ = a2.SetState(
+                                                            COREWEBVIEW2_PERMISSION_STATE_DENY,
+                                                        );
+                                                    }
+                                                    Ok(())
+                                                }),
+                                            );
+                                            let mut t_perm = 0i64;
+                                            let _ = wv.add_PermissionRequested(&perm_popup, &mut t_perm);
+
+                                            // Update titlebar continuously with real host so users can spot phishing.
+                                            let sc_popup = SourceChangedEventHandler::create(
+                                                Box::new(move |s, _| {
+                                                    if let Some(w) = s {
+                                                        let t = format_auth_popup_title(
+                                                            &get_source_url(&w),
+                                                            &get_title(&w),
+                                                        );
+                                                        set_auth_popup_title(popup_hwnd, &t);
+                                                    }
+                                                    Ok(())
+                                                }),
+                                            );
+                                            let mut t_sc = 0i64;
+                                            let _ = wv.add_SourceChanged(&sc_popup, &mut t_sc);
+
+                                            let tc_popup = DocumentTitleChangedEventHandler::create(
+                                                Box::new(move |s, _| {
+                                                    if let Some(w) = s {
+                                                        let t = format_auth_popup_title(
+                                                            &get_source_url(&w),
+                                                            &get_title(&w),
+                                                        );
+                                                        set_auth_popup_title(popup_hwnd, &t);
+                                                    }
+                                                    Ok(())
+                                                }),
+                                            );
+                                            let mut t_tc = 0i64;
+                                            let _ =
+                                                wv.add_DocumentTitleChanged(&tc_popup, &mut t_tc);
+
+                                            let wcr_popup = WindowCloseRequestedEventHandler::create(
+                                                Box::new(move |_, _| {
+                                                    destroy_auth_popup_hwnd(popup_hwnd);
+                                                    Ok(())
+                                                }),
+                                            );
+                                            let mut t_wcr = 0i64;
+                                            let _ =
+                                                wv.add_WindowCloseRequested(&wcr_popup, &mut t_wcr);
+
+                                            attach_popup_download_handler(
+                                                &wv,
+                                                is_private,
+                                                Arc::clone(&sec_c),
+                                                tx_c.clone(),
+                                            );
+
+                                            let mut rc = RECT::default();
+                                            let _ = GetClientRect(popup_hwnd, &mut rc);
+                                            set_controller_bounds(
+                                                &ctrl,
+                                                (rc.right - rc.left).max(120),
+                                                (rc.bottom - rc.top).max(80),
+                                            );
+                                            set_controller_visible(&ctrl, true);
+                                            let _ = args_c.SetNewWindow(&wv);
+                                            tx_c.emit(AppEvent::AuthPopupCreated {
+                                                popup_id,
+                                                hwnd: popup_hwnd,
+                                                controller: ctrl,
+                                            });
+                                        } else {
+                                            close_controller(ctrl);
+                                            destroy_auth_popup_hwnd(popup_hwnd);
+                                        }
+                                    } else {
+                                        destroy_auth_popup_hwnd(popup_hwnd);
+                                    }
+                                } else {
+                                    destroy_auth_popup_hwnd(popup_hwnd);
+                                }
+                                let _ = args_c.SetHandled(true);
+                                let _ = deferral_c.Complete();
+                                Ok(())
+                            }),
+                        );
+                        if create_controller_raw(
+                            &env_nw,
+                            popup_hwnd,
+                            is_private,
+                            profile_nw.as_deref(),
+                            &handler,
+                        )
+                        .is_err()
+                        {
+                            destroy_auth_popup_hwnd(popup_hwnd);
+                            let _ = a.SetHandled(true);
+                            let _ = deferral.Complete();
+                        }
+                        return Ok(());
+                    }
                 }
 
                 let _ = a.SetHandled(true);
@@ -2048,13 +2341,33 @@ pub fn attach_download_operation_handlers(
     (dl_id, total)
 }
 
+unsafe fn attach_popup_download_handler(
+    webview: &ICoreWebView2,
+    is_private: bool,
+    sec_dl: Arc<RwLock<RuntimeSecurityState>>,
+    tx_dl: EventSender,
+) {
+    attach_download_handler_inner(webview, is_private, sec_dl, tx_dl);
+}
+
 unsafe fn attach_download_handler(webview: &ICoreWebView2, ctx: &TabEventContext) {
+    attach_download_handler_inner(
+        webview,
+        ctx.is_private,
+        Arc::clone(&ctx.security_state),
+        ctx.tx.clone(),
+    );
+}
+
+unsafe fn attach_download_handler_inner(
+    webview: &ICoreWebView2,
+    is_private: bool,
+    sec_dl: Arc<RwLock<RuntimeSecurityState>>,
+    tx_dl: EventSender,
+) {
     let Ok(wv4) = webview.cast::<ICoreWebView2_4>() else {
         return;
     };
-    let tx_dl = ctx.tx.clone();
-    let is_private = ctx.is_private;
-    let sec_dl = Arc::clone(&ctx.security_state);
     let dl_handler = DownloadStartingEventHandler::create(Box::new(move |_, args| {
         let Some(a) = args else { return Ok(()) };
         let _ = a.SetHandled(true);
@@ -2084,12 +2397,22 @@ unsafe fn attach_download_handler(webview: &ICoreWebView2, ctx: &TabEventContext
             .to_string();
 
         if ask_save {
+            let initial_dir = if !custom_dir.trim().is_empty()
+                && std::path::Path::new(custom_dir.trim()).is_dir()
+            {
+                custom_dir
+            } else {
+                std::path::Path::new(&save_path)
+                    .parent()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            };
             if let Ok(deferral) = a.GetDeferral() {
                 tx_dl.emit(AppEvent::DownloadSavePromptRequested {
                     is_private,
                     url,
                     default_name: orig_fname,
-                    initial_dir: custom_dir,
+                    initial_dir,
                     operation: op,
                     args: a,
                     deferral,

@@ -920,6 +920,7 @@ impl BrowserApp {
             active_site_passwords,
             pending_password_prompt,
             has_sync_passphrase: self.has_sync_passphrase,
+            memory: self.memory_snapshot.clone(),
         }
     }
 

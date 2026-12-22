@@ -1,7 +1,7 @@
 mod events;
 mod extensions_privacy;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, RwLock};
@@ -9,11 +9,14 @@ use std::sync::{mpsc, Arc, RwLock};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
     ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, ICoreWebView2DownloadOperation,
-    ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
-    ICoreWebView2Settings7, ICoreWebView2_16, ICoreWebView2_19, ICoreWebView2_3,
-    ICoreWebView2_8, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
-    COREWEBVIEW2_PDF_TOOLBAR_ITEMS_MORE_SETTINGS, COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM,
+    ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2Environment8,
+    ICoreWebView2EnvironmentOptions, ICoreWebView2Settings7, ICoreWebView2_16, ICoreWebView2_19,
+    ICoreWebView2_3, ICoreWebView2_8, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, COREWEBVIEW2_PDF_TOOLBAR_ITEMS_MORE_SETTINGS,
+    COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM, COREWEBVIEW2_PROCESS_KIND_BROWSER,
+    COREWEBVIEW2_PROCESS_KIND_GPU, COREWEBVIEW2_PROCESS_KIND_RENDERER,
+    COREWEBVIEW2_PROCESS_KIND_UTILITY,
 };
 use webview2_com::{
     take_pwstr, wait_with_pump, CallDevToolsProtocolMethodCompletedHandler,
@@ -21,11 +24,13 @@ use webview2_com::{
     CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
     NavigationCompletedEventHandler,
 };
-use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, RECT};
+use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HWND, RECT};
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
     REG_VALUE_TYPE,
 };
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows_core::{w, HSTRING, Interface, PCWSTR, PWSTR};
 
 use crate::events::{AppEvent, EventSender};
@@ -932,6 +937,96 @@ pub fn get_title(webview: &ICoreWebView2) -> String {
     }
 }
 
+fn read_private_working_set(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX2::default();
+        let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+        counters.cb = size;
+        let res = GetProcessMemoryInfo(handle, &mut counters as *mut _ as *mut _, size);
+        let _ = CloseHandle(handle);
+        res.ok()?;
+        Some(counters.PrivateWorkingSetSize as u64)
+    }
+}
+
+pub(crate) fn aggregate_process_memory(samples: &[(u32, &str, u64)]) -> crate::ipc::MemorySnapshot {
+    let mut seen_pids = HashSet::new();
+    let mut by_kind: BTreeMap<&str, (u32, u64)> = BTreeMap::new();
+    let mut total_bytes: u64 = 0;
+    let mut process_count: u32 = 0;
+
+    for &(pid, kind, bytes) in samples {
+        if pid == 0 || !seen_pids.insert(pid) {
+            continue;
+        }
+        process_count = process_count.saturating_add(1);
+        total_bytes = total_bytes.saturating_add(bytes);
+        let slot = by_kind.entry(kind).or_insert((0, 0));
+        slot.0 = slot.0.saturating_add(1);
+        slot.1 = slot.1.saturating_add(bytes);
+    }
+
+    let mut entries: Vec<crate::ipc::ProcessMemoryEntry> = by_kind
+        .into_iter()
+        .map(|(kind, (count, bytes))| crate::ipc::ProcessMemoryEntry {
+            kind: kind.to_string(),
+            count,
+            bytes,
+        })
+        .collect();
+    entries.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.kind.cmp(&b.kind)));
+
+    crate::ipc::MemorySnapshot {
+        total_bytes,
+        process_count,
+        entries,
+    }
+}
+
+pub fn measure_browser_memory(env: &ICoreWebView2Environment) -> crate::ipc::MemorySnapshot {
+    let mut samples: Vec<(u32, &'static str, u64)> = Vec::new();
+    let self_pid = std::process::id();
+    if let Some(bytes) = read_private_working_set(self_pid) {
+        samples.push((self_pid, "app", bytes));
+    }
+
+    if let Ok(env8) = env.cast::<ICoreWebView2Environment8>() {
+        if let Ok(list) = unsafe { env8.GetProcessInfos() } {
+            let mut count = 0u32;
+            if unsafe { list.Count(&mut count) }.is_ok() {
+                for i in 0..count {
+                    let Ok(info) = (unsafe { list.GetValueAtIndex(i) }) else {
+                        continue;
+                    };
+                    let mut pid = 0i32;
+                    let mut kind = Default::default();
+                    if unsafe { info.ProcessId(&mut pid) }.is_err() {
+                        continue;
+                    }
+                    let _ = unsafe { info.Kind(&mut kind) };
+                    let pid_u32 = u32::try_from(pid).unwrap_or(0);
+                    let kind_label = match kind {
+                        COREWEBVIEW2_PROCESS_KIND_BROWSER => "browser",
+                        COREWEBVIEW2_PROCESS_KIND_RENDERER => "renderer",
+                        COREWEBVIEW2_PROCESS_KIND_GPU => "gpu",
+                        COREWEBVIEW2_PROCESS_KIND_UTILITY => "utility",
+                        _ => "other",
+                    };
+                    if let Some(bytes) = read_private_working_set(pid_u32) {
+                        samples.push((pid_u32, kind_label, bytes));
+                    }
+                }
+            }
+        }
+    }
+
+    aggregate_process_memory(&samples)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::shortcuts::is_browser_shortcut;
@@ -1054,5 +1149,25 @@ mod tests {
         assert_eq!(super::windows_platform_version_from_build(Some(22000)), "14.0.0");
         assert_eq!(super::windows_platform_version_from_build(Some(19045)), "10.0.0");
         assert_eq!(super::windows_platform_version_from_build(None), "10.0.0");
+    }
+
+    #[test]
+    fn test_aggregate_process_memory_dedups_and_sorts() {
+        let snap = super::aggregate_process_memory(&[
+            (100, "app", 10_000_000),
+            (100, "app", 99_999_999), // duplicate pid ignored
+            (201, "renderer", 80_000_000),
+            (202, "renderer", 40_000_000),
+            (300, "gpu", 55_000_000),
+            (0, "other", 123_456), // invalid pid 0 ignored
+        ]);
+        assert_eq!(snap.process_count, 4);
+        assert_eq!(snap.total_bytes, 185_000_000);
+        assert_eq!(snap.entries.len(), 3);
+        assert_eq!(snap.entries[0].kind, "renderer");
+        assert_eq!(snap.entries[0].count, 2);
+        assert_eq!(snap.entries[0].bytes, 120_000_000);
+        assert_eq!(snap.entries[1].kind, "gpu");
+        assert_eq!(snap.entries[2].kind, "app");
     }
 }

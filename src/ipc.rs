@@ -30,6 +30,10 @@ fn default_anti_fingerprint() -> String {
     "standard".to_string()
 }
 
+fn default_newtab_wallpaper() -> String {
+    "none".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceInfo {
     pub id: String,
@@ -145,10 +149,20 @@ pub struct BrowserSettings {
     pub window_maximized: bool,
     #[serde(default)]
     pub download_dir: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub ask_where_to_save: bool,
     #[serde(default)]
     pub custom_search_url: String,
+    #[serde(default)]
+    pub memory_limit_mb: u32,
+    #[serde(default = "default_true")]
+    pub show_memory_meter: bool,
+    #[serde(default = "default_newtab_wallpaper")]
+    pub newtab_wallpaper: String,
+    #[serde(default)]
+    pub newtab_wallpaper_file: String,
+    #[serde(default)]
+    pub newtab_wallpaper_rev: u64,
 }
 
 impl Default for BrowserSettings {
@@ -199,8 +213,13 @@ impl Default for BrowserSettings {
             window_h: None,
             window_maximized: false,
             download_dir: String::new(),
-            ask_where_to_save: false,
+            ask_where_to_save: true,
             custom_search_url: String::new(),
+            memory_limit_mb: 0,
+            show_memory_meter: true,
+            newtab_wallpaper: default_newtab_wallpaper(),
+            newtab_wallpaper_file: String::new(),
+            newtab_wallpaper_rev: 0,
         }
     }
 }
@@ -436,6 +455,20 @@ impl Default for UpdateStatusInfo {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProcessMemoryEntry {
+    pub kind: String,
+    pub count: u32,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemorySnapshot {
+    pub total_bytes: u64,
+    pub process_count: u32,
+    pub entries: Vec<ProcessMemoryEntry>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PopupPromptPayload {
     pub id: u64,
@@ -497,6 +530,8 @@ pub struct BrowserStateSnapshot {
     pub pending_password_prompt: Option<PendingPasswordPrompt>,
     #[serde(default)]
     pub has_sync_passphrase: bool,
+    #[serde(default)]
+    pub memory: MemorySnapshot,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -616,6 +651,10 @@ pub enum UiCommand {
     PauseDownload { id: u64 },
     ResumeDownload { id: u64 },
     CancelDownload { id: u64 },
+    RemoveDownload { id: u64 },
+    RetryDownload { id: u64 },
+    OpenDownloadsFolder,
+    SetAskWhereToSave { enabled: bool },
     OpenDownloadFile { id: u64 },
     ShowDownloadInFolder { id: u64 },
     ClearDownloads,
@@ -851,6 +890,10 @@ pub enum UiCommand {
     OmniboxContextAction {
         action: String,
     },
+    SleepAllBackgroundTabs,
+    RefreshMemoryStats,
+    PickNewTabWallpaper,
+    ClearNewTabWallpaper,
 }
 
 #[derive(Debug, Clone, Serialize)]

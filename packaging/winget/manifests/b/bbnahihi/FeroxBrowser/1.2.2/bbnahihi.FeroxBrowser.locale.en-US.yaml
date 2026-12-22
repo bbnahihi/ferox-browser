@@ -1,0 +1,34 @@
+# Created with scripts/generate_winget_manifests.ps1
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+
+PackageIdentifier: bbnahihi.FeroxBrowser
+PackageVersion: 1.2.2
+PackageLocale: en-US
+Publisher: Ferox Browser
+PublisherUrl: https://github.com/bbnahihi/ferox-browser
+PublisherSupportUrl: https://github.com/bbnahihi/ferox-browser/issues
+PackageName: Ferox Browser
+PackageUrl: https://github.com/bbnahihi/ferox-browser
+License: MIT
+LicenseUrl: https://github.com/bbnahihi/ferox-browser/blob/main/LICENSE
+ShortDescription: Windows desktop web browser in Rust on Edge WebView2 with native adblock-rust, MV3 extensions, DPAPI password manager, and live RAM control.
+Description: >-
+  Ferox Browser is a fast Windows 10/11 web browser written in Rust on top of
+  Microsoft Edge WebView2. It ships with native adblock-rust filtering (8
+  auto-updating filter lists + YouTube ad stripping), Chrome/Edge Manifest V3
+  extensions, a Windows DPAPI-encrypted Password Manager, Workspaces, Split View,
+  a live multi-process RAM monitor with auto-sleep memory ceiling, encrypted
+  folder sync, frameless video Miniplayer, and silent SHA-256 verified updates.
+Moniker: ferox-browser
+Tags:
+  - adblock
+  - browser
+  - chromium
+  - privacy
+  - rust
+  - web-browser
+  - webview2
+  - windows
+ReleaseNotesUrl: https://github.com/bbnahihi/ferox-browser/releases/tag/v1.2.2
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

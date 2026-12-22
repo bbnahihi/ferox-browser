@@ -32,8 +32,9 @@ use crate::util::{extract_host, is_http_url, write_atomic, DEFAULT_BOOKMARK_FOLD
 use crate::webview::{
     add_browser_extension, apply_tracking_prevention, clear_browsing_data,
     clear_origin_storage_cdp, clear_site_cookies, download_cancel, download_pause,
-    download_resume, ensure_webview_resumed, execute_script, move_focus_programmatic, post_json,
-    remove_extension, set_controller_bounds, set_extension_enabled, url_origin,
+    download_resume, ensure_webview_resumed, execute_script, measure_browser_memory,
+    move_focus_programmatic, post_json, remove_extension, set_controller_bounds,
+    set_extension_enabled, url_origin,
 };
 use crate::window::{
     copy_text_to_clipboard, open_shell_path, read_text_from_clipboard, show_in_explorer,
@@ -165,6 +166,10 @@ impl BrowserApp {
             UiCommand::PauseDownload { .. }
             | UiCommand::ResumeDownload { .. }
             | UiCommand::CancelDownload { .. }
+            | UiCommand::RemoveDownload { .. }
+            | UiCommand::RetryDownload { .. }
+            | UiCommand::OpenDownloadsFolder
+            | UiCommand::SetAskWhereToSave { .. }
             | UiCommand::OpenDownloadFile { .. }
             | UiCommand::ShowDownloadInFolder { .. }
             | UiCommand::ClearDownloads
@@ -261,7 +266,11 @@ impl BrowserApp {
             | UiCommand::PickSyncFolder
             | UiCommand::SetSyncPassphrase { .. }
             | UiCommand::ClearSyncPassphrase
-            | UiCommand::SyncNow => self.cmd_media_panels_and_import(cmd),
+            | UiCommand::SyncNow
+            | UiCommand::SleepAllBackgroundTabs
+            | UiCommand::RefreshMemoryStats
+            | UiCommand::PickNewTabWallpaper
+            | UiCommand::ClearNewTabWallpaper => self.cmd_media_panels_and_import(cmd),
 
             UiCommand::RestartBrowser => {
                 self.restart_requested.store(true, Ordering::Release);
@@ -1097,16 +1106,134 @@ impl BrowserApp {
             UiCommand::CancelDownload { id } => {
                 if let Some(op) = self.download_ops.get(&id) {
                     download_cancel(op);
+                } else {
+                    let is_priv = self.private_download_ids.contains(&id);
+                    if let Some(item) = self.downloads.iter_mut().find(|d| d.id == id) {
+                        item.state = "interrupted".to_string();
+                        item.can_resume = false;
+                        if !is_priv {
+                            let _ = self.storage.upsert_download(item);
+                        }
+                    }
+                    self.shell_dirty_downloads = true;
+                    self.mark_shell_dirty();
+                    self.refresh_open_internal_pages("downloads");
                 }
             }
+            UiCommand::RemoveDownload { id } => {
+                if let Some(op) = self.download_ops.remove(&id) {
+                    download_cancel(&op);
+                }
+                self.private_download_ids.remove(&id);
+                self.downloads.retain(|d| d.id != id);
+                let _ = self.storage.delete_download(id);
+                self.shell_dirty_downloads = true;
+                self.mark_shell_dirty();
+                self.refresh_open_internal_pages("downloads");
+            }
+            UiCommand::RetryDownload { id } => {
+                let target_url = self
+                    .downloads
+                    .iter()
+                    .find(|d| d.id == id)
+                    .map(|d| d.url.clone())
+                    .unwrap_or_default();
+                if is_http_url(&target_url) {
+                    let is_priv = self.private_download_ids.contains(&id);
+                    self.create_tab(&target_url, is_priv, false, false);
+                    self.send_toast(
+                        self.tr("Đang thử tải lại tệp...", "Retrying download..."),
+                        "info",
+                    );
+                } else {
+                    self.send_toast(
+                        self.tr(
+                            "Không thể tải lại liên kết này",
+                            "Cannot retry this download URL",
+                        ),
+                        "error",
+                    );
+                }
+            }
+            UiCommand::OpenDownloadsFolder => {
+                let custom = self.settings.download_dir.trim();
+                let target = if !custom.is_empty() && std::path::Path::new(custom).is_dir() {
+                    Some(std::path::PathBuf::from(custom))
+                } else {
+                    crate::window::default_downloads_dir()
+                };
+                if let Some(dir) = target {
+                    open_shell_path(&dir.to_string_lossy());
+                } else {
+                    self.send_toast(
+                        self.tr(
+                            "Không tìm thấy thư mục tải xuống",
+                            "Downloads folder not found",
+                        ),
+                        "error",
+                    );
+                }
+            }
+            UiCommand::SetAskWhereToSave { enabled } => {
+                self.settings.ask_where_to_save = enabled;
+                let _ = self.storage.save_settings(&self.settings);
+                self.security_state
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .update_from_settings(&self.settings);
+                self.shell_dirty_downloads = true;
+                self.mark_shell_dirty();
+                self.refresh_open_internal_pages("downloads");
+                self.refresh_open_internal_pages("settings");
+            }
             UiCommand::OpenDownloadFile { id } => {
-                if let Some(item) = self.downloads.iter().find(|d| d.id == id) {
-                    open_shell_path(&item.save_path);
+                let path = self
+                    .downloads
+                    .iter()
+                    .find(|d| d.id == id)
+                    .map(|d| d.save_path.clone());
+                if let Some(p) = path {
+                    if std::path::Path::new(&p).exists() {
+                        open_shell_path(&p);
+                    } else {
+                        self.send_toast(
+                            self.tr(
+                                "Tệp không còn tồn tại trên ổ đĩa",
+                                "File was moved or deleted from disk",
+                            ),
+                            "error",
+                        );
+                    }
                 }
             }
             UiCommand::ShowDownloadInFolder { id } => {
-                if let Some(item) = self.downloads.iter().find(|d| d.id == id) {
-                    show_in_explorer(&item.save_path);
+                let path = self
+                    .downloads
+                    .iter()
+                    .find(|d| d.id == id)
+                    .map(|d| d.save_path.clone());
+                if let Some(p) = path {
+                    let fp = std::path::Path::new(&p);
+                    if fp.exists() {
+                        show_in_explorer(&p);
+                    } else if let Some(parent) = fp.parent().filter(|d| d.is_dir()) {
+                        open_shell_path(&parent.to_string_lossy());
+                        self.send_toast(
+                            self.tr(
+                                "Tệp đã bị xóa — đã mở thư mục chứa",
+                                "File not found — opened containing folder",
+                            ),
+                            "info",
+                        );
+                    } else {
+                        self.send_toast(
+                            self.tr(
+                                "Không tìm thấy tệp hoặc thư mục",
+                                "File or folder not found",
+                            ),
+                            "error",
+                        );
+                    }
                 }
             }
             UiCommand::ClearDownloads => {
@@ -1159,6 +1286,7 @@ impl BrowserApp {
         let prev_lang = self.settings.language.clone();
         let prev_theme = self.settings.theme.clone();
         let prev_accent = self.settings.accent_color.clone();
+        let prev_wallpaper = self.settings.newtab_wallpaper.clone();
         let prev_doh_mode = self.settings.doh_mode.clone();
         let prev_doh_provider = self.settings.doh_provider.clone();
         let prev_doh_custom = self.settings.doh_custom_url.clone();
@@ -1181,6 +1309,11 @@ impl BrowserApp {
         settings.sidebar_collapsed = self.settings.sidebar_collapsed;
         settings.active_workspace_id = self.settings.active_workspace_id.clone();
         settings.last_sync_at = self.settings.last_sync_at;
+        settings.newtab_wallpaper_file = self.settings.newtab_wallpaper_file.clone();
+        settings.newtab_wallpaper_rev = self.settings.newtab_wallpaper_rev;
+        if settings.newtab_wallpaper == "custom" && settings.newtab_wallpaper_file.is_empty() {
+            settings.newtab_wallpaper = "none".to_string();
+        }
         if !settings.custom_search_url.trim().is_empty() {
             settings.custom_search_url =
                 sanitize_custom_search_url(&settings.custom_search_url).unwrap_or_default();
@@ -1306,6 +1439,9 @@ impl BrowserApp {
                 }
             }
         }
+        if self.settings.memory_limit_mb > 0 {
+            self.enforce_memory_ceiling();
+        }
 
         if prev_auto_update_app != self.settings.auto_update_app {
             if self.settings.auto_update_app {
@@ -1335,6 +1471,9 @@ impl BrowserApp {
             self.refresh_open_internal_pages("blocked");
             self.refresh_open_internal_pages("error");
         } else {
+            if prev_wallpaper != self.settings.newtab_wallpaper {
+                self.refresh_open_internal_pages("newtab");
+            }
             self.refresh_open_internal_pages("settings");
         }
         self.send_toast(self.tr("Đã lưu cài đặt", "Settings saved"), "success");
@@ -1469,11 +1608,22 @@ impl BrowserApp {
                 }
             }
             UiCommand::BypassSecurityWarning { kind, url, host } => {
-                let target_host = if host.trim().is_empty() {
-                    extract_host(&url)
+                let trimmed_url = url.trim();
+                let scheme_ok = if kind == "https" {
+                    trimmed_url
+                        .get(..7)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
                 } else {
-                    host.trim().to_ascii_lowercase()
+                    is_http_url(trimmed_url)
                 };
+                if !scheme_ok {
+                    return;
+                }
+                let target_host = extract_host(trimmed_url);
+                if target_host.is_empty() {
+                    return;
+                }
+                let _ = host;
                 {
                     let mut sec = self.security_state.write().unwrap_or_else(|e| e.into_inner());
                     match kind.as_str() {
@@ -1488,7 +1638,7 @@ impl BrowserApp {
                         }
                     }
                 }
-                self.navigate_active_tab(&url);
+                self.navigate_active_tab(trimmed_url);
             }
             UiCommand::ApproveDownload { id } => {
                 if let Some(op) = self.download_ops.get(&id) {
@@ -2416,6 +2566,64 @@ impl BrowserApp {
             UiCommand::SyncNow => {
                 self.close_popup();
                 self.run_sync_now(false);
+            }
+            UiCommand::SleepAllBackgroundTabs => {
+                let count = self.sleep_all_background_tabs();
+                self.memory_snapshot = measure_browser_memory(&self.env);
+                self.mark_shell_dirty();
+                if count > 0 {
+                    let msg = if self.is_en() {
+                        format!("Put {} background tab(s) to sleep", count)
+                    } else {
+                        format!("Đã cho {} tab nền ngủ", count)
+                    };
+                    self.send_toast(&msg, "success");
+                } else {
+                    self.send_toast(
+                        self.tr("Không có tab nền nào để ngủ", "No background tabs to sleep"),
+                        "info",
+                    );
+                }
+            }
+            UiCommand::RefreshMemoryStats => {
+                self.memory_snapshot = measure_browser_memory(&self.env);
+                self.mark_shell_dirty();
+            }
+            UiCommand::PickNewTabWallpaper => {
+                if let Some(src) = self.window.pick_wallpaper_image() {
+                    match crate::ui_assets::install_custom_wallpaper(&src, &self.data_dir, &self.ui_dir) {
+                        Ok(file_name) => {
+                            self.settings.newtab_wallpaper = "custom".to_string();
+                            self.settings.newtab_wallpaper_file = file_name;
+                            self.settings.newtab_wallpaper_rev =
+                                self.settings.newtab_wallpaper_rev.wrapping_add(1);
+                            let _ = self.storage.save_settings(&self.settings);
+                            self.mark_shell_dirty();
+                            self.refresh_open_internal_pages("newtab");
+                            self.refresh_open_internal_pages("settings");
+                            self.send_toast(
+                                self.tr(
+                                    "Đã cập nhật hình nền Tab mới",
+                                    "New Tab wallpaper updated",
+                                ),
+                                "success",
+                            );
+                        }
+                        Err(err) => self.send_toast(&err, "error"),
+                    }
+                }
+            }
+            UiCommand::ClearNewTabWallpaper => {
+                self.settings.newtab_wallpaper = "none".to_string();
+                self.settings.newtab_wallpaper_file.clear();
+                let _ = self.storage.save_settings(&self.settings);
+                self.mark_shell_dirty();
+                self.refresh_open_internal_pages("newtab");
+                self.refresh_open_internal_pages("settings");
+                self.send_toast(
+                    self.tr("Đã đặt lại hình nền Tab mới", "New Tab wallpaper reset"),
+                    "info",
+                );
             }
             _ => unreachable!(),
         }

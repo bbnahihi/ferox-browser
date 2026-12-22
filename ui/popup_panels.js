@@ -463,46 +463,97 @@ function renderExtensions(state) {
   resizeContextPopup(350, 390);
 }
 
+function formatDlSpeedEta(d, speedMap) {
+  if (!d || d.state !== "in_progress") {
+    speedMap.delete(d?.id);
+    return "";
+  }
+  const now = Date.now();
+  const prev = speedMap.get(d.id);
+  let bps = prev?.bps || 0;
+  if (prev) {
+    const dt = (now - prev.ts) / 1000;
+    const db = (d.received_bytes || 0) - prev.bytes;
+    if (dt >= 0.35 && db >= 0) {
+      const inst = db / dt;
+      bps = prev.bps > 0 ? prev.bps * 0.65 + inst * 0.35 : inst;
+      speedMap.set(d.id, { bytes: d.received_bytes || 0, ts: now, bps });
+    }
+  } else {
+    speedMap.set(d.id, { bytes: d.received_bytes || 0, ts: now, bps: 0 });
+  }
+  if (bps < 1024) return "";
+  const speedText = `${formatBytes(bps)}/s`;
+  if (d.total_bytes > 0 && d.received_bytes < d.total_bytes) {
+    const remSec = Math.max(1, Math.round((d.total_bytes - d.received_bytes) / bps));
+    const etaStr = remSec >= 3600
+      ? `${Math.floor(remSec / 3600)}h ${Math.floor((remSec % 3600) / 60)}m`
+      : remSec >= 60
+      ? `${Math.floor(remSec / 60)}m ${remSec % 60}s`
+      : `${remSec}s`;
+    return `${speedText} • ${t("dlEtaLeft", { t: etaStr })}`;
+  }
+  return speedText;
+}
+
 function renderDownloads(state) {
-  const dls = (state.downloads || []).slice(0, 8);
+  const allDls = Array.isArray(state.downloads) ? state.downloads : cachedPopupDownloads;
+  const dls = allDls.slice(0, 8);
+  const askSave = Boolean(state?.settings?.ask_where_to_save);
   root.innerHTML = `
     <div style="padding:4px;">
-      <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 6px 10px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 6px 8px;gap:6px;">
         <strong style="display:flex;align-items:center;gap:7px;font-size:15px;">${ICONS.download}<span>${esc(t("downloads"))}</span></strong>
-        <button id="btnAllDl" type="button" class="btn-sm">${esc(t("viewAll"))}</button>
+        <div style="display:flex;gap:5px;">
+          <button id="btnOpenDlDir" type="button" class="btn-sm" title="${esc(t("dlOpenFolderBtn"))}" aria-label="${esc(t("dlOpenFolderBtn"))}">${ICONS.folder}</button>
+          <button id="btnAllDl" type="button" class="btn-sm">${esc(t("viewAll"))}</button>
+        </div>
       </div>
+      <label class="dl-ask-toggle" style="margin:0 2px 8px;">
+        <input id="popupDlAskSave" type="checkbox" ${askSave ? "checked" : ""} />
+        <span>${esc(t("dlAskSaveShort"))}</span>
+      </label>
       ${dls.length === 0 ? `<div class="card row-meta">${esc(t("noDownloads"))}</div>` : ""}
       ${dls.map((d) => {
         const pct = d.total_bytes > 0 ? Math.min(100, Math.round((d.received_bytes / d.total_bytes) * 100)) : 0;
+        const speedEta = formatDlSpeedEta(d, popupDlSpeedMap);
         const riskLevel = d.risk_level || "safe";
         const riskBadge = riskLevel === "danger"
           ? `<span class="risk-badge danger">${esc(t("dlRiskDanger"))}</span>`
           : riskLevel === "warn"
           ? `<span class="risk-badge warn">${esc(t("dlRiskWarn"))}</span>`
           : "";
+        const canRetry = d.state === "interrupted" && /^https?:\/\//i.test(d.url || "");
         return `<div class="card" style="padding:10px;margin-bottom:8px;">
           <div class="row-title" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><span>${esc(d.filename)}</span>${riskBadge}</div>
-          <div class="row-meta">${esc(dlStateLabel(d.state))} • ${formatBytes(d.received_bytes)}${d.total_bytes > 0 ? " / " + formatBytes(d.total_bytes) : ""}</div>
+          <div class="row-meta">${esc(dlStateLabel(d.state))}${d.total_bytes > 0 && (d.state === "in_progress" || d.state === "paused") ? ` (${pct}%)` : ""} • ${formatBytes(d.received_bytes)}${d.total_bytes > 0 ? " / " + formatBytes(d.total_bytes) : ""}${speedEta ? " • " + esc(speedEta) : ""}</div>
           ${d.risk_reason ? `<div class="row-meta" style="color:var(--${riskLevel === "danger" ? "danger" : "warn"});white-space:normal;margin-top:3px;">${esc(d.risk_reason)}</div>` : ""}
-          ${d.state === "in_progress" ? `<div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="progress-fill" style="width:${pct}%"></div></div>` : ""}
-          <div style="display:flex;gap:6px;margin-top:8px;">
+          ${(d.state === "in_progress" || d.state === "paused") ? `<div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="progress-fill${d.state === "paused" ? " paused" : ""}" style="width:${pct}%"></div></div>` : ""}
+          <div class="dl-row-actions" style="margin-top:8px;">
             ${d.state === "pending_confirm" ? `<button type="button" class="btn-sm" data-approve="${d.id}">${esc(t("dlKeepBtn"))}</button><button type="button" class="btn-sm btn-danger" data-cancel="${d.id}">${esc(t("dlDiscardBtn"))}</button>` : ""}
-            ${d.state === "completed" ? `<button type="button" class="btn-sm" data-open="${d.id}">${esc(t("openFile"))}</button><button type="button" class="btn-sm" data-folder="${d.id}">${esc(t("openFolder"))}</button>` : ""}
+            ${d.state === "completed" ? `<button type="button" class="btn-sm" data-open="${d.id}">${esc(t("openFile"))}</button><button type="button" class="btn-sm" data-folder="${d.id}">${esc(t("openFolder"))}</button><button type="button" class="btn-sm" data-remove="${d.id}">${esc(t("dlRemove"))}</button>` : ""}
             ${d.state === "in_progress" ? `<button type="button" class="btn-sm" data-pause="${d.id}">${esc(t("pause"))}</button><button type="button" class="btn-sm" data-cancel="${d.id}">${esc(t("cancel"))}</button>` : ""}
             ${d.state === "paused" ? `<button type="button" class="btn-sm" data-resume="${d.id}">${esc(t("resume"))}</button><button type="button" class="btn-sm" data-cancel="${d.id}">${esc(t("cancel"))}</button>` : ""}
+            ${d.state === "interrupted" ? `${canRetry ? `<button type="button" class="btn-sm" data-retry="${d.id}">${esc(t("dlRetry"))}</button>` : ""}<button type="button" class="btn-sm" data-remove="${d.id}">${esc(t("dlRemove"))}</button>` : ""}
           </div>
         </div>`;
       }).join("")}
     </div>
   `;
+  document.getElementById("btnOpenDlDir")?.addEventListener("click", () => send("OpenDownloadsFolder"));
   document.getElementById("btnAllDl").addEventListener("click", () => send("OpenInternalPage", { page: "downloads" }));
+  document.getElementById("popupDlAskSave")?.addEventListener("change", (e) => {
+    send("SetAskWhereToSave", { enabled: Boolean(e.target.checked) });
+  });
   root.querySelectorAll("[data-approve]").forEach((b) => b.addEventListener("click", () => send("ApproveDownload", { id: Number(b.dataset.approve) })));
   root.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => send("OpenDownloadFile", { id: Number(b.dataset.open) })));
   root.querySelectorAll("[data-folder]").forEach((b) => b.addEventListener("click", () => send("ShowDownloadInFolder", { id: Number(b.dataset.folder) })));
   root.querySelectorAll("[data-pause]").forEach((b) => b.addEventListener("click", () => send("PauseDownload", { id: Number(b.dataset.pause) })));
   root.querySelectorAll("[data-resume]").forEach((b) => b.addEventListener("click", () => send("ResumeDownload", { id: Number(b.dataset.resume) })));
   root.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", () => send("CancelDownload", { id: Number(b.dataset.cancel) })));
-  resizeContextPopup(360, 380);
+  root.querySelectorAll("[data-retry]").forEach((b) => b.addEventListener("click", () => send("RetryDownload", { id: Number(b.dataset.retry) })));
+  root.querySelectorAll("[data-remove]").forEach((b) => b.addEventListener("click", () => send("RemoveDownload", { id: Number(b.dataset.remove) })));
+  resizeContextPopup(368, 430);
 }
 
 function renderMediaPopup(state) {
@@ -637,6 +688,121 @@ function renderMediaPopup(state) {
 
   const targetH = sessions.length === 0 ? 156 : Math.min(520, 62 + sessions.length * 176);
   send("ResizePopup", { width: 380, height: targetH });
+}
+
+function renderMemoryPopup(state) {
+  const mem = state.memory || { total_bytes: 0, process_count: 0, entries: [] };
+  const totalBytes = Number(mem.total_bytes || 0);
+  const usedMb = Math.round(totalBytes / 1048576);
+  const fmtRam = (bytes) => {
+    if (!bytes || bytes <= 0) return "0 MB";
+    if (bytes >= 1073741824) return `${(bytes / 1073741824).toFixed(2)} GB`;
+    return `${Math.max(1, Math.round(bytes / 1048576))} MB`;
+  };
+
+  const limitMb = Number(state.settings?.memory_limit_mb || 0);
+  const pct = limitMb > 0 ? Math.min(100, Math.round((usedMb / limitMb) * 100)) : 0;
+  const isHigh = limitMb > 0 && usedMb >= limitMb;
+  const isWarn = !isHigh && limitMb > 0 && usedMb >= limitMb * 0.8;
+
+  const tabs = state.tabs || [];
+  const sleepingTabs = tabs.filter((tb) => tb.is_sleeping).length;
+  const activeTabs = Math.max(0, tabs.length - sleepingTabs);
+  const sleepableTabs = tabs.filter((tb) => (
+    !tb.is_pinned
+    && !tb.is_sleeping
+    && !tb.is_playing_audio
+    && tb.id !== state.active_tab_id
+    && tb.id !== state.split_left_id
+    && tb.id !== state.split_right_id
+    && !tb.in_miniplayer
+    && !(tb.url || "").startsWith("ferox://")
+  )).length;
+
+  const procLabel = (kind) => {
+    if (kind === "app") return t("memProcApp");
+    if (kind === "browser") return t("memProcBrowser");
+    if (kind === "renderer") return t("memProcRenderer");
+    if (kind === "gpu") return t("memProcGpu");
+    if (kind === "utility") return t("memProcUtility");
+    return t("memProcOther");
+  };
+
+  const entries = Array.isArray(mem.entries) ? mem.entries : [];
+  const maxEntryBytes = entries.reduce((m, e) => Math.max(m, Number(e.bytes || 0)), 1);
+
+  root.innerHTML = `
+    <div class="popup-panel mem-popup">
+      <div class="popup-header">
+        <div class="popup-title">${ICONS.memory}<span>${esc(t("memPopupTitle"))}</span></div>
+        <button id="btnRefreshMem" type="button" class="icon-btn" title="${esc(t("memRefreshBtn"))}" aria-label="${esc(t("memRefreshBtn"))}">${ICONS.reload}</button>
+      </div>
+
+      <div class="mem-hero">
+        <div class="mem-hero-top">
+          <div>
+            <div class="mem-hero-label">${esc(t("memTotalLabel"))}</div>
+            <div class="mem-hero-val">${esc(fmtRam(totalBytes))}</div>
+          </div>
+          <span class="badge">${esc(t("memProcCount", { n: mem.process_count || 0 }))}</span>
+        </div>
+
+        <div class="mem-ceiling-row">
+          <span>${esc(t("memCeilingLabel"))}</span>
+          <span class="${isHigh ? "mem-text-high" : isWarn ? "mem-text-warn" : ""}">
+            ${esc(limitMb > 0 ? t("memCeilingProgress", { used: usedMb, limit: limitMb }) : t("memCeilingOff"))}
+          </span>
+        </div>
+        ${limitMb > 0 ? `
+          <div class="mem-bar-track">
+            <div class="mem-bar-fill ${isHigh ? "high" : isWarn ? "warn" : ""}" style="width:${pct}%"></div>
+          </div>
+        ` : ""}
+
+        <div class="mem-stats-row">
+          <span class="mem-stat-chip">${esc(t("memTabsActive", { n: activeTabs }))}</span>
+          <span class="mem-stat-chip">${ICONS.sleep}<span>${esc(t("memTabsSleeping", { n: sleepingTabs }))}</span></span>
+        </div>
+      </div>
+
+      <button id="btnSleepBgTabs" type="button" class="btn btn-primary mem-sleep-btn" ${sleepableTabs === 0 ? "disabled" : ""}>
+        ${ICONS.sleep}
+        <span>${esc(sleepableTabs > 0 ? t("memSleepAllBtn", { n: sleepableTabs }) : t("memNoSleepableTabs"))}</span>
+      </button>
+
+      <div class="mem-proc-heading">${esc(t("memProcessBreakdown"))}</div>
+      <div class="mem-proc-list">
+        ${entries.map((ent) => {
+          const share = Math.max(4, Math.round((Number(ent.bytes || 0) / maxEntryBytes) * 100));
+          return `
+            <div class="mem-proc-row">
+              <div class="mem-proc-meta">
+                <span class="mem-proc-name">${esc(procLabel(ent.kind))} <em>×${ent.count || 1}</em></span>
+                <span class="mem-proc-size">${esc(fmtRam(ent.bytes || 0))}</span>
+              </div>
+              <div class="mem-proc-track"><div class="mem-proc-bar" style="width:${share}%"></div></div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+
+      <div class="popup-footer">
+        <button id="btnMemSettings" type="button" class="btn" style="width:100%;">
+          ${ICONS.settings}<span>${esc(t("memOpenSettings"))}</span>
+        </button>
+      </div>
+    </div>
+  `;
+
+  document.getElementById("btnRefreshMem")?.addEventListener("click", () => send("RefreshMemoryStats"));
+  document.getElementById("btnSleepBgTabs")?.addEventListener("click", () => send("SleepAllBackgroundTabs"));
+  document.getElementById("btnMemSettings")?.addEventListener("click", () => {
+    send("OpenInternalPage", { page: "settings" });
+    send("ClosePopup");
+  });
+
+  const targetH = Math.min(500, (limitMb > 0 ? 276 : 254) + entries.length * 36);
+  send("ResizePopup", { width: 340, height: targetH });
 }
 
 function renderPasswordsPopup(state) {

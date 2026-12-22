@@ -20,6 +20,7 @@ use super::BrowserApp;
 pub(super) enum PopupKind {
     Omnibox,
     Media,
+    Memory,
     Palette,
     Workspaces,
     PermissionPrompt,
@@ -43,6 +44,7 @@ impl PopupKind {
         match raw {
             "omnibox" => Self::Omnibox,
             "media" => Self::Media,
+            "memory" => Self::Memory,
             "palette" => Self::Palette,
             "workspaces" => Self::Workspaces,
             "perm_prompt" => Self::PermissionPrompt,
@@ -66,6 +68,7 @@ impl PopupKind {
         match self {
             Self::Omnibox => "omnibox".to_string(),
             Self::Media => "media".to_string(),
+            Self::Memory => "memory".to_string(),
             Self::Palette => "palette".to_string(),
             Self::Workspaces => "workspaces".to_string(),
             Self::PermissionPrompt => "perm_prompt".to_string(),
@@ -222,6 +225,7 @@ impl BrowserApp {
         }
 
         let is_media = parsed == PopupKind::Media;
+        let is_memory = parsed == PopupKind::Memory;
         let is_omnibox = parsed == PopupKind::Omnibox;
         self.popup_kind = Some(parsed.clone());
         self.sync_esc_intercept();
@@ -229,6 +233,9 @@ impl BrowserApp {
         if is_media {
             self.poll_media_states();
             self.sync_media_poll_timer();
+        }
+        if is_memory {
+            self.memory_snapshot = crate::webview::measure_browser_memory(&self.env);
         }
 
         let suggestions = if is_omnibox {
@@ -728,6 +735,12 @@ impl BrowserApp {
             return url;
         }
         if looks_like_url(trimmed) {
+            let host = crate::util::extract_host(&format!("http://{}", trimmed));
+            if crate::security::is_local_or_private_host(&host)
+                || crate::security::is_captive_portal_or_connectivity_host(&host)
+            {
+                return format!("http://{}", trimmed);
+            }
             return format!("https://{}", trimmed);
         }
         build_search_url_with_custom(

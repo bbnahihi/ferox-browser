@@ -22,23 +22,24 @@ use crate::security::{
 use crate::shortcuts::{match_shortcut, BrowserShortcut};
 use crate::storage::ExtensionMeta;
 use crate::urls::{
-    build_blocked_url, build_error_url, build_search_url_with_custom, extract_error_target_url,
-    internal_page_name, to_display_url, to_real_url,
+    build_blocked_url, build_blocked_url_with_fallback, build_error_url,
+    build_search_url_with_custom, extract_error_target_url, internal_page_name, to_display_url,
+    to_real_url,
 };
 use crate::util::{extract_host, is_http_url};
 use crate::webview::{
     add_browser_extension, allow_tab_internal_nav, apply_browser_identity,
     build_browser_identity_from_native_json, close_controller, configure_virtual_host,
     download_pause, ensure_webview_resumed, execute_media_script, execute_script,
-    move_focus_programmatic, navigate, refresh_extensions, remove_document_created_script,
-    set_controller_bounds, set_controller_parent, set_controller_visible, set_memory_target_low,
-    set_zoom_factor, should_show_network_error_page, show_system_print_ui, url_origin,
-    web_error_status_code,
+    measure_browser_memory, move_focus_programmatic, navigate, refresh_extensions,
+    remove_document_created_script, set_controller_bounds, set_controller_parent,
+    set_controller_visible, set_memory_target_low, set_zoom_factor,
+    should_show_network_error_page, show_system_print_ui, url_origin, web_error_status_code,
 };
 use crate::window::{
-    set_process_eco_qos, TIMER_AUTO_UPDATE, TIMER_MEDIA_POLL, TIMER_SESSION_SAVE,
-    TIMER_SIDEBAR_ANIM, TIMER_SIDEBAR_HOVER, TIMER_TAB_SLEEP, TIMER_TOP_CHROME_ANIM,
-    TIMER_TOP_CHROME_HOVER,
+    destroy_auth_popup_hwnd, set_process_eco_qos, TIMER_AUTO_UPDATE, TIMER_MEDIA_POLL,
+    TIMER_MEMORY_POLL, TIMER_SESSION_SAVE, TIMER_SIDEBAR_ANIM, TIMER_SIDEBAR_HOVER,
+    TIMER_TAB_SLEEP, TIMER_TOP_CHROME_ANIM, TIMER_TOP_CHROME_HOVER,
 };
 
 use super::popups::PopupKind;
@@ -615,11 +616,32 @@ impl BrowserApp {
                     &initial_dir,
                 ) {
                     let chosen_str = chosen.to_string_lossy().to_string();
-                    unsafe {
+                    let final_save_path = unsafe {
                         let w = windows_core::HSTRING::from(chosen_str.as_str());
-                        let _ = args.SetResultFilePath(windows_core::PCWSTR(w.as_ptr()));
+                        if args
+                            .SetResultFilePath(windows_core::PCWSTR(w.as_ptr()))
+                            .is_ok()
+                        {
+                            chosen_str
+                        } else {
+                            self.send_toast(
+                                self.tr(
+                                    "Không thể lưu tệp vào đường dẫn đã chọn, đang dùng thư mục mặc định",
+                                    "Cannot save to chosen path, using default Downloads folder",
+                                ),
+                                "error",
+                            );
+                            let mut pw = windows_core::PWSTR::null();
+                            if args.ResultFilePath(&mut pw).is_ok() {
+                                webview2_com::take_pwstr(pw)
+                            } else {
+                                chosen_str
+                            }
+                        }
+                    };
+                    unsafe {
                         if self.settings.download_guard_enabled
-                            && assess_download_risk(&url, &chosen_str).level != "safe"
+                            && assess_download_risk(&url, &final_save_path).level != "safe"
                         {
                             let _ = operation.Pause();
                         }
@@ -632,7 +654,7 @@ impl BrowserApp {
                     self.on_download_started(
                         dl_id,
                         url,
-                        chosen_str,
+                        final_save_path,
                         total_bytes,
                         is_private,
                         operation,
@@ -897,6 +919,36 @@ impl BrowserApp {
                 set_controller_visible(&controller, true);
                 self.miniplayer_popup_ctrl = Some(controller);
             }
+            AppEvent::AuthPopupCreated {
+                popup_id,
+                hwnd,
+                controller,
+            } => {
+                let alive = unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd)).as_bool()
+                };
+                if !alive || self.closing_started {
+                    close_controller(controller);
+                    return;
+                }
+                if let Some((_, old_ctrl)) = self.auth_popups.insert(popup_id, (hwnd, controller)) {
+                    close_controller(old_ctrl);
+                }
+            }
+            AppEvent::AuthPopupResized {
+                popup_id,
+                width,
+                height,
+            } => {
+                if let Some((_, ctrl)) = self.auth_popups.get(&popup_id) {
+                    set_controller_bounds(ctrl, width, height);
+                }
+            }
+            AppEvent::AuthPopupClosed { popup_id } => {
+                if let Some((_, ctrl)) = self.auth_popups.remove(&popup_id) {
+                    close_controller(ctrl);
+                }
+            }
             AppEvent::OpenGlance { url } => {
                 if self.is_locked {
                     return;
@@ -995,12 +1047,30 @@ impl BrowserApp {
                 error_status,
                 issuer,
             } => {
-                self.security_state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pending_https_upgrades
-                    .remove(&tab_id);
-                let blocked = build_blocked_url("cert", &url, &error_status, &issuer);
+                let orig_http = {
+                    let mut sec = self
+                        .security_state
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let host = extract_host(&url);
+                    let matches = sec
+                        .pending_https_upgrades
+                        .get(&tab_id)
+                        .is_some_and(|orig| extract_host(orig) == host);
+                    if matches {
+                        sec.pending_https_upgrades.remove(&tab_id)
+                    } else {
+                        sec.pending_https_upgrades.remove(&tab_id);
+                        None
+                    }
+                };
+                let blocked = build_blocked_url_with_fallback(
+                    "cert",
+                    &url,
+                    &error_status,
+                    &issuer,
+                    orig_http.as_deref().unwrap_or(""),
+                );
                 let cert_msg = if issuer.is_empty() {
                     error_status
                 } else {
@@ -1138,6 +1208,11 @@ impl BrowserApp {
         if self.miniplayer_tab_id.is_some() {
             self.exit_miniplayer(true, false);
         }
+        let open_popups: Vec<_> = self.auth_popups.drain().collect();
+        for (_, (hwnd, ctrl)) in open_popups {
+            close_controller(ctrl);
+            destroy_auth_popup_hwnd(hwnd);
+        }
         self.window.stop_media_poll_timer();
         self.window.destroy_miniplayer();
         if !self.is_secondary_window {
@@ -1245,6 +1320,15 @@ impl BrowserApp {
             self.poll_floating_top_chrome_hover();
         } else if id == TIMER_MEDIA_POLL {
             self.poll_media_states();
+        } else if id == TIMER_MEMORY_POLL {
+            let prev_mb = self.memory_snapshot.total_bytes / (1024 * 1024);
+            let next = measure_browser_memory(&self.env);
+            let next_mb = next.total_bytes / (1024 * 1024);
+            self.memory_snapshot = next;
+            self.enforce_memory_ceiling();
+            if prev_mb != next_mb || self.popup_kind == Some(PopupKind::Memory) {
+                self.mark_shell_dirty();
+            }
         } else if id == TIMER_AUTO_UPDATE {
             if self.settings.auto_update_app {
                 self.window.start_auto_update_timer(6 * 3600 * 1000);
@@ -1377,15 +1461,21 @@ impl BrowserApp {
                 .pending_https_upgrades
                 .remove(&tab_id);
             None
-        } else if url.starts_with("https://") && !cert_err_present {
+        } else if !cert_err_present {
             let mut sec = self
                 .security_state
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
-            let matches = sec
-                .pending_https_upgrades
-                .get(&tab_id)
-                .is_some_and(|orig| extract_host(orig) == extract_host(url));
+            let candidate_host = if !url.is_empty() && url != "about:blank" {
+                extract_host(url)
+            } else {
+                pending_nav.as_deref().map(extract_host).unwrap_or_default()
+            };
+            let matches = !candidate_host.is_empty()
+                && sec
+                    .pending_https_upgrades
+                    .get(&tab_id)
+                    .is_some_and(|orig| extract_host(orig) == candidate_host);
             if matches {
                 sec.pending_https_upgrades.remove(&tab_id)
             } else {
@@ -1663,7 +1753,9 @@ impl BrowserApp {
             self.download_ops.remove(&id);
         }
         let is_priv = self.private_download_ids.contains(&id);
+        let is_en = self.is_en();
         let mut state_changed = false;
+        let mut finished_toast: Option<(String, &'static str)> = None;
         if let Some(item) = self.downloads.iter_mut().find(|d| d.id == id) {
             // Do not let WebView2's paused state overwrite Download Guard's pending_confirm gate.
             let effective_state = if item.state == "pending_confirm" && state == "paused" {
@@ -1671,18 +1763,30 @@ impl BrowserApp {
             } else {
                 state
             };
-            state_changed = item.state != effective_state;
+            let prev_state = item.state.clone();
+            state_changed = prev_state != effective_state;
             item.received_bytes = received_bytes;
             if total_bytes > 0 {
                 item.total_bytes = total_bytes;
             }
-            item.state = effective_state;
+            item.state = effective_state.clone();
             item.can_resume = can_resume;
+            if state_changed && prev_state != "completed" && effective_state == "completed" {
+                let msg = if is_en {
+                    format!("Download completed: {}", item.filename)
+                } else {
+                    format!("Đã tải xong: {}", item.filename)
+                };
+                finished_toast = Some((msg, "success"));
+            }
             if !is_priv && (state_changed || self.last_download_persist.elapsed().as_millis() >= 500)
             {
                 let _ = self.storage.upsert_download(item);
                 self.last_download_persist = Instant::now();
             }
+        }
+        if let Some((msg, level)) = finished_toast {
+            self.send_toast(&msg, level);
         }
         if state_changed || self.last_download_ui_push.elapsed().as_millis() >= 200 {
             self.last_download_ui_push = Instant::now();
