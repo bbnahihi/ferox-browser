@@ -7,12 +7,12 @@
   <h1>Ferox Browser</h1>
 
   <p>
-    <strong>Fast, privacy-first Windows 10/11 desktop browser written in Rust on Edge WebView2 — with native <code>adblock-rust</code>, Chrome/Edge MV3 extensions, live RAM control, DPAPI password vault, and encrypted sync.</strong>
+    <strong>Fast, privacy-first Windows 10/11 desktop browser written in Rust on Edge WebView2 — with native <code>adblock-rust</code>, Chrome/Edge MV3 extensions, live RAM control, TPM 2.0 password vault, and encrypted sync.</strong>
   </p>
 
   <p>
     <a href="https://github.com/bbnahihi/ferox-browser/releases/latest">
-      <img src="https://img.shields.io/badge/Version-1.3.0-blue?style=flat-square" alt="Version 1.3.0" />
+      <img src="https://img.shields.io/badge/Version-1.3.1-blue?style=flat-square" alt="Version 1.3.1" />
     </a>
     <a href="https://github.com/bbnahihi/ferox-browser/actions/workflows/ci.yml">
       <img src="https://img.shields.io/badge/Windows%20CI-passing-22c55e?style=flat-square" alt="Windows CI" />
@@ -26,7 +26,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/bbnahihi/ferox-browser/releases/latest/download/FeroxBrowser-Setup-1.3.0-windows-x64.exe"><strong>Download for Windows</strong></a> ·
+    <a href="https://github.com/bbnahihi/ferox-browser/releases/latest/download/FeroxBrowser-Setup-1.3.1-windows-x64.exe"><strong>Download for Windows</strong></a> ·
     <a href="#visual-showcase">Showcase</a> ·
     <a href="#feature-highlights">Features</a> ·
     <a href="#installation">Install</a> ·
@@ -72,7 +72,7 @@ Ferox pairs a native **Win32 + Rust** host with Windows' built-in **Edge WebView
 
 - **Real `adblock-rust` Engine (Brave-class)**: Intercepts subresources directly in `WebResourceRequested` across 8 auto-updating filter lists plus cosmetic CSS and dedicated YouTube ad stripping—not a toy static blocklist.
 - **Live RAM Monitor & Auto-Sleep Ceiling**: Measures real multi-process Private Working Set (`GetProcessInfos` + `GetProcessMemoryInfo`), shows live MB/GB usage in the toolbar, puts background tabs to sleep in one click, and enforces an optional memory ceiling.
-- **Zero-Cloud Privacy & DPAPI Vault**: Passwords are encrypted per Windows user via DPAPI (`CryptProtectData`), encrypted backups/folder sync use `AES-256-GCM` + `PBKDF2-HMAC-SHA256`, and tracking URLs, DoH, GPC, and WebView2 cloaking work out of the box.
+- **Zero-Cloud Privacy & Hardware-Backed Vault**: Saved passwords use `vault:v3:` envelope encryption (`AES-256-GCM` DEK with `origin|username` AAD), wrapped by a non-exportable Windows CNG **TPM 2.0** key + DPAPI + optional real PIN/passphrase vault lock (`PBKDF2-HMAC-SHA256`, 600k rounds); encrypted backups/folder sync use `AES-256-GCM` + `PBKDF2-HMAC-SHA256`, and tracking URLs, DoH, GPC, and WebView2 cloaking work out of the box.
 - **Power-User Workspace Flow**: Multi-window SQLite WAL architecture, Workspaces, colored Tab Folders, Split View, Command Palette (`Ctrl+K`), Side Web Panel, Glance link preview, and a frameless Auto-PiP Video Miniplayer.
 - **Full Chrome & Edge MV3 Extensions**: Install directly from Chrome Web Store URLs/IDs or local unpacked/`.zip`/`.crx` packages, pin icons to the toolbar, and run extension popups.
 
@@ -86,7 +86,7 @@ Ferox pairs a native **Win32 + Rust** host with Windows' built-in **Edge WebView
 | **Live Memory Control** | Toolbar `#btnMemory` pill showing real-time Private Working Set across Rust Shell, WebView2 Host, Renderers, GPU, and Utility processes; Memory Monitor popup with 1-click *Sleep Background Tabs*; configurable MB memory ceiling + idle Tab Sleeping (`src/webview/mod.rs`, `src/app/tabs.rs`). |
 | **Tabs, Workspaces & Flow** | Independent multi-window sharing SQLite WAL (`Ctrl+N`), Workspaces (`Ctrl+Alt+Left/Right`), collapsible colored Tab Folders, Side-by-Side Split View (`Ctrl+Shift+S`), Command Palette (`Ctrl+K` / `Ctrl+Shift+P`), Side Panel (`Ctrl+Alt+P`), Glance preview, Reader Mode (`Ctrl+Alt+R`), InPrivate tabs (`Ctrl+Shift+N`), and Omnibox `@g` / `@yt` / `@gh` / `@w` / `@ddg` / `@mdn` / `@r` / `@npm` keyword search. |
 | **Privacy & Identity** | DNS-over-HTTPS (`Cloudflare`, `Quad9`, `NextDNS`, `AdGuard`, `Google`, `Mullvad`, custom HTTPS endpoint), HTTPS-Only mode, `Sec-GPC: 1`, Standard/Strict Anti-Fingerprinting, Clean URL copy (`Ctrl+Shift+C`), Browser PIN Lock (`Ctrl+Shift+L`), authentic Edge CDP Client Hints + `window.chrome.webview` cloaking (`src/scripts/webview_cloak.js`), and zero `window.__ferox*` globals. |
-| **Password Manager & Sync** | DPAPI-encrypted `saved_passwords` table (`ferox://passwords`), Shadow DOM & 2-step login autofill (`src/scripts/password_bridge.js`), universal CSV/JSON import from 10+ browsers & managers (Zen, Firefox, Chrome, Edge, Brave, Cốc Cốc, Vivaldi, Opera, Bitwarden, 1Password, KeePass), `.feroxpass` AES-256-GCM export, and Encrypted Folder Sync (`ferox-sync-v1.feroxsync`). |
+| **Password Manager & Sync** | Hardware-backed `vault:v3:` `saved_passwords` table (`AES-256-GCM` DEK + TPM 2.0 CNG + DPAPI + optional PIN/passphrase lock, auto-migrated from `dpapi:v2:`) on `ferox://passwords`, Shadow DOM & 2-step login autofill (`src/scripts/password_bridge.js`), universal CSV/JSON import from 10+ browsers & managers (Zen, Firefox, Chrome, Edge, Brave, Cốc Cốc, Vivaldi, Opera, Bitwarden, 1Password, KeePass), `.feroxpass` AES-256-GCM export, and Encrypted Folder Sync (`ferox-sync-v1.feroxsync`). |
 | **Frameless Video Miniplayer** | Sidebar `#zenMediaBar`, floating hover PiP trigger (`Alt+P`), optional Auto-PiP on tab switch (`auto_pip_on_tab_switch`), 8-edge resize + drag anywhere, and background audio keep-playing close mode. |
 | **Personalization & Locales** | Dark & Soft Light themes, **14 Solid & Gradient Accents**, **6 Curated New Tab Wallpapers** (`Aurora`, `Midnight`, `Sunset`, `Forest`, `Ocean`, `Ember`) + custom `PNG`/`JPG`/`WebP` image upload, and bilingual **English / Tiếng Việt** UI. |
 | **Extensions & Importer** | Manifest V3 extensions via Chrome Web Store URL/ID, unpacked folder, `.zip`, or `.crx`; automatic Registry & AppData discovery for 10 browsers (`src/importer/`); Netscape HTML bookmark import/export; silent Inno Setup auto-updates verified via `SHA256SUMS.txt`. |
@@ -97,10 +97,10 @@ Ferox pairs a native **Win32 + Rust** host with Windows' built-in **Edge WebView
 
 ### 1. Windows Installer (Recommended)
 
-1. Download **`FeroxBrowser-Setup-1.3.0-windows-x64.exe`** and **`SHA256SUMS.txt`** from [GitHub Releases](https://github.com/bbnahihi/ferox-browser/releases/latest).
+1. Download **`FeroxBrowser-Setup-1.3.1-windows-x64.exe`** and **`SHA256SUMS.txt`** from [GitHub Releases](https://github.com/bbnahihi/ferox-browser/releases/latest).
 2. Verify the SHA-256 checksum in PowerShell:
    ```powershell
-   Get-FileHash .\FeroxBrowser-Setup-1.3.0-windows-x64.exe -Algorithm SHA256
+   Get-FileHash .\FeroxBrowser-Setup-1.3.1-windows-x64.exe -Algorithm SHA256
    Get-Content .\SHA256SUMS.txt
    ```
 3. Run the installer (per-user by default; no administrator rights required). Because the community installer is not yet Authenticode-signed, Windows SmartScreen may prompt on first run—verify `SHA256SUMS.txt` above first.
@@ -108,19 +108,19 @@ Ferox pairs a native **Win32 + Rust** host with Windows' built-in **Edge WebView
 ### 2. Silent PowerShell Install / Update
 
 ```powershell
-$setup = "$env:TEMP\FeroxBrowser-Setup-1.3.0-windows-x64.exe"
-Invoke-WebRequest "https://github.com/bbnahihi/ferox-browser/releases/latest/download/FeroxBrowser-Setup-1.3.0-windows-x64.exe" -OutFile $setup
+$setup = "$env:TEMP\FeroxBrowser-Setup-1.3.1-windows-x64.exe"
+Invoke-WebRequest "https://github.com/bbnahihi/ferox-browser/releases/latest/download/FeroxBrowser-Setup-1.3.1-windows-x64.exe" -OutFile $setup
 Get-FileHash $setup -Algorithm SHA256
 Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS" -Wait
 ```
 
 ### 3. WinGet Package Manifests
 
-Schema `1.6.0` manifests for `bbnahihi.FeroxBrowser` live under [`packaging/winget/manifests/b/bbnahihi/FeroxBrowser/1.3.0/`](packaging/winget/manifests/b/bbnahihi/FeroxBrowser/1.3.0/) and can be regenerated and validated for any release with:
+Schema `1.6.0` manifests for `bbnahihi.FeroxBrowser` live under [`packaging/winget/manifests/b/bbnahihi/FeroxBrowser/1.3.1/`](packaging/winget/manifests/b/bbnahihi/FeroxBrowser/1.3.1/) and can be regenerated and validated for any release with:
 
 ```powershell
 .\scripts\generate_winget_manifests.ps1
-winget validate --manifest .\packaging\winget\manifests\b\bbnahihi\FeroxBrowser\1.3.0
+winget validate --manifest .\packaging\winget\manifests\b\bbnahihi\FeroxBrowser\1.3.1
 ```
 
 ### 4. Building from Source
@@ -139,7 +139,7 @@ cargo build --release
 # Launch release binary
 .\target\release\ferox-browser.exe
 
-# (Optional) Build Windows installer -> target\dist\FeroxBrowser-Setup-1.3.0-windows-x64.exe
+# (Optional) Build Windows installer -> target\dist\FeroxBrowser-Setup-1.3.1-windows-x64.exe
 iscc installer\ferox-browser.iss
 ```
 
@@ -170,7 +170,7 @@ iscc installer\ferox-browser.iss
 | `ferox://history` | Browsing history search, recently closed tabs, and browser import |
 | `ferox://bookmarks` | Two-column Bookmark Manager with folders, sorting, bulk actions, and Netscape HTML import/export |
 | `ferox://downloads` | Download queue with speed/ETA, pause, resume, cancel, retry, and folder reveal |
-| `ferox://passwords` | DPAPI-encrypted credential manager, password generator, and `.feroxpass` / CSV tools |
+| `ferox://passwords` | Hardware-backed credential manager (TPM 2.0 + AES-256-GCM + optional PIN lock), password generator, and `.feroxpass` / CSV tools |
 | `ferox://settings` | 8-tab settings workspace with live search, appearance presets, RAM ceiling, DoH, sync, and updates |
 
 To test the bundled sample MV3 extension, open `ferox://extensions`, click **Load Unpacked**, and choose [`sample-extensions/dark-boost`](sample-extensions/dark-boost).
@@ -217,9 +217,9 @@ To test the bundled sample MV3 extension, open `ferox://extensions`, click **Loa
         |                   |                      |                   |
         v                   v                      v                   v
 +---------------+   +---------------+   +--------------------+   +------------+
-| WebView2 Host |   | AdblockEngine |   | SQLite WAL + DPAPI |   | Updater    |
+| WebView2 Host |   | AdblockEngine |   | SQLite WAL + TPM   |   | Updater    |
 | src/webview/  |   | adblock 0.13  |   | src/storage/       |   | src/       |
-| ui/shell.html |   | + YouTube JS  |   | src/security.rs    |   | updater.rs |
+| ui/shell.html |   | + YouTube JS  |   | src/vault.rs       |   | updater.rs |
 | ui/popup.html |   | + MV3 Ext.    |   | (%LOCALAPPDATA%)   |   | SHA-256 +  |
 | Content Tabs  |   | src/extensions|   | src/sync.rs        |   | Inno Setup |
 +---------------+   +---------------+   +--------------------+   +------------+
@@ -240,12 +240,12 @@ To test the bundled sample MV3 extension, open `ferox://extensions`, click **Loa
 │   ├── storage/              # SQLite WAL persistence
 │   ├── webview/              # WebView2 environment, memory measurement, MV3 & privacy
 │   ├── window/               # Win32 window, DPI layout, overlays, dialogs
-│   └── ...                   # adblock_engine, extensions, ipc, security, shortcuts, sync, updater
+│   └── ...                   # adblock_engine, extensions, ipc, security, shortcuts, sync, updater, vault
 └── ui/                       # Embedded HTML/CSS/JS bundles served on ferox.app
 ```
 
 - **Local Data**: `%LOCALAPPDATA%\Ferox\FeroxBrowser\data\ferox.db` (SQLite WAL), `profile\` (WebView2 profile), `adblock\` (filter cache), `wallpapers\` (custom user backdrop). Pass `--dev` for isolated `data-dev\`.
-- **Encryption**: Saved passwords use Windows DPAPI (`CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN`); `.feroxpass` backups and `.feroxsync` folder sync use `PBKDF2-HMAC-SHA256` (`600,000` rounds in v2) + `AES-256-GCM` with authenticated header AAD.
+- **Encryption**: Saved passwords use `vault:v3:` envelope encryption — a random 256-bit DEK encrypts each row with `AES-256-GCM` and AAD bound to `ferox-pw-v3|<origin>|<username>`. The DEK is wrapped by a non-exportable Windows CNG TPM 2.0 RSA-2048 OAEP-SHA256 key (`Microsoft Platform Crypto Provider`) + DPAPI (`CRYPTPROTECT_UI_FORBIDDEN`), plus optional `PBKDF2-HMAC-SHA256` (`600,000` rounds) PIN/passphrase wrapping that zeroizes the DEK from RAM when locked (with automatic fallback when TPM is unavailable and seamless migration from legacy `dpapi:v2:` rows). `.feroxpass` backups and `.feroxsync` folder sync use `PBKDF2-HMAC-SHA256` (`600,000` rounds in v2) + `AES-256-GCM` with authenticated header AAD.
 
 </details>
 
@@ -265,7 +265,7 @@ cargo build --release
 | **Browser exits immediately with WebView2 error** | WebView2 Runtime missing or damaged | Install the [Microsoft Edge WebView2 Evergreen Runtime (x64)](https://developer.microsoft.com/microsoft-edge/webview2/) |
 | **Build warning: `rc.exe not found`** | Windows SDK `rc.exe` is not on `PATH` | Install Windows 10/11 SDK to embed `ferox.ico`; compilation still succeeds |
 | **Auto-update reports checksum mismatch** | Release lacks `SHA256SUMS.txt` or has a UTF-8 BOM | Ensure `SHA256SUMS.txt` is UTF-8 without BOM and matches `Get-FileHash` |
-| **Saved passwords don't decrypt on a new PC** | Windows DPAPI binds keys to the local Windows user | Export `.feroxpass` or enable Encrypted Folder Sync before migrating machines |
+| **Saved passwords don't decrypt on a new PC** | Local vault DEK is bound to this PC's TPM 2.0 / Windows user account | Export `.feroxpass` or enable Encrypted Folder Sync before migrating machines |
 
 </details>
 

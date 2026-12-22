@@ -61,7 +61,7 @@ fn embed_windows_icon(manifest_dir: &Path) {
     let res_path = out_dir.join("ferox_icon.res");
 
     let icon_forward = icon_path.to_string_lossy().replace('\\', "/");
-    let pkg_ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.3.0".to_string());
+    let pkg_ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.3.1".to_string());
     let parts: Vec<u16> = pkg_ver
         .split('.')
         .map(|p| {
