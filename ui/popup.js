@@ -8,6 +8,17 @@ let currentKind = null;
 let mediaRangeDragging = false;
 let cachedPopupDownloads = [];
 const popupDlSpeedMap = new Map();
+let pwArmedAt = 0;
+document.addEventListener("visibilitychange", () => { pwArmedAt = performance.now(); });
+
+// A page can make this popup open under the pointer in the middle of a double click, so a click
+// that comes too soon after it opened is dropped and restarts the wait.
+function pwClickIsDeliberate() {
+  const now = performance.now();
+  if (now - pwArmedAt >= 500) return true;
+  pwArmedAt = now;
+  return false;
+}
 
 const t = (key, vars) => window.FEROX_T(lastState?.settings?.language || "en", key, vars);
 
@@ -570,6 +581,7 @@ window.chrome.webview.addEventListener("message", (ev) => {
     mediaRangeDragging = false;
     const p = msg.payload;
     const kindChanged = currentKind !== p.kind;
+    pwArmedAt = performance.now();
     renderPopup(p.kind, p.state, p.adblock, p.suggestions, null, p.query || "", p.popup_width ?? null, p.prompt || null);
     if (kindChanged || p.kind !== "omnibox") {
       root.classList.remove("popup-enter");

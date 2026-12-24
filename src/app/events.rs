@@ -5,7 +5,7 @@ use std::time::Instant;
 use base64::Engine;
 use chrono::Utc;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
+    COREWEBVIEW2_PERMISSION_STATE_DENY,
 };
 
 use crate::events::{AppEvent, GlanceAction, MiniplayerAction, PageContextAction, PanelAction};
@@ -22,18 +22,18 @@ use crate::shortcuts::{match_shortcut, BrowserShortcut};
 use crate::storage::ExtensionMeta;
 use crate::urls::{
     build_blocked_url, build_blocked_url_with_fallback, build_error_url,
-    build_search_url_with_custom, extract_error_target_url, internal_page_name, to_display_url,
-    to_real_url,
+    build_search_url_with_custom, can_show_pending_url, extract_error_target_url,
+    internal_page_name, is_web_content_url, same_url, to_display_url, to_real_url,
 };
 use crate::util::{extract_host, is_http_url};
 use crate::webview::{
     add_browser_extension, allow_tab_internal_nav, apply_browser_identity,
     build_browser_identity_from_native_json, close_controller, configure_virtual_host,
-    download_pause, ensure_webview_resumed, execute_media_script, execute_script,
+    download_pause, ensure_webview_resumed, execute_media_script, execute_script, get_source_url,
     measure_browser_memory, move_focus_programmatic, navigate, refresh_extensions,
     remove_document_created_script, set_controller_bounds, set_controller_parent,
     set_controller_visible, set_memory_target_low, set_zoom_factor,
-    should_show_network_error_page, show_system_print_ui, url_origin, web_error_status_code,
+    show_system_print_ui, url_origin, web_error_status_code,
 };
 use crate::window::{
     destroy_auth_popup_hwnd, set_process_eco_qos, TIMER_AUTO_UPDATE, TIMER_MEDIA_POLL,
@@ -163,10 +163,7 @@ impl BrowserApp {
                 });
                 self.mark_shell_dirty();
                 if tab_id == self.active_tab_id {
-                    let (cw, _) = self.window.client_size();
-                    let w_css = (cw as f64) / self.window.dpi_scale();
-                    let top_y = self.window.top_inset_css() + self.full_chrome_height_css() + 6.0;
-                    self.open_ui_popup("passwords", (w_css - 370.0).max(12.0), top_y, 330.0, 260.0);
+                    self.open_passwords_popup();
                 }
             }
             AppEvent::PasswordAutofillQuery { tab_id, origin } => {
@@ -204,9 +201,19 @@ impl BrowserApp {
                         || tab_origin.starts_with("http://127.0.0.1");
                     secure_origin && tab_origin == item.origin
                 } else {
-                    can_autofill_origin(&tab_origin, &item.origin)
+                    tab_origin == item.origin
                 };
                 if !allowed {
+                    // The page can influence its own dropdown, so another origin's password is
+                    // released only by a choice in browser-owned UI (FillSavedPassword).
+                    if !auto
+                        && !self.is_locked
+                        && tab_id == self.active_tab_id
+                        && self.popup_kind.is_none()
+                        && can_autofill_origin(&tab_origin, &item.origin)
+                    {
+                        self.open_passwords_popup();
+                    }
                     return;
                 }
                 if let Ok(pw) =
@@ -216,6 +223,7 @@ impl BrowserApp {
                     if let Some(wv) = &tab.webview {
                         let script = build_fill_password_script(
                             &tab.internal_sym_key,
+                            &tab_origin,
                             &item.username,
                             &pw,
                             auto,
@@ -234,6 +242,7 @@ impl BrowserApp {
                 is_success,
                 error_status,
                 http_status,
+                network_error,
             } => self.on_tab_nav_completed(
                 tab_id,
                 &url,
@@ -243,6 +252,7 @@ impl BrowserApp {
                 is_success,
                 error_status,
                 http_status,
+                network_error,
             ),
             AppEvent::TabProcessFailed {
                 tab_id,
@@ -503,7 +513,12 @@ impl BrowserApp {
             }
             AppEvent::TabSourceChanged { tab_id, url } => {
                 let display = to_display_url(&url);
+                let spoof =
+                    check_homograph_host(&display).map(|s| (s.unicode_host, s.punycode_host));
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    tab.spoof_warning = spoof;
+                    tab.user_nav_url = None;
+                    tab.web_content_seen |= is_web_content_url(&url);
                     if display.starts_with("ferox://error") {
                         if tab.error_original_url.is_none() {
                             tab.error_original_url = extract_error_target_url(&display);
@@ -1030,8 +1045,20 @@ impl BrowserApp {
                 self.finish_tab_controller_ready(tab_id, gen, result);
             }
             AppEvent::HttpsUpgradeRedirect { tab_id, https_url } => {
+                let original = self
+                    .security_state
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pending_https_upgrades
+                    .get(&tab_id)
+                    .cloned();
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                    t.url = https_url.clone();
+                    // Keep a typed http:// address marked as typed after its upgrade.
+                    t.user_nav_url = t
+                        .user_nav_url
+                        .take()
+                        .filter(|u| original.is_some_and(|o| same_url(u, &o)))
+                        .map(|_| https_url.clone());
                     t.is_loading = true;
                     if let Some(wv) = &t.webview {
                         navigate(wv, &https_url);
@@ -1114,6 +1141,13 @@ impl BrowserApp {
                 self.mark_shell_dirty();
             }
         }
+    }
+
+    fn open_passwords_popup(&mut self) {
+        let (cw, _) = self.window.client_size();
+        let w_css = (cw as f64) / self.window.dpi_scale();
+        let top_y = self.window.top_inset_css() + self.full_chrome_height_css() + 6.0;
+        self.open_ui_popup("passwords", (w_css - 370.0).max(12.0), top_y, 330.0, 260.0);
     }
 
     fn redirect_tab_to_blocked(&mut self, tab_id: u64, blocked: String, cert_err: Option<String>) {
@@ -1405,14 +1439,18 @@ impl BrowserApp {
                     (!display.starts_with("ferox://") && display != "about:blank")
                         .then_some(display.clone());
             }
-            tab.url = display.clone();
+            let committed = tab.webview.as_ref().map(get_source_url).unwrap_or_default();
+            let typed = tab.user_nav_url.take().is_some_and(|u| same_url(&u, &display));
+            if typed || can_show_pending_url(tab.web_content_seen, &committed, &display) {
+                tab.url = display.clone();
+                tab.spoof_warning = spoof;
+            }
             tab.media_snapshot = None;
             tab.reader_mode_active = false;
             if !display.starts_with("ferox://blocked") {
                 tab.cert_error = None;
             }
             tab.blocked_popups.clear();
-            tab.spoof_warning = spoof;
         }
         if self.miniplayer_tab_id == Some(tab_id)
             && (display.starts_with("ferox://") || !self.miniplayer_reparented)
@@ -1435,6 +1473,7 @@ impl BrowserApp {
         is_success: bool,
         error_status: i32,
         http_status: i32,
+        network_error: bool,
     ) {
         let display = to_display_url(url);
         let mut is_priv = false;
@@ -1444,6 +1483,7 @@ impl BrowserApp {
         let spoof = check_homograph_host(&display).map(|s| (s.unicode_host, s.punycode_host));
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.is_loading = false;
+            tab.web_content_seen |= is_web_content_url(url);
             tab.url = display.clone();
             pending_nav = tab.pending_nav_url.take();
             if is_success && !display.starts_with("ferox://error") {
@@ -1509,35 +1549,30 @@ impl BrowserApp {
 
         if !is_success
             && !cert_err_present
-            && should_show_network_error_page(error_status, http_status)
+            && network_error
         {
-            let recent_download_abort = error_status
-                == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED.0
-                && self
-                    .last_download_started_at
-                    .is_some_and(|t| t.elapsed().as_millis() < 2000);
-            if !recent_download_abort {
-                let failed_url = if !display.is_empty()
-                    && !display.starts_with("ferox://")
-                    && display != "about:blank"
-                {
-                    display.clone()
-                } else {
-                    pending_nav.unwrap_or_default()
-                };
-                if !failed_url.is_empty()
-                    && !failed_url.starts_with("ferox://")
-                    && failed_url != "about:blank"
-                {
-                    let code = web_error_status_code(error_status);
-                    let err_url = build_error_url("network", code, &failed_url, "");
-                    self.redirect_tab_to_error(tab_id, err_url, Some(failed_url));
-                    return;
-                }
+            let failed_url = if !display.is_empty()
+                && !display.starts_with("ferox://")
+                && display != "about:blank"
+            {
+                display.clone()
+            } else {
+                pending_nav.unwrap_or_default()
+            };
+            if !failed_url.is_empty()
+                && !failed_url.starts_with("ferox://")
+                && failed_url != "about:blank"
+            {
+                let code = web_error_status_code(error_status);
+                let err_url = build_error_url("network", code, &failed_url, "");
+                self.redirect_tab_to_error(tab_id, err_url, Some(failed_url));
+                return;
             }
         }
 
-        if !is_priv && !display.starts_with("ferox://") {
+        // A stopped, superseded or download navigation is not a new visit to the page on screen.
+        let page_loaded = is_success || http_status > 0;
+        if page_loaded && !is_priv && !display.starts_with("ferox://") {
             let _ = self.storage.record_history(&display, &hist_title);
         }
         let new_host = extract_host(&display);
@@ -1683,7 +1718,6 @@ impl BrowserApp {
         is_private: bool,
         operation: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation,
     ) {
-        self.last_download_started_at = Some(Instant::now());
         let filename = PathBuf::from(&save_path)
             .file_name()
             .map(|n| n.to_string_lossy().to_string())

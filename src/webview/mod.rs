@@ -561,11 +561,23 @@ pub fn apply_de_edge_settings(webview: &ICoreWebView2, disable_default_script_di
     }
 }
 
-pub fn should_show_network_error_page(error_status: i32, http_status: i32) -> bool {
-    if http_status > 0 {
-        return false;
-    }
-    matches!(error_status, 6 | 7 | 9 | 10 | 11 | 12 | 13 | 15)
+/// `error_page`: WebView2 loaded its own error page (ContentLoading `IsErrorPage`). The status alone
+/// is not enough: a refused connection reports 0, and a stopped, superseded, 204 or download
+/// navigation reports 9 while the previous page stays in place.
+/// `back_forward`: going back to a no-store POST result loads the browser's "Resubmit the form?"
+/// page, which looks like a refused connection (status 0) and must stay.
+pub fn should_show_network_error_page(
+    error_status: i32,
+    http_status: i32,
+    error_page: bool,
+    back_forward: bool,
+) -> bool {
+    // Certificate (1-5), canceled (14) and authentication (17, 18) errors are handled elsewhere.
+    // A status below 400 is left over from a redirect to a server that then failed.
+    error_page
+        && http_status < 400
+        && !matches!(error_status, 1..=5 | 14 | 17 | 18)
+        && !(error_status == 0 && back_forward)
 }
 
 pub fn show_system_print_ui(webview: &ICoreWebView2) {
@@ -1052,24 +1064,32 @@ mod tests {
     #[test]
     fn test_should_show_network_error_page() {
         // Cloudflare / Turnstile challenges and HTTP 4xx/5xx pages deliver HTTP status codes -> keep page!
-        assert!(!super::should_show_network_error_page(8, 403));
-        assert!(!super::should_show_network_error_page(8, 503));
-        assert!(!super::should_show_network_error_page(8, 0));
-        assert!(!super::should_show_network_error_page(0, 404));
-        assert!(!super::should_show_network_error_page(0, 500));
-        assert!(!super::should_show_network_error_page(12, 403));
+        assert!(!super::should_show_network_error_page(8, 403, true, false));
+        assert!(!super::should_show_network_error_page(8, 503, true, false));
+        assert!(!super::should_show_network_error_page(0, 404, true, false));
+        assert!(!super::should_show_network_error_page(0, 500, true, false));
+        assert!(!super::should_show_network_error_page(12, 403, true, false));
 
         // Canceled, auth prompt, and cert errors (handled elsewhere) -> false
-        assert!(!super::should_show_network_error_page(14, 0));
-        assert!(!super::should_show_network_error_page(17, 0));
-        assert!(!super::should_show_network_error_page(18, 0));
-        assert!(!super::should_show_network_error_page(2, 0));
-        assert!(!super::should_show_network_error_page(0, 0));
+        assert!(!super::should_show_network_error_page(14, 0, true, false));
+        assert!(!super::should_show_network_error_page(17, 0, true, false));
+        assert!(!super::should_show_network_error_page(18, 0, true, false));
+        assert!(!super::should_show_network_error_page(2, 0, true, false));
+
+        // Stopped, superseded, 204 and download navigations load no error page -> keep page
+        assert!(!super::should_show_network_error_page(9, 0, false, false));
+
+        // "Resubmit the form?" after Back -> keep page; other failures after Back -> error page
+        assert!(!super::should_show_network_error_page(0, 0, true, true));
+        assert!(super::should_show_network_error_page(13, 0, true, true));
+        // Redirect (302) to a server that refuses the connection -> error page
+        assert!(super::should_show_network_error_page(0, 302, true, false));
 
         // Genuine transport / DNS / connection failures with no HTTP response -> true
-        for status in [6, 7, 9, 10, 11, 12, 13, 15] {
+        // (0: refused connection, 8: empty response, as observed on WebView2 159)
+        for status in [0, 6, 7, 8, 9, 10, 11, 12, 13, 15] {
             assert!(
-                super::should_show_network_error_page(status, 0),
+                super::should_show_network_error_page(status, 0, true, false),
                 "expected transport error status {} to show network error page",
                 status
             );

@@ -905,10 +905,14 @@ function renderPasswordsPopup(state) {
   document.getElementById("btnPwConfirmSave")?.addEventListener("click", () => send("ConfirmPendingPasswordSave", { save: true }));
   document.getElementById("btnPwDismissSave")?.addEventListener("click", () => send("ConfirmPendingPasswordSave", { save: false }));
   root.querySelectorAll("[data-pw-fill]").forEach((b) => {
-    b.addEventListener("click", () => send("FillSavedPassword", { id: Number(b.dataset.pwFill) }));
+    b.addEventListener("click", () => {
+      if (pwClickIsDeliberate()) send("FillSavedPassword", { id: Number(b.dataset.pwFill) });
+    });
   });
   root.querySelectorAll("[data-pw-copy]").forEach((b) => {
-    b.addEventListener("click", () => send("CopySavedPassword", { id: Number(b.dataset.pwCopy) }));
+    b.addEventListener("click", () => {
+      if (pwClickIsDeliberate()) send("CopySavedPassword", { id: Number(b.dataset.pwCopy) });
+    });
   });
 
   const targetH = 62 + (prompt ? 116 : 0) + (creds.length > 0 ? creds.length * 60 : (!prompt ? 56 : 0));

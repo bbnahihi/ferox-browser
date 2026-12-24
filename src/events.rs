@@ -98,6 +98,8 @@ pub enum AppEvent {
         is_success: bool,
         error_status: i32,
         http_status: i32,
+        /// See `should_show_network_error_page`.
+        network_error: bool,
     },
     TabProcessFailed {
         tab_id: u64,

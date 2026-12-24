@@ -31,9 +31,9 @@ use crate::util::{extract_host, is_http_url, write_atomic, DEFAULT_BOOKMARK_FOLD
 use crate::webview::{
     add_browser_extension, apply_tracking_prevention, clear_browsing_data,
     clear_origin_storage_cdp, clear_site_cookies, download_cancel, download_pause,
-    download_resume, ensure_webview_resumed, execute_script, measure_browser_memory,
-    move_focus_programmatic, post_json, remove_extension, set_controller_bounds,
-    set_extension_enabled, url_origin,
+    download_resume, ensure_webview_resumed, execute_script, get_source_url,
+    measure_browser_memory, move_focus_programmatic, post_json, remove_extension,
+    set_controller_bounds, set_extension_enabled, url_origin,
 };
 use crate::window::{
     copy_text_to_clipboard, open_shell_path, read_text_from_clipboard, show_in_explorer,
@@ -2190,13 +2190,13 @@ impl BrowserApp {
                 };
                 let mut filled = false;
                 if let Some(tab) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
-                    let tab_origin = url_origin(&tab.url);
-                    if !tab.is_private
-                        && crate::security::can_autofill_origin(&tab_origin, &item.origin)
-                    {
-                        if let Some(wv) = &tab.webview {
+                    if let Some(wv) = tab.webview.as_ref().filter(|_| !tab.is_private) {
+                        // Check the document on screen, not `tab.url`, which can be pending.
+                        let tab_origin = url_origin(&get_source_url(wv));
+                        if crate::security::can_autofill_origin(&tab_origin, &item.origin) {
                             let script = build_fill_password_script(
                                 &tab.internal_sym_key,
+                                &tab_origin,
                                 &item.username,
                                 &pw,
                                 false,

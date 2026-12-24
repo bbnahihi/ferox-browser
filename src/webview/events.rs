@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
@@ -41,7 +43,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
-    ContainsFullScreenElementChangedEventHandler, ContextMenuRequestedEventHandler,
+    ContainsFullScreenElementChangedEventHandler, ContentLoadingEventHandler,
+    ContextMenuRequestedEventHandler,
     CreateCoreWebView2ControllerCompletedHandler, CustomItemSelectedEventHandler,
     DOMContentLoadedEventHandler, DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
     FaviconChangedEventHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
@@ -65,6 +68,7 @@ use super::extensions_privacy::{apply_autofill_settings, url_origin};
 use super::{
     apply_browser_identity, apply_de_edge_settings, close_controller,
     configure_chrome_webview_settings, create_controller_raw, execute_script, get_source_url,
+    should_show_network_error_page,
     get_title, set_controller_bounds, set_controller_visible, BrowserIdentity, RuntimeSecurityState,
 };
 use super::extensions_privacy::add_document_created_script_fire_and_forget;
@@ -869,8 +873,18 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
     let ab_ns = ctx.adblock.adblock.clone();
     let sec_ns = ctx.security_state.clone();
     let perms_ns = ctx.site_permissions.clone();
+    let error_page = Rc::new(Cell::new(false));
+    let error_page_ns = Rc::clone(&error_page);
+    let back_forward = Rc::new(Cell::new(false));
+    let back_forward_ns = Rc::clone(&back_forward);
     let ns_handler = NavigationStartingEventHandler::create(Box::new(move |sender, args| {
+        error_page_ns.set(false);
         let Some(a) = args else { return Ok(()) };
+        let mut kind = Default::default();
+        if let Ok(a3) = a.cast::<ICoreWebView2NavigationStartingEventArgs3>() {
+            let _ = a3.NavigationKind(&mut kind);
+        }
+        back_forward_ns.set(kind == COREWEBVIEW2_NAVIGATION_KIND_BACK_OR_FORWARD);
         let mut pw = PWSTR::null();
         let uri = if a.Uri(&mut pw).is_ok() {
             take_pwstr(pw)
@@ -1019,6 +1033,17 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
     }));
     let _ = webview.add_FrameNavigationStarting(&fns_handler, &mut tok);
 
+    let error_page_cl = Rc::clone(&error_page);
+    let cl_handler = ContentLoadingEventHandler::create(Box::new(move |_, args| {
+        let mut is_error = windows_core::BOOL(0);
+        if let Some(a) = args {
+            let _ = a.IsErrorPage(&mut is_error);
+        }
+        error_page_cl.set(is_error.as_bool());
+        Ok(())
+    }));
+    let _ = webview.add_ContentLoading(&cl_handler, &mut tok);
+
     let tx_nc = ctx.tx.clone();
     let nc_handler = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
         let mut is_ok = windows_core::BOOL(1);
@@ -1046,6 +1071,12 @@ unsafe fn attach_navigation_handlers(webview: &ICoreWebView2, ctx: &TabEventCont
             is_success: is_ok.as_bool(),
             error_status: web_err.0,
             http_status,
+            network_error: should_show_network_error_page(
+                web_err.0,
+                http_status,
+                error_page.get(),
+                back_forward.get(),
+            ),
         });
         Ok(())
     }));

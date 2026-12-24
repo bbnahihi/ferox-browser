@@ -20,6 +20,11 @@
     : null;
   const objCreate = Object.create;
   const objKeys = Object.keys;
+  // The dropdown is built after page scripts ran, so page overrides of these must not see it.
+  const reflectApply = Reflect.apply;
+  const nativeAddListener = EventTarget.prototype.addEventListener;
+  const nativeAttachShadow = Element.prototype.attachShadow;
+  const listen = (el, type, fn) => reflectApply(nativeAddListener, el, [type, fn]);
   const safePost = (fields) => {
     if (!feroxPostMsg) return;
     const obj = objCreate(null);
@@ -359,7 +364,7 @@
     shadowHost = document.createElement('div');
     shadowHost.setAttribute('data-ferox-pw-ui', '1');
     shadowHost.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647;pointer-events:none;';
-    shadowRoot = shadowHost.attachShadow({ mode: 'closed' });
+    shadowRoot = reflectApply(nativeAttachShadow, shadowHost, [{ mode: 'closed' }]);
 
     const style = document.createElement('style');
     style.textContent = `
@@ -520,7 +525,8 @@
     badgeBtn.type = 'button';
     badgeBtn.className = 'fpw-badge';
     badgeBtn.appendChild(makeKeyIcon(13, 2.1, true));
-    badgeBtn.addEventListener('mousedown', (e) => {
+    listen(badgeBtn, 'mousedown', (e) => {
+      if (e.isTrusted !== true) return;
       e.preventDefault();
       e.stopPropagation();
       if (!activeInput) return;
@@ -661,11 +667,12 @@
       btn.appendChild(ico);
       btn.appendChild(meta);
 
-      btn.addEventListener('mouseenter', () => {
+      listen(btn, 'mouseenter', () => {
         selectedIdx = idx;
         list.querySelectorAll('.fpw-item').forEach((n, i) => n.classList.toggle('selected', i === idx));
       });
-      btn.addEventListener('mousedown', (e) => {
+      listen(btn, 'mousedown', (e) => {
+        if (e.isTrusted !== true) return;
         e.preventDefault();
         e.stopPropagation();
         chooseCredential(item);
@@ -806,6 +813,7 @@
 
   if (IS_TOP_FRAME) {
     document.addEventListener('focusin', (ev) => {
+      if (ev.isTrusted !== true) return;
       clearTimeout(hideBadgeTimer);
       const path = ev.composedPath ? ev.composedPath() : [ev.target];
       const inp = path.find((n) => n && n.tagName === 'INPUT');
@@ -850,7 +858,8 @@
     }, true);
 
     document.addEventListener('keydown', (ev) => {
-      if (dropdownOpen && filteredItems.length > 0) {
+      // Page scripts can dispatch key events: only a real key press may pick a credential.
+      if (ev.isTrusted === true && dropdownOpen && filteredItems.length > 0) {
         if (ev.key === 'ArrowDown') {
           ev.preventDefault();
           ev.stopPropagation();

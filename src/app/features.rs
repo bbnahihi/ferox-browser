@@ -15,15 +15,15 @@ use crate::ipc::{
     RecentlyClosedTabItem, SavedPasswordItem, SiteCredentialSummary, SitePermissionItem,
     TabSummary,
 };
-use crate::security::build_privacy_shield_script;
+use crate::security::{build_privacy_shield_script, check_homograph_host};
 use crate::sync::sync_with_folder;
 use crate::urls::{internal_page_name, to_display_url, to_real_url, INTERNAL_PAGES};
 use crate::util::{extract_host, is_http_url, PERMISSION_KINDS};
 use crate::webview::{
     add_document_created_script, allow_tab_internal_nav, apply_tab_security_settings,
     build_find_in_page_script, clear_browsing_data, close_controller, execute_find_in_page,
-    execute_script, go_back, go_forward, hard_reload, move_focus_programmatic, navigate,
-    open_devtools, post_json, reload, remove_document_created_script, set_controller_visible,
+    execute_script, get_source_url, go_back, go_forward, hard_reload, move_focus_programmatic,
+    navigate, open_devtools, post_json, reload, remove_document_created_script, set_controller_visible,
     set_muted, set_zoom_factor, show_system_print_ui, stop, url_origin, TabScriptKind,
 };
 use crate::window::{clear_clipboard_if_matches, copy_text_to_clipboard};
@@ -98,7 +98,7 @@ impl BrowserApp {
             .unwrap_or_else(|e| e.into_inner());
         for t in &self.tabs {
             if let Some(wv) = &t.webview {
-                let origin = url_origin(&t.url);
+                let origin = url_origin(t.pending_nav_url.as_deref().unwrap_or(&t.url));
                 let js_enabled = if origin.is_empty() {
                     true
                 } else {
@@ -495,6 +495,9 @@ impl BrowserApp {
         let real = to_real_url(&display);
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == self.active_tab_id) {
             let tid = t.id;
+            t.spoof_warning =
+                check_homograph_host(&display).map(|s| (s.unicode_host, s.punycode_host));
+            t.user_nav_url = Some(display.clone());
             t.url = display;
             if let Some(wv) = &t.webview {
                 allow_tab_internal_nav(&self.security_state, tid, &real);
@@ -1465,7 +1468,7 @@ impl BrowserApp {
         let Some(wv) = &tab.webview else {
             return;
         };
-        let origin = url_origin(&tab.url);
+        let origin = url_origin(&get_source_url(wv));
         if origin.is_empty() {
             return;
         }
