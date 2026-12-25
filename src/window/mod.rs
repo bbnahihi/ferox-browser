@@ -33,10 +33,10 @@ use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDR
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetSystemMetrics,
     GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed, KillTimer,
-    LoadCursorW, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
+    LoadCursorW, LoadImageW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
     SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow,
     CREATESTRUCTW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA,
-    HCURSOR, HICON, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTCAPTION, HWND_BOTTOM, HWND_TOP, ICON_BIG,
+    HCURSOR, HICON, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTCAPTION, HWND_BOTTOM, HWND_TOP, ICON_BIG,
     ICON_SMALL, IDC_ARROW, IDC_SIZEWE, IMAGE_ICON, LR_SHARED, MINMAXINFO, NCCALCSIZE_PARAMS,
     SIZE_MINIMIZED, SM_CXICON, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CXSMICON, SM_CYICON,
     SM_CYSIZEFRAME, SM_CYSMICON, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
@@ -1174,6 +1174,20 @@ impl BrowserWindow {
     pub fn close(&self) {
         unsafe {
             let _ = PostMessageW(Some(self.hwnd_main), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    /// Native yes/no prompt, defaulting to "No". Web content cannot draw over or imitate it.
+    pub fn confirm(&self, title: &str, message: &str) -> bool {
+        let title_w = HSTRING::from(title);
+        let message_w = HSTRING::from(message);
+        unsafe {
+            MessageBoxW(
+                Some(self.hwnd_main),
+                PCWSTR(message_w.as_ptr()),
+                PCWSTR(title_w.as_ptr()),
+                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+            ) == IDYES
         }
     }
 

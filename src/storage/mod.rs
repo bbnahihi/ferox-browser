@@ -148,6 +148,19 @@ impl Storage {
         let _ = self.set_kv("total_blocked", &total.to_string());
     }
 
+    /// Makes the next start reopen the session once, even when session restore is off.
+    pub fn set_crash_restore(&self) {
+        let _ = self.set_kv("crash_restore", "1");
+    }
+
+    pub fn take_crash_restore(&self) -> bool {
+        let pending = self.get_kv("crash_restore").is_some();
+        if pending {
+            let _ = self.delete_kv("crash_restore");
+        }
+        pending
+    }
+
     pub fn get_pin_hash(&self) -> Option<String> {
         self.get_kv("browser_pin_hash")
             .filter(|s| !s.trim().is_empty())

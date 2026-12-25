@@ -45,6 +45,10 @@ use webview::create_environment;
 use window::BrowserWindow;
 
 fn resolve_data_dir(dev_mode: bool) -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("FEROX_SMOKE_DIR") {
+        return PathBuf::from(dir);
+    }
     let base = if let Some(proj) = ProjectDirs::from("app", "Ferox", "FeroxBrowser") {
         proj.data_local_dir().to_path_buf()
     } else if let Ok(local) = std::env::var("LOCALAPPDATA") {
@@ -139,6 +143,10 @@ fn main() {
     let adblock_handle = std::thread::spawn(move || {
         Arc::new(RwLock::new(AdblockEngine::from_init_config(adblock_dir, ab_config)))
     });
+
+    if instance_guard.is_some() {
+        extensions::apply_staged_updates(&data_dir.join("extensions"));
+    }
 
     let env = match create_environment(&data_dir.join("profile"), &settings) {
         Ok(e) => e,

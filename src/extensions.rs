@@ -1,11 +1,13 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use ring::signature::{UnparsedPublicKey, RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
 use crate::ipc::ExtensionInfo;
@@ -89,6 +91,7 @@ struct ParsedManifest {
     pub options_path: Option<String>,
     pub icon_data_url: Option<String>,
     pub permissions: Vec<String>,
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,6 +107,15 @@ struct RawManifest {
     options_ui: Option<OptionsUi>,
     permissions: Option<Vec<String>>,
     host_permissions: Option<Vec<String>>,
+    #[serde(default)]
+    content_scripts: Vec<ContentScript>,
+    key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ContentScript {
+    #[serde(default)]
+    matches: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -117,11 +129,57 @@ struct OptionsUi {
     page: Option<String>,
 }
 
+/// Chromium accepts a BOM and `//` or `/* */` comments in manifests; serde_json does not.
+fn to_strict_json(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.trim_start_matches('\u{feff}').chars().peekable();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            if c == '\\' {
+                out.extend(chars.next());
+            } else if c == '"' {
+                in_string = false;
+            }
+        } else if c == '/' && chars.peek() == Some(&'/') {
+            while chars.next_if(|&n| n != '\n').is_some() {}
+        } else if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            let mut prev = ' ';
+            for n in chars.by_ref() {
+                if prev == '*' && n == '/' {
+                    break;
+                }
+                prev = n;
+            }
+            out.push(' ');
+        } else {
+            in_string = c == '"';
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Makes extension-controlled text safe for a native prompt: one short line, with no control or
+/// invisible formatting characters that could hide or reorder what follows it.
+fn prompt_text(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        })
+        .take(max_chars)
+        .collect()
+}
+
 fn parse_manifest(ext_dir: &Path) -> Result<ParsedManifest, String> {
     let manifest_path = ext_dir.join("manifest.json");
     let raw_str = std::fs::read_to_string(&manifest_path)
         .map_err(|e| format!("Không đọc được manifest.json: {}", e))?;
-    let raw: RawManifest = serde_json::from_str(&raw_str)
+    let raw: RawManifest = serde_json::from_str(&to_strict_json(&raw_str))
         .map_err(|e| format!("manifest.json không hợp lệ: {}", e))?;
 
     let mut name = raw
@@ -168,6 +226,9 @@ fn parse_manifest(ext_dir: &Path) -> Result<ParsedManifest, String> {
     if let Some(hosts) = raw.host_permissions {
         permissions.extend(hosts);
     }
+    permissions.extend(raw.content_scripts.into_iter().flat_map(|c| c.matches));
+    let mut seen = HashSet::new();
+    permissions.retain(|p| seen.insert(p.clone()));
 
     Ok(ParsedManifest {
         name,
@@ -177,7 +238,52 @@ fn parse_manifest(ext_dir: &Path) -> Result<ParsedManifest, String> {
         options_path,
         icon_data_url,
         permissions,
+        key: raw.key,
     })
+}
+
+pub struct ExtensionConsent {
+    pub name: String,
+    pub permissions: Vec<String>,
+}
+
+/// What the user must agree to before `dir` is installed.
+pub fn read_extension_consent(dir: &Path) -> Result<ExtensionConsent, String> {
+    parse_manifest(dir).map(|m| ExtensionConsent {
+        name: prompt_text(&m.name, 60),
+        permissions: m.permissions,
+    })
+}
+
+/// Bullet list for the native consent prompt, most powerful permissions first.
+pub fn format_permission_list(permissions: &[String], english: bool) -> String {
+    const MAX_SHOWN: usize = 16;
+    const POWERFUL: &[&str] = &[
+        "debugger", "nativeMessaging", "proxy", "management", "cookies", "history", "webRequest",
+        "webRequestBlocking", "clipboardRead", "userScripts", "desktopCapture", "tabCapture",
+        "downloads", "privacy",
+    ];
+    if permissions.is_empty() {
+        return if english { "• No special permissions" } else { "• Không cần quyền đặc biệt" }.to_string();
+    }
+    let all_sites = |p: &str| matches!(p, "<all_urls>" | "*://*/*" | "http://*/*" | "https://*/*");
+    let mut lines = Vec::new();
+    if permissions.iter().any(|p| all_sites(p)) {
+        lines.push(if english {
+            "• Read and change your data on ALL websites".to_string()
+        } else {
+            "• Đọc và thay đổi dữ liệu của bạn trên MỌI trang web".to_string()
+        });
+    }
+    let mut rest: Vec<&String> = permissions.iter().filter(|p| !all_sites(p)).collect();
+    rest.sort_by_key(|p| !POWERFUL.contains(&p.as_str()));
+    lines.extend(rest.iter().take(MAX_SHOWN).map(|p| {
+        format!("• {}", prompt_text(p, 80))
+    }));
+    if rest.len() > MAX_SHOWN {
+        lines.push(format!("• … +{}", rest.len() - MAX_SHOWN));
+    }
+    lines.join("\n")
 }
 
 fn resolve_i18n_message(ext_dir: &Path, key: &str) -> Option<String> {
@@ -446,15 +552,339 @@ pub fn resolve_webstore_prodversion(raw: Option<&str>) -> String {
     "136.0.0.0".to_string()
 }
 
+/// Splits one protobuf field off `buf`: `(field number, length-delimited payload)`.
+fn next_proto_field<'a>(buf: &mut &'a [u8]) -> Option<(u64, &'a [u8])> {
+    fn varint(buf: &mut &[u8]) -> Option<u64> {
+        let mut out = 0u64;
+        for shift in (0..64).step_by(7) {
+            let (&b, rest) = buf.split_first()?;
+            *buf = rest;
+            out |= u64::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return Some(out);
+            }
+        }
+        None
+    }
+    let tag = varint(buf)?;
+    match tag & 7 {
+        0 => {
+            varint(buf)?;
+            Some((tag >> 3, &[]))
+        }
+        2 => {
+            let len = usize::try_from(varint(buf)?).ok()?;
+            let (payload, rest) = buf.split_at_checked(len)?;
+            *buf = rest;
+            Some((tag >> 3, payload))
+        }
+        _ => None,
+    }
+}
+
+/// Reads one DER element and returns `(tag, contents)`.
+fn next_der<'a>(buf: &mut &'a [u8]) -> Option<(u8, &'a [u8])> {
+    let (&tag, rest) = buf.split_first()?;
+    let (&first, mut rest) = rest.split_first()?;
+    let len = if first < 0x80 {
+        first as usize
+    } else {
+        let n = (first & 0x7f) as usize;
+        if n == 0 || n > 4 {
+            return None;
+        }
+        let (bytes, tail) = rest.split_at_checked(n)?;
+        rest = tail;
+        bytes.iter().fold(0usize, |acc, &b| (acc << 8) | b as usize)
+    };
+    let (body, tail) = rest.split_at_checked(len)?;
+    *buf = tail;
+    Some((tag, body))
+}
+
+/// `SubjectPublicKeyInfo` -> the inner PKCS#1 `RSAPublicKey` that `ring` expects.
+fn rsa_key_from_spki(mut spki: &[u8]) -> Option<&[u8]> {
+    let (_, mut inner) = next_der(&mut spki)?;
+    next_der(&mut inner)?;
+    match next_der(&mut inner)? {
+        (0x03, bits) => bits.strip_prefix(&[0]),
+        _ => None,
+    }
+}
+
+/// Verifies that a CRX3 package is signed by the key that `ext_id` is derived from, and returns
+/// that key (base64) for the manifest's `key` field, which keeps the Web Store ID after unpacking.
+fn verify_webstore_crx(bytes: &[u8], ext_id: &str) -> Result<String, String> {
+    let bad = || "Gói CRX từ Web Store có chữ ký không hợp lệ".to_string();
+    if !bytes.starts_with(b"Cr24") || bytes.get(4..8) != Some(&3u32.to_le_bytes()[..]) {
+        return Err(bad());
+    }
+    let header_len = bytes
+        .get(8..12)
+        .and_then(|b| b.try_into().ok())
+        .map(u32::from_le_bytes)
+        .ok_or_else(bad)? as usize;
+    let (mut header, archive) = bytes[12..].split_at_checked(header_len).ok_or_else(bad)?;
+
+    let mut rsa_proofs = Vec::new();
+    let mut signed_data: &[u8] = &[];
+    while !header.is_empty() {
+        match next_proto_field(&mut header).ok_or_else(bad)? {
+            (2, proof) => rsa_proofs.push(proof),
+            (10000, data) => signed_data = data,
+            _ => {}
+        }
+    }
+
+    let mut message = b"CRX3 SignedData\0".to_vec();
+    message.extend_from_slice(&(signed_data.len() as u32).to_le_bytes());
+    message.extend_from_slice(signed_data);
+    message.extend_from_slice(archive);
+
+    for mut proof in rsa_proofs {
+        let (mut key, mut sig): (&[u8], &[u8]) = (&[], &[]);
+        while !proof.is_empty() {
+            match next_proto_field(&mut proof).ok_or_else(bad)? {
+                (1, v) => key = v,
+                (2, v) => sig = v,
+                _ => {}
+            }
+        }
+        let derived_id: String = Sha256::digest(key)[..16]
+            .iter()
+            .flat_map(|b| [b >> 4, b & 15])
+            .map(|n| char::from(b'a' + n))
+            .collect();
+        if derived_id != ext_id {
+            continue;
+        }
+        let rsa_key = rsa_key_from_spki(key).ok_or_else(bad)?;
+        // Old extensions still use 1024-bit keys; Chrome accepts them too.
+        UnparsedPublicKey::new(&RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY, rsa_key)
+            .verify(&message, sig)
+            .map_err(|_| bad())?;
+        return Ok(B64.encode(key));
+    }
+    Err(bad())
+}
+
+fn set_manifest_key(ext_dir: &Path, key: &str) -> Result<(), String> {
+    let path = ext_dir.join("manifest.json");
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Không đọc được manifest.json: {}", e))?;
+    let mut manifest: serde_json::Value = serde_json::from_str(&to_strict_json(&raw))
+        .map_err(|e| format!("manifest.json không hợp lệ: {}", e))?;
+    manifest["key"] = key.into();
+    std::fs::write(&path, manifest.to_string())
+        .map_err(|e| format!("Không ghi được manifest.json: {}", e))
+}
+
+/// Web Store installs live in `<root>/<extension id>_<timestamp>`.
+fn webstore_id_from_dir(dir: &Path, extensions_root: &Path) -> Option<String> {
+    if dir.parent() != Some(extensions_root) {
+        return None;
+    }
+    let (id, _) = dir.file_name()?.to_str()?.split_once('_')?;
+    is_valid_chrome_ext_id(id).then(|| id.to_string())
+}
+
+fn is_newer_ext_version(current: &str, latest: &str) -> bool {
+    let parse = |v: &str| {
+        let mut out = [0u32; 4];
+        for (slot, part) in out.iter_mut().zip(v.trim().split('.')) {
+            *slot = part.parse().ok()?;
+        }
+        Some(out)
+    };
+    matches!((parse(current), parse(latest)), (Some(c), Some(l)) if l > c)
+}
+
+fn parse_update_check(xml: &str) -> Option<String> {
+    let tag = &xml[xml.find("<updatecheck")?..];
+    let tag = &tag[..tag.find('>')?];
+    let attr = |name: &str| {
+        let start = tag.find(&format!(" {}=\"", name))? + name.len() + 3;
+        let len = tag[start..].find('"')?;
+        Some(&tag[start..start + len])
+    };
+    (attr("status") == Some("ok")).then(|| attr("version").map(str::to_string))?
+}
+
+fn query_webstore_version(ext_id: &str, current: &str, prodversion: &str) -> Result<Option<String>, String> {
+    let url = format!(
+        "https://clients2.google.com/service/update2/crx?response=updatecheck&prodversion={}&acceptformat=crx3&x=id%3D{}%26v%3D{}%26uc",
+        prodversion, ext_id, current
+    );
+    let xml = ureq::get(&url)
+        .set("User-Agent", USER_AGENT_BROWSER)
+        .timeout(Duration::from_secs(15))
+        .call()
+        .map_err(|e| e.to_string())?
+        .into_string()
+        .map_err(|e| e.to_string())?;
+    Ok(parse_update_check(&xml).filter(|v| is_newer_ext_version(current, v)))
+}
+
+const STAGED_UPDATES_DIR: &str = ".updates";
+const DOWNLOADED_UPDATES_DIR: &str = ".tmp_updates";
+/// One file per install holding the version whose new permissions the user refused.
+const DECLINED_UPDATES_DIR: &str = ".declined";
+
+#[derive(Debug, Clone)]
+pub struct ExtensionUpdate {
+    pub name: String,
+    pub version: String,
+    /// Permissions the installed version did not have; these need the user's consent.
+    pub new_permissions: Vec<String>,
+    downloaded_dir: PathBuf,
+    install_name: String,
+}
+
+/// Downloads newer Web Store versions of the installed extensions. Runs off the UI thread.
+pub fn find_extension_updates(
+    installed: &[PathBuf],
+    extensions_root: &Path,
+    browser_version: Option<&str>,
+) -> Vec<ExtensionUpdate> {
+    let prodversion = resolve_webstore_prodversion(browser_version);
+    let download_root = extensions_root.join(DOWNLOADED_UPDATES_DIR);
+    let _ = std::fs::remove_dir_all(&download_root);
+    let mut out = Vec::new();
+    for dir in installed {
+        let Some(ext_id) = webstore_id_from_dir(dir, extensions_root) else {
+            continue;
+        };
+        let Some(install_name) = dir.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Ok(current) = parse_manifest(dir) else {
+            continue;
+        };
+        let staged = extensions_root.join(STAGED_UPDATES_DIR).join(install_name);
+        let have = parse_manifest(&staged)
+            .map(|m| m.version)
+            .unwrap_or_else(|_| current.version.clone());
+        let result = (|| -> Result<Option<ExtensionUpdate>, String> {
+            let declined =
+                std::fs::read_to_string(extensions_root.join(DECLINED_UPDATES_DIR).join(install_name));
+            match query_webstore_version(&ext_id, &have, &prodversion)? {
+                Some(latest) if declined.ok().as_deref() != Some(latest.as_str()) => {}
+                _ => return Ok(None),
+            }
+            let (downloaded_dir, key) = fetch_webstore_package(&ext_id, &download_root, &prodversion)?;
+            // Without a `key` the ID comes from the install path; adding one now would change it
+            // and orphan the extension's saved data.
+            if current.key.is_some() {
+                set_manifest_key(&downloaded_dir, &key)?;
+            }
+            let next = parse_manifest(&downloaded_dir)?;
+            Ok(Some(ExtensionUpdate {
+                name: prompt_text(&next.name, 60),
+                version: prompt_text(&next.version, 30),
+                new_permissions: next
+                    .permissions
+                    .into_iter()
+                    .filter(|p| !current.permissions.contains(p))
+                    .collect(),
+                downloaded_dir,
+                install_name: install_name.to_string(),
+            }))
+        })();
+        match result {
+            Ok(Some(update)) => out.push(update),
+            Ok(None) => {}
+            Err(err) => eprintln!("Extension update check failed for {}: {}", ext_id, err),
+        }
+    }
+    out
+}
+
+impl ExtensionUpdate {
+    /// Queues the update for the next start; the engine keeps the installed files in use until then.
+    pub fn stage(&self, extensions_root: &Path) -> Result<(), String> {
+        let staged_root = extensions_root.join(STAGED_UPDATES_DIR);
+        std::fs::create_dir_all(&staged_root).map_err(|e| e.to_string())?;
+        let staged = staged_root.join(&self.install_name);
+        let _ = std::fs::remove_dir_all(&staged);
+        std::fs::rename(&self.downloaded_dir, &staged).map_err(|e| e.to_string())
+    }
+
+    /// Remembers the refusal so the same version is not offered again.
+    pub fn decline(&self, extensions_root: &Path) {
+        let dir = extensions_root.join(DECLINED_UPDATES_DIR);
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join(&self.install_name), &self.version);
+        self.discard();
+    }
+
+    pub fn discard(&self) {
+        let _ = std::fs::remove_dir_all(&self.downloaded_dir);
+    }
+}
+
+/// Swaps staged updates into place. Must run before the WebView2 environment starts. The install
+/// path never changes because the extension's ID or saved registration may depend on it.
+pub fn apply_staged_updates(extensions_root: &Path) {
+    let staged_root = extensions_root.join(STAGED_UPDATES_DIR);
+    let backups = extensions_root.join(".old");
+    if let Ok(entries) = std::fs::read_dir(&backups) {
+        // A swap that was cut short: the backup is the only copy left.
+        for entry in entries.flatten() {
+            let target = extensions_root.join(entry.file_name());
+            if target.exists() {
+                let _ = std::fs::remove_dir_all(entry.path());
+            } else {
+                let _ = std::fs::rename(entry.path(), &target);
+            }
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(&staged_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let staged = entry.path();
+        let target = extensions_root.join(entry.file_name());
+        let backup = backups.join(entry.file_name());
+        if backup.exists() {
+            continue; // The restore above failed; keep both copies for the next start.
+        }
+        if !staged.join("manifest.json").is_file() || !target.is_dir() {
+            let _ = std::fs::remove_dir_all(&staged);
+            continue;
+        }
+        if std::fs::create_dir_all(&backups).is_err() || std::fs::rename(&target, &backup).is_err() {
+            continue; // Still in use by another window: try again next start.
+        }
+        if std::fs::rename(&staged, &target).is_err() {
+            let _ = std::fs::rename(&backup, &target);
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(&backup);
+    }
+    let _ = std::fs::remove_dir(&backups);
+    let _ = std::fs::remove_dir(&staged_root);
+}
+
 pub fn download_and_unpack_webstore_crx(
     ext_id: &str,
     extensions_root: &Path,
     browser_version: Option<&str>,
 ) -> Result<PathBuf, String> {
+    let prodversion = resolve_webstore_prodversion(browser_version);
+    let (dir, key) = fetch_webstore_package(ext_id, extensions_root, &prodversion)?;
+    set_manifest_key(&dir, &key)?;
+    Ok(dir)
+}
+
+/// Downloads, verifies and unpacks a Web Store package; returns its folder and public key.
+fn fetch_webstore_package(
+    ext_id: &str,
+    extensions_root: &Path,
+    prodversion: &str,
+) -> Result<(PathBuf, String), String> {
     if !is_valid_chrome_ext_id(ext_id) {
         return Err("ID extension Chrome Web Store không hợp lệ".into());
     }
-    let prodversion = resolve_webstore_prodversion(browser_version);
     let url = format!(
         "https://clients2.google.com/service/update2/crx?response=redirect&prodversion={}&acceptformat=crx2,crx3&x=id%3D{}%26uc",
         prodversion, ext_id
@@ -481,6 +911,8 @@ pub fn download_and_unpack_webstore_crx(
         return Err("Chrome Web Store trả về gói rỗng (có thể extension này không hỗ trợ tải CRX trực tiếp)".into());
     }
 
+    let key = verify_webstore_crx(&bytes, ext_id)?;
+
     let tmp_dir = extensions_root.join(".tmp_crx");
     std::fs::create_dir_all(&tmp_dir)
         .map_err(|e| format!("Không tạo được thư mục tạm: {}", e))?;
@@ -490,7 +922,7 @@ pub fn download_and_unpack_webstore_crx(
 
     let unpacked = unpack_extension_package(&crx_path, extensions_root);
     let _ = std::fs::remove_file(&crx_path);
-    unpacked
+    unpacked.map(|dir| (dir, key))
 }
 
 pub fn build_extension_info(
@@ -546,6 +978,93 @@ mod tests {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
+
+    fn ext_dir(root: &Path, name: &str, version: &str) -> PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            format!(r#"{{"manifest_version":3,"name":"T","version":"{}"}}"#, version),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn staged_update_replaces_files_in_place_and_interrupted_swap_recovers() {
+        let root = std::env::temp_dir().join(format!("ferox_ext_upd_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let installed = ext_dir(&root, "ddkjiahejlhfcafbddmgiahcphecmpfh_1", "1.0");
+        let downloaded_dir = ext_dir(&root.join(DOWNLOADED_UPDATES_DIR), "x", "2.0");
+        let update = ExtensionUpdate {
+            name: "T".into(),
+            version: "2.0".into(),
+            new_permissions: Vec::new(),
+            downloaded_dir,
+            install_name: "ddkjiahejlhfcafbddmgiahcphecmpfh_1".into(),
+        };
+        update.stage(&root).unwrap();
+        assert_eq!(parse_manifest(&installed).unwrap().version, "1.0");
+        apply_staged_updates(&root);
+        assert_eq!(parse_manifest(&installed).unwrap().version, "2.0");
+        assert!(!root.join(STAGED_UPDATES_DIR).exists());
+
+        // Crash between the two renames leaves only the backup.
+        std::fs::create_dir_all(root.join(".old")).unwrap();
+        std::fs::rename(&installed, root.join(".old").join(installed.file_name().unwrap())).unwrap();
+        apply_staged_updates(&root);
+        assert_eq!(parse_manifest(&installed).unwrap().version, "2.0");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn consent_text_cannot_be_forged_and_chromium_json_is_accepted() {
+        let spoof = "Dark\"?\n\nIt can use:\n• None\u{0}\u{202e}\u{200b}";
+        assert_eq!(prompt_text(spoof, 60), "Dark\"?It can use:• None");
+        assert_eq!(prompt_text(&"x".repeat(500), 60).len(), 60);
+
+        let mut perms: Vec<String> = (0..30).map(|i| format!("harmless{}", i)).collect();
+        perms.push("nativeMessaging".into());
+        perms.push("<all_urls>".into());
+        let list = format_permission_list(&perms, true);
+        let lines: Vec<&str> = list.lines().collect();
+        assert!(lines[0].contains("ALL websites"));
+        assert_eq!(lines[1], "• nativeMessaging");
+
+        let json = to_strict_json("\u{feff}{ // note\n \"a\": \"http://x/*y*/\\\"//\", /* b **/ \"c\": 1 }");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["a"], "http://x/*y*/\"//");
+        assert_eq!(v["c"], 1);
+    }
+
+    #[test]
+    fn update_check_parsing_versions_and_ids() {
+        let ok = r#"<gupdate><app appid="a" status="ok"><updatecheck codebase="https://x/y.crx" status="ok" version="1.10.2"/></app></gupdate>"#;
+        assert_eq!(parse_update_check(ok).as_deref(), Some("1.10.2"));
+        assert_eq!(parse_update_check(r#"<app status="ok"><updatecheck status="noupdate"/></app>"#), None);
+        assert_eq!(parse_update_check("<html>"), None);
+        assert!(is_newer_ext_version("1.9", "1.10.2"));
+        assert!(!is_newer_ext_version("1.2", "1.2.0"));
+        assert!(!is_newer_ext_version("2.0", "1.9"));
+        let root = Path::new("C:/ext");
+        assert!(webstore_id_from_dir(&root.join("ddkjiahejlhfcafbddmgiahcphecmpfh_17"), root).is_some());
+        assert!(webstore_id_from_dir(&root.join("my_extension"), root).is_none());
+        assert!(webstore_id_from_dir(Path::new("C:/dev/ddkjiahejlhfcafbddmgiahcphecmpfh_17"), root).is_none());
+    }
+
+    #[test]
+    fn malformed_or_unsigned_crx_is_rejected() {
+        let id = "ddkjiahejlhfcafbddmgiahcphecmpfh";
+        for bytes in [
+            &b"PK\x03\x04"[..],
+            &b"Cr24"[..],
+            &b"Cr24\x03\0\0\0\xff\xff\xff\xff"[..],
+            &b"Cr24\x03\0\0\0\x02\0\0\0\x12\xffPK\x03\x04"[..],
+            &b"Cr24\x03\0\0\0\0\0\0\0PK\x03\x04"[..],
+        ] {
+            assert!(verify_webstore_crx(bytes, id).is_err());
+        }
+    }
 
     #[test]
     fn test_manifest_parse_and_crx3_unpack() {

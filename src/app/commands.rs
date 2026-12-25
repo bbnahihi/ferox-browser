@@ -3,7 +3,6 @@ use std::sync::atomic::Ordering;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
 };
-use windows_core::{HSTRING, PCWSTR};
 
 use crate::events::BgEvent;
 use crate::extensions::{
@@ -29,7 +28,7 @@ use crate::urls::{
 };
 use crate::util::{extract_host, is_http_url, write_atomic, DEFAULT_BOOKMARK_FOLDER};
 use crate::webview::{
-    add_browser_extension, apply_tracking_prevention, clear_browsing_data,
+    apply_tracking_prevention, clear_browsing_data,
     clear_origin_storage_cdp, clear_site_cookies, download_cancel, download_pause,
     download_resume, ensure_webview_resumed, execute_script, get_source_url,
     measure_browser_memory, move_focus_programmatic, post_json, remove_extension,
@@ -973,8 +972,8 @@ impl BrowserApp {
                 if let Some(folder) = self.window.pick_extension_folder() {
                     if !folder.join("manifest.json").exists() {
                         self.send_toast("Thư mục đã chọn không chứa manifest.json", "error");
-                    } else if let Some(p7) = &self.profile7 {
-                        add_browser_extension(p7, &folder, self.tx.clone());
+                    } else {
+                        self.confirm_and_add_extension(&folder, false);
                     }
                 }
             }
@@ -983,11 +982,7 @@ impl BrowserApp {
                 if let Some(pkg) = self.window.pick_extension_package() {
                     let ext_root = self.data_dir.join("extensions");
                     match unpack_extension_package(&pkg, &ext_root) {
-                        Ok(unpacked_dir) => {
-                            if let Some(p7) = &self.profile7 {
-                                add_browser_extension(p7, &unpacked_dir, self.tx.clone());
-                            }
-                        }
+                        Ok(unpacked_dir) => self.confirm_and_add_extension(&unpacked_dir, true),
                         Err(err) => self.send_toast(&err, "error"),
                     }
                 }
@@ -1945,15 +1940,12 @@ impl BrowserApp {
                 }
                 if let Some(idx) = found_idx {
                     if let Some(dlg) = self.pending_script_dialogs.remove(idx) {
-                        unsafe {
+                        if dlg.kind == "unresponsive" {
                             if accepted {
-                                if dlg.kind == "prompt" {
-                                    let text_w = HSTRING::from(result_text);
-                                    let _ = dlg.args.SetResultText(PCWSTR(text_w.as_ptr()));
-                                }
-                                let _ = dlg.args.Accept();
+                                self.show_tab_crash_page(dlg.tab_id, "TAB_UNRESPONSIVE", "");
                             }
-                            let _ = dlg.deferral.Complete();
+                        } else {
+                            dlg.finish(accepted, &result_text);
                         }
                     }
                 }

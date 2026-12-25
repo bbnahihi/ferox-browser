@@ -64,6 +64,15 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows_core::{w, HSTRING, Interface, PCWSTR, PWSTR};
 
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2WebResourceRequest, ICoreWebView2WebResourceRequestedEventArgs,
+    ICoreWebView2WebResourceRequestedEventArgs2, ICoreWebView2_22,
+    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT,
+    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_SERVICE_WORKER,
+    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_SHARED_WORKER,
+};
+
 use super::extensions_privacy::{apply_autofill_settings, url_origin};
 use super::{
     apply_browser_identity, apply_de_edge_settings, close_controller,
@@ -465,6 +474,33 @@ fn urls_match_top_nav(req_uri: &str, last_top_nav: &str) -> bool {
         || req_no_frag.trim_end_matches('/') == nav_no_frag.trim_end_matches('/')
 }
 
+/// The page or frame behind a request. Workers started from a `blob:` URL send no `Referer`, but
+/// their CORS requests still name the page in `Origin`.
+unsafe fn request_initiator(req: &ICoreWebView2WebResourceRequest) -> String {
+    let Ok(headers) = req.Headers() else {
+        return String::new();
+    };
+    for name in [w!("Referer"), w!("Origin")] {
+        let mut pw = PWSTR::null();
+        if headers.GetHeader(name, &mut pw).is_ok() {
+            let value = take_pwstr(pw);
+            if value.starts_with("http") {
+                return value;
+            }
+        }
+    }
+    String::new()
+}
+
+unsafe fn is_worker_request(args: &ICoreWebView2WebResourceRequestedEventArgs) -> bool {
+    let mut kind = COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT;
+    if let Ok(a2) = args.cast::<ICoreWebView2WebResourceRequestedEventArgs2>() {
+        let _ = a2.RequestedSourceKind(&mut kind);
+    }
+    kind == COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_SHARED_WORKER
+        || kind == COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_SERVICE_WORKER
+}
+
 fn attach_adblock_handlers(
     tab_id: u64,
     is_private: bool,
@@ -475,14 +511,22 @@ fn attach_adblock_handlers(
     tx: EventSender,
 ) {
     unsafe {
-        let _ = webview.AddWebResourceRequestedFilter(
-            w!("http://*"),
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-        );
-        let _ = webview.AddWebResourceRequestedFilter(
-            w!("https://*"),
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-        );
+        // The plain filter misses cross-origin iframes and shared/service workers.
+        let wv22 = webview.cast::<ICoreWebView2_22>().ok();
+        for pattern in [w!("http://*"), w!("https://*")] {
+            let all_sources = wv22.as_ref().is_some_and(|wv| {
+                wv.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    pattern,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                )
+                .is_ok()
+            });
+            if !all_sources {
+                let _ = webview
+                    .AddWebResourceRequestedFilter(pattern, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+            }
+        }
 
         let aux_top_nav: Option<Arc<RwLock<String>>> = if tab_id == 0 {
             let nav_store = Arc::new(RwLock::new(String::new()));
@@ -523,10 +567,18 @@ fn attach_adblock_handlers(
                 return Ok(());
             }
 
-            let source_url = sender
+            let tab_url = sender
                 .as_ref()
                 .map(get_source_url)
                 .unwrap_or_default();
+            let initiator = request_initiator(&req);
+            // Shared and service worker requests are raised on an arbitrary webview of the
+            // environment, so the tab they arrive on says nothing about the page that owns them.
+            let from_worker = is_worker_request(&args);
+            if from_worker && initiator.is_empty() {
+                return Ok(());
+            }
+            let source_url = if from_worker { initiator.clone() } else { tab_url.clone() };
             if is_virtual_host_url(&source_url) {
                 return Ok(());
             }
@@ -593,11 +645,26 @@ fn attach_adblock_handlers(
                 map_resource_context(ctx)
             };
 
+            // Party and `$domain` rules are relative to the requesting frame, not the tab.
+            let frame_url = if res_type == "subdocument" || initiator.is_empty() {
+                &source_url
+            } else {
+                &initiator
+            };
             let matched = {
                 let guard = ab_req.read().unwrap_or_else(|e| e.into_inner());
-                let matched_filter = guard.check_request_readonly(&uri, &source_url, res_type);
+                // The per-site whitelist follows the address bar, including the frames inside it.
+                let matched_filter = if guard.is_host_whitelisted(&src_host) {
+                    None
+                } else {
+                    guard.check_request_readonly(&uri, frame_url, res_type)
+                };
                 if let Some(filter_str) = matched_filter {
-                    if is_private {
+                    if from_worker {
+                        // Not logged: the worker may belong to a private tab.
+                        let same_site = extract_host(&tab_url) == src_host;
+                        guard.record_blocked_count_only(if same_site { tab_id } else { 0 });
+                    } else if is_private {
                         guard.record_blocked_count_only(tab_id);
                     } else {
                         guard.record_blocked(tab_id, &uri, &source_url, res_type, filter_str);
@@ -609,8 +676,7 @@ fn attach_adblock_handlers(
             };
 
             if matched {
-                let src_host = extract_host(&source_url);
-                let resp_res = if is_youtube_host(&src_host) {
+                let resp_res = if is_youtube_host(&extract_host(frame_url)) {
                     let (headers, body_bytes): (_, &[u8]) = match res_type {
                         "script" => (w!("Content-Type: application/javascript\r\n"), b""),
                         "xhr" | "fetch" => (w!("Content-Type: application/json\r\n"), b"{}"),

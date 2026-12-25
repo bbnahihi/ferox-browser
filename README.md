@@ -7,7 +7,7 @@
   <h1>Ferox Browser</h1>
 
   <p>
-    <strong>Fast, privacy-first Windows 10/11 desktop browser written in Rust on Edge WebView2 — with native <code>adblock-rust</code>, Chrome/Edge MV3 extensions, live RAM control, TPM 2.0 password vault, and encrypted sync.</strong>
+    <strong>Fast, privacy-first Windows 10/11 desktop browser written in Rust on Edge WebView2 — with native <code>adblock-rust</code>, Chrome Web Store extensions, live RAM control, TPM 2.0 password vault, and encrypted sync.</strong>
   </p>
 
   <p>
@@ -15,7 +15,7 @@
       <img src="https://img.shields.io/badge/Version-1.3.1-blue?style=flat-square" alt="Version 1.3.1" />
     </a>
     <a href="https://github.com/bbnahihi/ferox-browser/actions/workflows/ci.yml">
-      <img src="https://img.shields.io/badge/Windows%20CI-passing-22c55e?style=flat-square" alt="Windows CI" />
+      <img src="https://img.shields.io/github/actions/workflow/status/bbnahihi/ferox-browser/ci.yml?branch=main&style=flat-square&label=Windows%20CI" alt="Windows CI" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License" />
@@ -29,6 +29,7 @@
     <a href="https://github.com/bbnahihi/ferox-browser/releases/latest/download/FeroxBrowser-Setup-1.3.1-windows-x64.exe"><strong>Download for Windows</strong></a> ·
     <a href="#visual-showcase">Showcase</a> ·
     <a href="#feature-highlights">Features</a> ·
+    <a href="#project-status--limitations">Status</a> ·
     <a href="#installation">Install</a> ·
     <a href="#architecture--internals">Architecture</a> ·
     <a href="https://github.com/bbnahihi/ferox-browser/issues">Report Issue</a>
@@ -70,11 +71,32 @@
 
 Ferox pairs a native **Win32 + Rust** host with Windows' built-in **Edge WebView2 (Chromium)** runtime—giving you modern web compatibility without bundling a second Chromium binary, while keeping ad blocking, credentials, sync, and window state under your control.
 
-- **Real `adblock-rust` Engine (Brave-class)**: Intercepts subresources directly in `WebResourceRequested` across 8 auto-updating filter lists plus cosmetic CSS and dedicated YouTube ad stripping—not a toy static blocklist.
+- **Native `adblock-rust` Engine**: Uses Brave's open-source filter engine with 8 auto-updating lists, and checks requests from pages, cross-origin iframes, and shared/service workers. Adds cosmetic CSS and dedicated YouTube ad stripping.
 - **Live RAM Monitor & Auto-Sleep Ceiling**: Measures real multi-process Private Working Set (`GetProcessInfos` + `GetProcessMemoryInfo`), shows live MB/GB usage in the toolbar, puts background tabs to sleep in one click, and enforces an optional memory ceiling.
 - **Zero-Cloud Privacy & Hardware-Backed Vault**: Saved passwords use `vault:v3:` envelope encryption (`AES-256-GCM` DEK with `origin|username` AAD), wrapped by a non-exportable Windows CNG **TPM 2.0** key + DPAPI + optional real PIN/passphrase vault lock (`PBKDF2-HMAC-SHA256`, 600k rounds); encrypted backups/folder sync use `AES-256-GCM` + `PBKDF2-HMAC-SHA256`, and tracking URLs, DoH, GPC, and WebView2 cloaking work out of the box.
 - **Power-User Workspace Flow**: Multi-window SQLite WAL architecture, Workspaces, colored Tab Folders, Split View, Command Palette (`Ctrl+K`), Side Web Panel, Glance link preview, and a frameless Auto-PiP Video Miniplayer.
-- **Full Chrome & Edge MV3 Extensions**: Install directly from Chrome Web Store URLs/IDs or local unpacked/`.zip`/`.crx` packages, pin icons to the toolbar, and run extension popups.
+- **Chrome Web Store Extensions**: Install from a Web Store URL/ID or a local unpacked/`.zip`/`.crx` package. Ferox shows the requested permissions first, verifies Web Store signatures, keeps the original extension ID, and updates Web Store extensions automatically.
+- **Recovers From Crashes**: If the WebView2 engine dies, Ferox restarts and reopens your tabs. If a page hangs, you choose whether to wait or stop it.
+
+---
+
+## Project Status & Limitations
+
+Ferox is a young project (first release: December 2026). It suits technical Windows users who want a light, private browser and are comfortable reporting bugs. It is **not yet a drop-in replacement for Chrome, Edge, Brave, or Firefox**. Know this before you switch:
+
+| Area | Current limitation |
+| :--- | :--- |
+| **Platform** | Windows 10/11 x64 only; no mobile app. |
+| **Engine** | Security fixes for Chromium arrive through Microsoft's WebView2 Runtime, not through Ferox. |
+| **Ad blocking** | No scriptlet injection, and generic element-hiding rules are only partly applied, so uBlock Origin or Brave will remove more on difficult sites. |
+| **Extensions** | WebView2 does not offer every Chrome extension API. Sideloaded packages and unpacked folders do not auto-update. Extensions installed with v1.3.1 or earlier keep their old, path-based ID; to switch, remove the extension and install it again (this resets its data). |
+| **Sync** | Through a folder you share yourself (OneDrive, Syncthing, …); no hosted account. |
+| **Session restore** | Covers the main window; additional windows are not restored after a normal exit. |
+| **Translation** | No built-in page translation. |
+| **Installer** | Updates are signed with Ferox's own Ed25519 key, but the installer has no Authenticode certificate, so SmartScreen may warn. |
+
+> [!NOTE]
+> This README describes the current source. Ad blocking in iframes and workers, Widevine DRM, crash recovery, the hung-page prompt, signed updates, and extension consent and auto-updates are newer than v1.3.1 and will ship in the next release.
 
 ---
 
@@ -82,14 +104,15 @@ Ferox pairs a native **Win32 + Rust** host with Windows' built-in **Edge WebView
 
 | Area | Capabilities |
 | :--- | :--- |
-| **AdBlock & Threat Shield** | `adblock` (`0.13.7`) engine with 8 auto-updating lists (`EasyList`, `EasyPrivacy`, `Peter Lowe's`, `uBO Quick Fixes`, `EasyList Cookie`, `URLHaus`, `Phishing Army`, `uBO Badware`), offline `assets/default_filters.txt`, custom ABP rules, per-site whitelist, blocked request log (`ferox://adblock`), and YouTube payload/SSAI stripping (`src/scripts/youtube_adblock.js`). |
+| **AdBlock & Threat Shield** | `adblock` (`0.13.7`) engine with 8 auto-updating lists (`EasyList`, `EasyPrivacy`, `Peter Lowe's`, `uBO Quick Fixes`, `EasyList Cookie`, `URLHaus`, `Phishing Army`, `uBO Badware`), offline `assets/default_filters.txt`, custom ABP rules, per-site whitelist, blocked request log (`ferox://adblock`), and YouTube payload/SSAI stripping (`src/scripts/youtube_adblock.js`). Covers cross-origin iframes and shared/service workers. |
 | **Live Memory Control** | Toolbar `#btnMemory` pill showing real-time Private Working Set across Rust Shell, WebView2 Host, Renderers, GPU, and Utility processes; Memory Monitor popup with 1-click *Sleep Background Tabs*; configurable MB memory ceiling + idle Tab Sleeping (`src/webview/mod.rs`, `src/app/tabs.rs`). |
 | **Tabs, Workspaces & Flow** | Independent multi-window sharing SQLite WAL (`Ctrl+N`), Workspaces (`Ctrl+Alt+Left/Right`), collapsible colored Tab Folders, Side-by-Side Split View (`Ctrl+Shift+S`), Command Palette (`Ctrl+K` / `Ctrl+Shift+P`), Side Panel (`Ctrl+Alt+P`), Glance preview, Reader Mode (`Ctrl+Alt+R`), InPrivate tabs (`Ctrl+Shift+N`), and Omnibox `@g` / `@yt` / `@gh` / `@w` / `@ddg` / `@mdn` / `@r` / `@npm` keyword search. |
 | **Privacy & Identity** | DNS-over-HTTPS (`Cloudflare`, `Quad9`, `NextDNS`, `AdGuard`, `Google`, `Mullvad`, custom HTTPS endpoint), HTTPS-Only mode, `Sec-GPC: 1`, Standard/Strict Anti-Fingerprinting, Clean URL copy (`Ctrl+Shift+C`), Browser PIN Lock (`Ctrl+Shift+L`), authentic Edge CDP Client Hints + `window.chrome.webview` cloaking (`src/scripts/webview_cloak.js`), and zero `window.__ferox*` globals. |
 | **Password Manager & Sync** | Hardware-backed `vault:v3:` `saved_passwords` table (`AES-256-GCM` DEK + TPM 2.0 CNG + DPAPI + optional PIN/passphrase lock, auto-migrated from `dpapi:v2:`) on `ferox://passwords`, Shadow DOM & 2-step login autofill (`src/scripts/password_bridge.js`), universal CSV/JSON import from 10+ browsers & managers (Zen, Firefox, Chrome, Edge, Brave, Cốc Cốc, Vivaldi, Opera, Bitwarden, 1Password, KeePass), `.feroxpass` AES-256-GCM export, and Encrypted Folder Sync (`ferox-sync-v1.feroxsync`). |
 | **Frameless Video Miniplayer** | Sidebar `#zenMediaBar`, floating hover PiP trigger (`Alt+P`), optional Auto-PiP on tab switch (`auto_pip_on_tab_switch`), 8-edge resize + drag anywhere, and background audio keep-playing close mode. |
 | **Personalization & Locales** | Dark & Soft Light themes, **14 Solid & Gradient Accents**, **6 Curated New Tab Wallpapers** (`Aurora`, `Midnight`, `Sunset`, `Forest`, `Ocean`, `Ember`) + custom `PNG`/`JPG`/`WebP` image upload, and bilingual **English / Tiếng Việt** UI. |
-| **Extensions & Importer** | Manifest V3 extensions via Chrome Web Store URL/ID, unpacked folder, `.zip`, or `.crx`; automatic Registry & AppData discovery for 10 browsers (`src/importer/`); Netscape HTML bookmark import/export; silent Inno Setup auto-updates verified via `SHA256SUMS.txt`. |
+| **Extensions & Importer** | Extensions via Chrome Web Store URL/ID (CRX3 signature verified, original ID kept, auto-updated on the next start), unpacked folder, `.zip`, or `.crx`; a permission prompt before every install and whenever an update asks for more; automatic Registry & AppData discovery for 10 browsers (`src/importer/`); Netscape HTML bookmark import/export; silent Inno Setup auto-updates verified by an Ed25519 signature over `SHA256SUMS.txt`. |
+| **Media & Recovery** | Widevine and PlayReady DRM through WebView2; automatic restart with tab restore after an engine crash; *Wait* / *Stop page* prompt for hung pages. |
 
 ---
 
@@ -134,6 +157,7 @@ cd ferox-browser
 node scripts/qa_check.mjs
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo build && node scripts/smoke_test.mjs   # end-to-end checks on the real engine (needs network)
 cargo build --release
 
 # Launch release binary
@@ -232,7 +256,7 @@ To test the bundled sample MV3 extension, open `ferox://extensions`, click **Loa
 ├── installer/                # Inno Setup 6 x64 installer script
 ├── packaging/winget/         # WinGet schema 1.6.0 manifests
 ├── sample-extensions/        # Sample Manifest V3 extension (dark-boost)
-├── scripts/                  # qa_check.mjs static QA suite & winget manifest generator
+├── scripts/                  # Static QA, real-engine smoke test, release signing & winget manifest generator
 ├── src/
 │   ├── app/                  # Core controller: tabs, workspaces, panels, popups, media, events
 │   ├── importer/             # Browser discovery & SQLite/JSON/HTML codecs
@@ -250,13 +274,29 @@ To test the bundled sample MV3 extension, open `ferox://extensions`, click **Loa
 </details>
 
 <details>
+  <summary><strong>Publishing a Release</strong></summary>
+
+Installed copies refuse any update that is not signed by the key pinned in `src/updater.rs`.
+
+```powershell
+cargo build --release
+iscc installer\ferox-browser.iss
+node scripts/sign_release.mjs   # writes SHA256SUMS.txt and SHA256SUMS.txt.sig into target\dist
+```
+
+Upload the installer, `SHA256SUMS.txt`, and `SHA256SUMS.txt.sig` to the same GitHub release. The private key lives outside the repository (`~/.ferox/release-ed25519.pem`, or the path in `FEROX_RELEASE_KEY`). **Back it up offline**: if it is lost, installed copies can never auto-update again.
+
+</details>
+
+<details>
   <summary><strong>Verification, QA &amp; Troubleshooting</strong></summary>
 
 ```powershell
-# Full static + Rust verification suite (mirrored in .github/workflows/ci.yml)
+# Full verification suite (mirrored in .github/workflows/ci.yml)
 node scripts/qa_check.mjs
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo build && node scripts/smoke_test.mjs   # ad blocking in frames/workers, Widevine, crash recovery
 cargo build --release
 ```
 
@@ -264,7 +304,7 @@ cargo build --release
 | :--- | :--- | :--- |
 | **Browser exits immediately with WebView2 error** | WebView2 Runtime missing or damaged | Install the [Microsoft Edge WebView2 Evergreen Runtime (x64)](https://developer.microsoft.com/microsoft-edge/webview2/) |
 | **Build warning: `rc.exe not found`** | Windows SDK `rc.exe` is not on `PATH` | Install Windows 10/11 SDK to embed `ferox.ico`; compilation still succeeds |
-| **Auto-update reports checksum mismatch** | Release lacks `SHA256SUMS.txt` or has a UTF-8 BOM | Ensure `SHA256SUMS.txt` is UTF-8 without BOM and matches `Get-FileHash` |
+| **Auto-update reports a missing or invalid signature** | Release was published without `SHA256SUMS.txt.sig`, or the files changed after signing | Run `node scripts/sign_release.mjs` and upload the installer, `SHA256SUMS.txt`, and `SHA256SUMS.txt.sig` together |
 | **Saved passwords don't decrypt on a new PC** | Local vault DEK is bound to this PC's TPM 2.0 / Windows user account | Export `.feroxpass` or enable Encrypted Folder Sync before migrating machines |
 
 </details>

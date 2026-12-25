@@ -238,7 +238,9 @@ impl TabState {
 
 impl BrowserApp {
     pub(super) fn restore_or_open_initial_tabs(&mut self, startup_urls: &[String]) {
-        if self.settings.restore_session && !self.is_secondary_window {
+        if !self.is_secondary_window
+            && (self.storage.take_crash_restore() || self.settings.restore_session)
+        {
             let saved = self.storage.load_session_tabs();
             if !saved.is_empty() {
                 let mut active_id = None;

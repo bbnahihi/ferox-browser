@@ -9,7 +9,8 @@ use std::sync::{mpsc, Arc, RwLock};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
     ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, ICoreWebView2DownloadOperation,
-    ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2Environment8,
+    ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2Environment5,
+    ICoreWebView2Environment8,
     ICoreWebView2EnvironmentOptions, ICoreWebView2Settings7, ICoreWebView2_16, ICoreWebView2_19,
     ICoreWebView2_3, ICoreWebView2_8, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
@@ -19,7 +20,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PROCESS_KIND_UTILITY,
 };
 use webview2_com::{
-    take_pwstr, wait_with_pump, CallDevToolsProtocolMethodCompletedHandler,
+    take_pwstr, wait_with_pump, BrowserProcessExitedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
     NavigationCompletedEventHandler,
@@ -353,6 +354,19 @@ pub fn apply_browser_identity(webview: &ICoreWebView2, identity: &BrowserIdentit
             PCWSTR(params_w.as_ptr()),
             &handler,
         );
+    }
+}
+
+pub fn attach_browser_exit_handler(env: &ICoreWebView2Environment, tx: EventSender) {
+    let handler = BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
+        tx.emit(AppEvent::EngineProcessExited);
+        Ok(())
+    }));
+    if let Ok(env5) = env.cast::<ICoreWebView2Environment5>() {
+        let mut tok = 0i64;
+        unsafe {
+            let _ = env5.add_BrowserProcessExited(&handler, &mut tok);
+        }
     }
 }
 

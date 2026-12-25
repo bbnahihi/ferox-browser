@@ -101,6 +101,7 @@ pub enum AppEvent {
         /// See `should_show_network_error_page`.
         network_error: bool,
     },
+    EngineProcessExited,
     TabProcessFailed {
         tab_id: u64,
         kind: String,
@@ -202,6 +203,7 @@ pub enum AppEvent {
     UpdateCheckCompleted(Result<UpdateReleaseInfo, String>),
     UpdateDownloadCompleted(Result<VerifiedInstaller, String>),
     WebstoreExtensionDownloaded(Result<PathBuf, String>),
+    ExtensionUpdatesFound(Vec<crate::extensions::ExtensionUpdate>),
     ExtensionAdded(Result<(String, String, String), String>),
     ExtensionsRefreshed(Vec<ExtensionRuntime>),
     ExtensionRemoved(String),
@@ -336,6 +338,7 @@ pub enum BgEvent {
     UpdateCheckCompleted(Result<UpdateReleaseInfo, String>),
     UpdateDownloadCompleted(Result<VerifiedInstaller, String>),
     WebstoreExtensionDownloaded(Result<PathBuf, String>),
+    ExtensionUpdatesFound(Vec<crate::extensions::ExtensionUpdate>),
     ClearPasswordClipboard(u64),
 }
 
@@ -353,6 +356,7 @@ impl From<BgEvent> for AppEvent {
             BgEvent::UpdateCheckCompleted(res) => Self::UpdateCheckCompleted(res),
             BgEvent::UpdateDownloadCompleted(res) => Self::UpdateDownloadCompleted(res),
             BgEvent::WebstoreExtensionDownloaded(res) => Self::WebstoreExtensionDownloaded(res),
+            BgEvent::ExtensionUpdatesFound(list) => Self::ExtensionUpdatesFound(list),
             BgEvent::ClearPasswordClipboard(seq) => Self::ClearPasswordClipboard(seq),
         }
     }

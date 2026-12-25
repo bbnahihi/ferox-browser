@@ -168,7 +168,6 @@ pub fn build_browser_security_args(settings: &BrowserSettings) -> String {
 
     let mut args = vec![
         "--disable-background-networking".to_string(),
-        "--disable-component-update".to_string(),
         "--disable-domain-reliability".to_string(),
         "--disable-breakpad".to_string(),
         "--disable-sync".to_string(),
@@ -186,6 +185,14 @@ pub fn build_browser_security_args(settings: &BrowserSettings) -> String {
     }
     if settings.webrtc_ip_protection {
         args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string());
+    }
+
+    #[cfg(debug_assertions)]
+    if let Some(port) = std::env::var("FEROX_SMOKE_PORT")
+        .ok()
+        .and_then(|p| p.parse::<u16>().ok())
+    {
+        args.push(format!("--remote-debugging-port={}", port));
     }
 
     args.join(" ")

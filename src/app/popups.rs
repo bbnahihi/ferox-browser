@@ -309,12 +309,7 @@ impl BrowserApp {
             }
             Some(PopupKind::ScriptDialog) => {
                 if let Some(d) = self.pending_script_dialogs.pop_front() {
-                    unsafe {
-                        if d.kind == "alert" {
-                            let _ = d.args.Accept();
-                        }
-                        let _ = d.deferral.Complete();
-                    }
+                    d.dismiss();
                 }
             }
             _ => {}
@@ -356,12 +351,7 @@ impl BrowserApp {
         let mut remaining_dialogs = std::collections::VecDeque::new();
         while let Some(d) = self.pending_script_dialogs.pop_front() {
             if d.tab_id == tab_id {
-                unsafe {
-                    if d.kind == "alert" {
-                        let _ = d.args.Accept();
-                    }
-                    let _ = d.deferral.Complete();
-                }
+                d.dismiss();
             } else {
                 remaining_dialogs.push_back(d);
             }
@@ -381,12 +371,7 @@ impl BrowserApp {
             }
         }
         while let Some(d) = self.pending_script_dialogs.pop_front() {
-            unsafe {
-                if d.kind == "alert" {
-                    let _ = d.args.Accept();
-                }
-                let _ = d.deferral.Complete();
-            }
+            d.dismiss();
         }
         if matches!(
             self.popup_kind,

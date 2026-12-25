@@ -27,7 +27,7 @@ use crate::urls::{
 };
 use crate::util::{extract_host, is_http_url};
 use crate::webview::{
-    add_browser_extension, allow_tab_internal_nav, apply_browser_identity,
+    allow_tab_internal_nav, apply_browser_identity,
     build_browser_identity_from_native_json, close_controller, configure_virtual_host,
     download_pause, ensure_webview_resumed, execute_media_script, execute_script, get_source_url,
     measure_browser_memory, move_focus_programmatic, navigate, refresh_extensions,
@@ -260,40 +260,16 @@ impl BrowserApp {
                 code,
                 url,
             } => {
-                self.dismiss_pending_dialogs_for_tab(tab_id);
                 if kind == "browser_exited" {
-                    self.send_toast(
-                        self.tr(
-                            "Tiến trình nhân trình duyệt gặp sự cố bất ngờ. Hãy mở lại tab hoặc khởi động lại Ferox.",
-                            "Browser engine process exited unexpectedly. Reopen the tab or restart Ferox.",
-                        ),
-                        "error",
-                    );
+                    self.recover_from_engine_exit();
+                } else if kind == "render_unresponsive" {
+                    self.ask_about_unresponsive_tab(tab_id, &url);
                 } else {
-                    let target_url = self
-                        .tabs
-                        .iter()
-                        .find(|t| t.id == tab_id)
-                        .map(|t| {
-                            if let Some(orig) = &t.error_original_url {
-                                orig.clone()
-                            } else {
-                                let d = to_display_url(&url);
-                                if !d.is_empty() && !d.starts_with("ferox://") && d != "about:blank" {
-                                    d
-                                } else if !t.url.starts_with("ferox://") && t.url != "about:blank" {
-                                    t.url.clone()
-                                } else {
-                                    String::new()
-                                }
-                            }
-                        })
-                        .unwrap_or_default();
-                    let err_url = build_error_url("crash", &code, &target_url, "");
-                    let orig_opt = (!target_url.is_empty()).then_some(target_url);
-                    self.redirect_tab_to_error(tab_id, err_url, orig_opt);
+                    self.dismiss_pending_dialogs_for_tab(tab_id);
+                    self.show_tab_crash_page(tab_id, &code, &url);
                 }
             }
+            AppEvent::EngineProcessExited => self.recover_from_engine_exit(),
             AppEvent::InternalSchemeRedirect { tab_id, target_url } => {
                 let real = to_real_url(&target_url);
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -501,15 +477,9 @@ impl BrowserApp {
                     kind,
                     message,
                     default_text,
-                    args,
-                    deferral,
+                    reply: Some((args, deferral)),
                 });
-                if self.popup_kind != Some(PopupKind::ScriptDialog) {
-                    if self.popup_kind == Some(PopupKind::PermissionPrompt) {
-                        self.popup_kind = None;
-                    }
-                    self.show_next_pending_dialog();
-                }
+                self.present_script_dialog();
             }
             AppEvent::TabSourceChanged { tab_id, url } => {
                 let display = to_display_url(&url);
@@ -722,13 +692,10 @@ impl BrowserApp {
             AppEvent::UpdateCheckCompleted(res) => self.on_update_check_completed(res),
             AppEvent::UpdateDownloadCompleted(res) => self.on_update_download_completed(res),
             AppEvent::WebstoreExtensionDownloaded(res) => match res {
-                Ok(dir) => {
-                    if let Some(p7) = &self.profile7 {
-                        add_browser_extension(p7, &dir, self.tx.clone());
-                    }
-                }
+                Ok(dir) => self.confirm_and_add_extension(&dir, true),
                 Err(err) => self.send_toast(&err, "error"),
             },
+            AppEvent::ExtensionUpdatesFound(updates) => self.on_extension_updates_found(updates),
             AppEvent::ExtensionAdded(res) => match res {
                 Ok((id, name, path)) => {
                     let meta = ExtensionMeta {
@@ -737,7 +704,13 @@ impl BrowserApp {
                         pinned: true,
                     };
                     let _ = self.storage.upsert_extension_meta(&meta);
-                    self.extensions_meta.insert(id, meta);
+                    let install_path = meta.install_path.clone();
+                    if let Some(old) = self.extensions_meta.insert(id, meta) {
+                        // Reinstalling keeps the ID, so the earlier copy is now unused.
+                        if old.install_path != install_path {
+                            self.delete_managed_extension_dir(&old.install_path);
+                        }
+                    }
                     let msg = if self.is_en() {
                         format!("Installed extension: {}", name)
                     } else {
@@ -760,18 +733,7 @@ impl BrowserApp {
                 let removed_meta = self.extensions_meta.remove(&id);
                 let _ = self.storage.delete_extension_meta(&id);
                 if let Some(meta) = removed_meta {
-                    if !meta.install_path.trim().is_empty() {
-                        let managed_root = self.data_dir.join("extensions");
-                        if let (Ok(canon_root), Ok(canon_install)) = (
-                            std::fs::canonicalize(&managed_root),
-                            std::fs::canonicalize(&meta.install_path),
-                        ) {
-                            if canon_install.starts_with(&canon_root) && canon_install != canon_root
-                            {
-                                let _ = std::fs::remove_dir_all(&canon_install);
-                            }
-                        }
-                    }
+                    self.delete_managed_extension_dir(&meta.install_path);
                 }
                 if let Some(p7) = &self.profile7 {
                     refresh_extensions(p7, self.tx.clone());
@@ -1165,6 +1127,102 @@ impl BrowserApp {
         self.mark_shell_dirty();
     }
 
+    /// Script dialogs outrank an open permission prompt.
+    fn present_script_dialog(&mut self) {
+        if self.popup_kind != Some(PopupKind::ScriptDialog) {
+            if self.popup_kind == Some(PopupKind::PermissionPrompt) {
+                self.popup_kind = None;
+            }
+            self.show_next_pending_dialog();
+        }
+    }
+
+    /// WebView2 repeats this event while the page stays hung, so "Wait" is asked again later and
+    /// background tabs are left alone until the user looks at them.
+    fn ask_about_unresponsive_tab(&mut self, tab_id: u64, url: &str) {
+        if self.is_locked
+            || tab_id != self.active_tab_id
+            || self.pending_script_dialogs.iter().any(|d| d.tab_id == tab_id)
+        {
+            return;
+        }
+        let id = self.next_prompt_id;
+        self.next_prompt_id += 1;
+        self.pending_script_dialogs.push_back(super::PendingScriptDialog {
+            id,
+            tab_id,
+            origin: url_origin(url),
+            host: extract_host(url),
+            kind: "unresponsive".to_string(),
+            message: String::new(),
+            default_text: String::new(),
+            reply: None,
+        });
+        self.present_script_dialog();
+    }
+
+    pub(super) fn show_tab_crash_page(&mut self, tab_id: u64, code: &str, url: &str) {
+        let target_url = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| {
+                if let Some(orig) = &t.error_original_url {
+                    orig.clone()
+                } else {
+                    let d = to_display_url(url);
+                    if !d.is_empty() && !d.starts_with("ferox://") && d != "about:blank" {
+                        d
+                    } else if !t.url.starts_with("ferox://") && t.url != "about:blank" {
+                        t.url.clone()
+                    } else {
+                        String::new()
+                    }
+                }
+            })
+            .unwrap_or_default();
+        let err_url = build_error_url("crash", code, &target_url, "");
+        let orig_opt = (!target_url.is_empty()).then_some(target_url);
+        self.redirect_tab_to_error(tab_id, err_url, orig_opt);
+    }
+
+    /// Every webview, Ferox's own toolbar included, dies with the engine process, so the only way
+    /// back is a new Ferox process.
+    fn recover_from_engine_exit(&mut self) {
+        if self.engine_exited || self.closing_started {
+            return;
+        }
+        self.engine_exited = true;
+        // An engine that dies right after launch would otherwise restart forever.
+        let relaunch = self.started_at.elapsed().as_secs() >= 20
+            || self.window.confirm(
+                "Ferox Browser",
+                self.tr(
+                    "Nhân trình duyệt (WebView2) đã dừng đột ngột. Khởi động lại Ferox?",
+                    "The browser engine (WebView2) stopped unexpectedly. Restart Ferox?",
+                ),
+            );
+        if relaunch {
+            if self.is_locked {
+                std::env::set_var(super::START_LOCKED_ENV, "1");
+            }
+            if self.is_secondary_window {
+                let urls: Vec<String> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| !t.is_private)
+                    .map(|t| t.url.clone())
+                    .collect();
+                let private = urls.is_empty();
+                let _ = crate::os_integration::spawn_new_window_opts(&urls, self.dev_mode, private);
+            } else {
+                self.storage.set_crash_restore();
+                self.restart_requested.store(true, Ordering::Release);
+            }
+        }
+        self.window.close();
+    }
+
     fn redirect_tab_to_error(
         &mut self,
         tab_id: u64,
@@ -1258,7 +1316,9 @@ impl BrowserApp {
         self.window.stop_media_poll_timer();
         self.window.destroy_miniplayer();
         if !self.is_secondary_window {
-            if self.settings.clear_on_exit {
+            let crash_restart =
+                self.engine_exited && self.restart_requested.load(Ordering::Acquire);
+            if self.settings.clear_on_exit && !crash_restart {
                 let _ = self.storage.clear_history();
                 let _ = self.storage.clear_downloads();
                 let _ = self.storage.clear_favicons();
@@ -1377,6 +1437,7 @@ impl BrowserApp {
                 if self.pending_update_installer.is_none() {
                     self.start_update_check(true);
                 }
+                self.start_extension_update_check();
             } else {
                 self.window.stop_auto_update_timer();
             }

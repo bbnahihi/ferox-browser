@@ -984,20 +984,25 @@ function renderPermissionPromptPopup(_state, prompt) {
 function renderScriptDialogPopup(_state, prompt) {
   if (!prompt) return;
   const hostLabel = prompt.host || prompt.origin || "this page";
+  const isHung = prompt.kind === "unresponsive";
   const headerKey = prompt.kind === "confirm"
     ? "sdConfirmHeader"
     : prompt.kind === "prompt"
     ? "sdPromptHeader"
     : prompt.kind === "beforeunload"
     ? "sdBeforeUnloadHeader"
+    : isHung
+    ? "sdUnresponsiveHeader"
     : "sdAlertHeader";
   const msgText = prompt.kind === "beforeunload" && !prompt.message
     ? t("sdBeforeUnloadFallback")
+    : isHung
+    ? t("sdUnresponsiveBody")
     : prompt.message;
   const isPrompt = prompt.kind === "prompt";
   const isAlert = prompt.kind === "alert";
-  const okLabel = prompt.kind === "beforeunload" ? t("sdLeave") : t("sdOk");
-  const cancelLabel = prompt.kind === "beforeunload" ? t("sdStay") : t("sdCancel");
+  const okLabel = prompt.kind === "beforeunload" ? t("sdLeave") : isHung ? t("sdStopPage") : t("sdOk");
+  const cancelLabel = prompt.kind === "beforeunload" ? t("sdStay") : isHung ? t("sdWait") : t("sdCancel");
 
   root.innerHTML = `
     <div class="prompt-popup" role="dialog" aria-modal="true" aria-labelledby="sdDialogTitle">
@@ -1048,7 +1053,8 @@ function renderScriptDialogPopup(_state, prompt) {
     inputEl.focus();
     inputEl.select();
   } else {
-    okBtn?.focus();
+    // Enter must not throw away a page that may still recover.
+    (isHung ? cancelBtn : okBtn)?.focus();
   }
 
   const h = Math.min(420, Math.max(168, (root.scrollHeight || 200) + 10));
