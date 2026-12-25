@@ -168,7 +168,6 @@ pub fn build_browser_security_args(settings: &BrowserSettings) -> String {
 
     let mut args = vec![
         "--disable-background-networking".to_string(),
-        "--disable-component-update".to_string(),
         "--disable-domain-reliability".to_string(),
         "--disable-breakpad".to_string(),
         "--disable-sync".to_string(),
@@ -186,6 +185,14 @@ pub fn build_browser_security_args(settings: &BrowserSettings) -> String {
     }
     if settings.webrtc_ip_protection {
         args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string());
+    }
+
+    #[cfg(debug_assertions)]
+    if let Some(port) = std::env::var("FEROX_SMOKE_PORT")
+        .ok()
+        .and_then(|p| p.parse::<u16>().ok())
+    {
+        args.push(format!("--remote-debugging-port={}", port));
     }
 
     args.join(" ")
@@ -1510,18 +1517,24 @@ pub fn format_passwords_csv(items: &[PortablePasswordRecord]) -> String {
     out
 }
 
+/// `expected_origin` is the origin the host approved. The script refuses to run in any other
+/// document, because the tab can navigate between the host check and script execution.
 pub fn build_fill_password_script(
     internal_key: &str,
+    expected_origin: &str,
     username: &str,
     password: &str,
     is_auto: bool,
 ) -> String {
     let key_json = serde_json::to_string(internal_key).unwrap_or_else(|_| "\"\"".to_string());
+    let origin_json =
+        serde_json::to_string(expected_origin).unwrap_or_else(|_| "\"\"".to_string());
     let u_json = serde_json::to_string(username).unwrap_or_else(|_| "\"\"".to_string());
     let p_json = serde_json::to_string(password).unwrap_or_else(|_| "\"\"".to_string());
     let auto_js = if is_auto { "true" } else { "false" };
     format!(
         r#"(() => {{
+  if (window.location.origin !== {origin_json}) return false;
   const ns = window[Symbol.for({key_json})];
   const U = {u_json};
   const P = {p_json};
@@ -1659,6 +1672,7 @@ pub fn build_fill_password_script(
   if (ns && ns.pwMarkFilled) ns.pwMarkFilled(targetPw, filledUserEl, U, P);
   return true;
 }})();"#,
+        origin_json = origin_json,
         key_json = key_json,
         u_json = u_json,
         p_json = p_json,
@@ -1984,12 +1998,17 @@ mod tests {
 
     #[test]
     fn fill_password_script_embeds_auto_flag_and_react_tracker() {
-        let manual = build_fill_password_script("k1", "alice@ex.com", "p\"ass", false);
+        let manual = build_fill_password_script("k1", "https://ex.com", "alice@ex.com", "p\"ass", false);
+        let guard = manual
+            .find("if (window.location.origin !== \"https://ex.com\") return false;")
+            .expect("origin guard");
+        assert!(guard < manual.find("const ns =").unwrap());
+        assert!(guard < manual.find("const P =").unwrap());
         assert!(manual.contains("const IS_AUTO = false;"));
         assert!(manual.contains("_valueTracker"));
         assert!(manual.contains("alice@ex.com"));
 
-        let auto = build_fill_password_script("k1", "alice@ex.com", "p\"ass", true);
+        let auto = build_fill_password_script("k1", "https://ex.com", "alice@ex.com", "p\"ass", true);
         assert!(auto.contains("const IS_AUTO = true;"));
         assert!(auto.contains("new-password"));
     }

@@ -20,9 +20,10 @@ const ALLOWED_UPDATE_HOSTS: &[&str] = &[
     "release-assets.githubusercontent.com",
     "github-releases.githubusercontent.com",
 ];
-/// Optional build-time pinned Ed25519 public key (64 hex chars = 32 bytes) for mandatory
-/// cryptographic verification of `SHA256SUMS.txt.sig` during auto-updates.
-const PINNED_RELEASE_ED25519_PUBKEY_HEX: Option<&str> = option_env!("FEROX_RELEASE_PUBKEY_HEX");
+/// Public half of the release key. Updates without a matching `SHA256SUMS.txt.sig` are refused;
+/// `scripts/sign_release.mjs` creates that file and holds the key rotation steps.
+const RELEASE_ED25519_PUBKEY_HEX: &str =
+    "bd47c8b90e0440e5d3790b780f6c1fee30ae55ae845a8f79cd137c2152c9416a";
 
 #[derive(Debug, Clone)]
 pub struct VerifiedInstaller {
@@ -286,6 +287,15 @@ fn select_setup_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
     })
 }
 
+/// The signature covers file names but not the release tag, so an old signed installer re-published
+/// under a newer tag (a downgrade) is caught here.
+fn installer_matches_version(asset_name: &str, version: &str) -> bool {
+    !version.is_empty()
+        && asset_name
+            .to_ascii_lowercase()
+            .contains(&format!("-{}-", version.to_ascii_lowercase()))
+}
+
 fn sanitize_version_component(raw: &str) -> String {
     let cleaned: String = raw
         .trim()
@@ -356,21 +366,18 @@ pub fn download_and_verify_installer(
         .into_string()
         .map_err(|e| format!("Failed to read SHA256SUMS.txt: {}", e))?;
 
-    if let Some(pubkey_hex) = PINNED_RELEASE_ED25519_PUBKEY_HEX.filter(|s| !s.trim().is_empty()) {
-        let sig_url = info
-            .signature_url
-            .as_deref()
-            .filter(|u| is_allowed_update_url(u))
-            .ok_or_else(|| "Release is missing required SHA256SUMS.txt.sig signature".to_string())?;
-        let sig_resp = fetch_allowed_https(sig_url, Duration::from_secs(15))?;
-        let mut sig_bytes = Vec::new();
-        sig_resp
-            .into_reader()
-            .take(512)
-            .read_to_end(&mut sig_bytes)
-            .map_err(|e| format!("Failed to read SHA256SUMS.txt.sig: {}", e))?;
-        verify_ed25519_signature(sums_text.as_bytes(), &sig_bytes, pubkey_hex)?;
-    }
+    let sig_url = info
+        .signature_url
+        .as_deref()
+        .filter(|u| is_allowed_update_url(u))
+        .ok_or_else(|| "Release is missing required SHA256SUMS.txt.sig signature".to_string())?;
+    let mut sig_bytes = Vec::new();
+    fetch_allowed_https(sig_url, Duration::from_secs(15))?
+        .into_reader()
+        .take(512)
+        .read_to_end(&mut sig_bytes)
+        .map_err(|e| format!("Failed to read SHA256SUMS.txt.sig: {}", e))?;
+    verify_ed25519_signature(sums_text.as_bytes(), &sig_bytes, RELEASE_ED25519_PUBKEY_HEX)?;
 
     let asset_name = info
         .asset_name
@@ -378,6 +385,13 @@ pub fn download_and_verify_installer(
         .filter(|s| !s.trim().is_empty())
         .or_else(|| download_url.rsplit('/').next())
         .unwrap_or("FeroxBrowser-Setup.exe");
+
+    if !installer_matches_version(asset_name, &info.latest_version) {
+        return Err(format!(
+            "Installer '{}' does not belong to version {}",
+            asset_name, info.latest_version
+        ));
+    }
 
     let expected_hash = parse_sha256sums(&sums_text, asset_name)
         .ok_or_else(|| format!("Checksum entry missing for '{}' in SHA256SUMS.txt", asset_name))?;
@@ -509,6 +523,12 @@ mod tests {
         let sig = kp.sign(msg);
         assert!(verify_ed25519_signature(msg, sig.as_ref(), &pub_hex).is_ok());
         assert!(verify_ed25519_signature(b"tampered", sig.as_ref(), &pub_hex).is_err());
+        assert!(verify_ed25519_signature(msg, sig.as_ref(), RELEASE_ED25519_PUBKEY_HEX).is_err());
+        assert_eq!(decode_hex_bytes(RELEASE_ED25519_PUBKEY_HEX).map(|k| k.len()), Some(32));
+
+        assert!(installer_matches_version("FeroxBrowser-Setup-1.4.0-windows-x64.exe", "1.4.0"));
+        assert!(!installer_matches_version("FeroxBrowser-Setup-1.3.1-windows-x64.exe", "1.4.0"));
+        assert!(!installer_matches_version("FeroxBrowser-Setup-1.3.1-windows-x64.exe", ""));
     }
 
     #[test]

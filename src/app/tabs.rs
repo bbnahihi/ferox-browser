@@ -48,6 +48,10 @@ pub(super) struct TabState {
     pub blocked_popups: Vec<String>,
     pub spoof_warning: Option<(String, String)>,
     pub pending_nav_url: Option<String>,
+    /// URL the user asked for in browser UI, until its navigation starts.
+    pub user_nav_url: Option<String>,
+    /// The current WebView has committed a web page at least once.
+    pub web_content_seen: bool,
     pub error_original_url: Option<String>,
     pub media_snapshot: Option<RawMediaSnapshot>,
     pub reader_mode_active: bool,
@@ -138,6 +142,7 @@ impl TabState {
         self.cert_error = None;
         self.blocked_popups.clear();
         self.pending_nav_url = None;
+        self.user_nav_url = None;
         self.error_original_url = None;
         self.media_snapshot = None;
         self.reader_mode_active = false;
@@ -192,6 +197,8 @@ impl TabState {
             blocked_popups: Vec::new(),
             spoof_warning,
             pending_nav_url: None,
+            user_nav_url: None,
+            web_content_seen: false,
             error_original_url: None,
             media_snapshot: None,
             reader_mode_active: false,
@@ -216,6 +223,7 @@ impl TabState {
             close_controller(old_ctrl);
         }
         self.webview = Some(wv);
+        self.web_content_seen = false;
         self.controller_pending = false;
         self.is_sleeping = false;
         self.is_loading = true;
@@ -230,7 +238,9 @@ impl TabState {
 
 impl BrowserApp {
     pub(super) fn restore_or_open_initial_tabs(&mut self, startup_urls: &[String]) {
-        if self.settings.restore_session && !self.is_secondary_window {
+        if !self.is_secondary_window
+            && (self.storage.take_crash_restore() || self.settings.restore_session)
+        {
             let saved = self.storage.load_session_tabs();
             if !saved.is_empty() {
                 let mut active_id = None;

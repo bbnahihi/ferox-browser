@@ -1,5 +1,5 @@
 ; Ferox Browser Windows Installer (Inno Setup 6)
-#define MyAppVersion "1.3.1"
+#define MyAppVersion "1.4.0"
 
 [Setup]
 AppId={{B9F2B74E-6E41-4A1E-9C35-8D2B74E1F001}

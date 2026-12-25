@@ -143,6 +143,31 @@ pub fn to_real_url(display_or_url: &str) -> String {
     display_or_url.to_string()
 }
 
+/// Whether a navigation that has only started may already replace the tab's displayed URL.
+/// While web content is still on screen the answer is no: the page could start a navigation to a
+/// trusted host that never answers and keep its own content under that host's name.
+/// `about:blank` counts as web content once the tab has shown any (`web_content_seen`), because
+/// an opener or popup can script it.
+pub fn can_show_pending_url(
+    web_content_seen: bool,
+    committed_source: &str,
+    pending_display: &str,
+) -> bool {
+    pending_display.starts_with("ferox://")
+        || !web_content_seen
+        || to_display_url(committed_source).starts_with("ferox://")
+}
+
+pub fn is_web_content_url(source: &str) -> bool {
+    !source.is_empty()
+        && source != "about:blank"
+        && !to_display_url(source).starts_with("ferox://")
+}
+
+pub fn same_url(a: &str, b: &str) -> bool {
+    a == b || matches!((url::Url::parse(a), url::Url::parse(b)), (Ok(x), Ok(y)) if x == y)
+}
+
 pub fn internal_page_name(display_url: &str) -> Option<String> {
     display_url
         .strip_prefix("ferox://")
@@ -330,6 +355,26 @@ pub fn resolve_keyword_search(raw: &str, lang: &str) -> Option<(&'static str, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_url_never_labels_web_content_still_on_screen() {
+        let evil = "https://evil.example/login";
+        let bank = "https://bank.example/";
+        let newtab = to_real_url("ferox://newtab");
+        assert!(!can_show_pending_url(true, evil, "https://bank.example:81/"));
+        assert!(!can_show_pending_url(true, "blob:https://evil.example/1", bank));
+        // A popup can write into its opener after sending it to about:blank.
+        assert!(!can_show_pending_url(true, "about:blank", bank));
+        assert!(!can_show_pending_url(true, "", bank));
+        assert!(can_show_pending_url(false, "about:blank", bank));
+        assert!(can_show_pending_url(true, evil, "ferox://blocked?u=x"));
+        assert!(can_show_pending_url(true, &newtab, bank));
+
+        assert!(is_web_content_url(evil) && is_web_content_url("blob:https://evil.example/1"));
+        assert!(!is_web_content_url("about:blank") && !is_web_content_url(&newtab));
+        assert!(same_url("https://bank.example", bank));
+        assert!(!same_url("https://bank.example:81/", bank));
+    }
 
     #[test]
     fn test_resolve_keyword_search() {

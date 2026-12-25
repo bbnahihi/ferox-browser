@@ -70,6 +70,10 @@ pub(super) struct PendingPermissionPrompt {
     pub deferral: ICoreWebView2Deferral,
 }
 
+/// Set for the replacement process when the engine crashes while Ferox is locked. It can only add a
+/// lock, never remove one.
+pub(super) const START_LOCKED_ENV: &str = "FEROX_START_LOCKED";
+
 pub(super) struct PendingScriptDialog {
     pub id: u64,
     pub tab_id: u64,
@@ -78,8 +82,31 @@ pub(super) struct PendingScriptDialog {
     pub kind: String,
     pub message: String,
     pub default_text: String,
-    pub args: ICoreWebView2ScriptDialogOpeningEventArgs,
-    pub deferral: ICoreWebView2Deferral,
+    /// `None` for the hung-page prompt (`kind == "unresponsive"`), which no script is waiting on.
+    pub reply: Option<(ICoreWebView2ScriptDialogOpeningEventArgs, ICoreWebView2Deferral)>,
+}
+
+impl PendingScriptDialog {
+    pub fn finish(self, accepted: bool, prompt_text: &str) {
+        let Some((args, deferral)) = self.reply else {
+            return;
+        };
+        unsafe {
+            if accepted {
+                if self.kind == "prompt" {
+                    let text_w = windows_core::HSTRING::from(prompt_text);
+                    let _ = args.SetResultText(windows_core::PCWSTR(text_w.as_ptr()));
+                }
+                let _ = args.Accept();
+            }
+            let _ = deferral.Complete();
+        }
+    }
+
+    pub fn dismiss(self) {
+        let accept = self.kind == "alert";
+        self.finish(accept, "");
+    }
 }
 
 pub struct BrowserApp {
@@ -194,7 +221,6 @@ pub struct BrowserApp {
     pub(super) pending_permission_prompts: VecDeque<PendingPermissionPrompt>,
     pub(super) pending_script_dialogs: VecDeque<PendingScriptDialog>,
     pub(super) next_prompt_id: u64,
-    pub(super) last_download_started_at: Option<Instant>,
     pub(super) last_popup_toast_at: Option<Instant>,
     pub(super) pending_external_urls: Vec<String>,
     pub(super) clipboard_clear_secret: Option<(u64, String)>,
@@ -211,6 +237,8 @@ pub struct BrowserApp {
     pub(super) is_secondary_window: bool,
     pub(super) start_private: bool,
     pub(super) closing_started: bool,
+    pub(super) engine_exited: bool,
+    pub(super) started_at: Instant,
     pub(super) memory_snapshot: MemorySnapshot,
     pub(super) last_mem_ceiling_sleep_at: Option<Instant>,
 }
@@ -325,7 +353,10 @@ impl BrowserApp {
             saved_passwords_cache = storage.list_saved_passwords();
         }
         let has_sync_passphrase = storage.get_sync_passphrase_enc().is_some();
-        let initial_locked = settings.pin_lock_on_startup && pin_hash.is_some();
+        let was_locked = std::env::var_os(START_LOCKED_ENV).is_some();
+        // Windows opened from this process later must not inherit it.
+        std::env::remove_var(START_LOCKED_ENV);
+        let initial_locked = (settings.pin_lock_on_startup || was_locked) && pin_hash.is_some();
         let security_state = Arc::new(RwLock::new(RuntimeSecurityState::from_settings(&settings)));
         let gpc_enabled_flag = Arc::new(AtomicBool::new(settings.gpc_enabled));
         let privacy_seed = generate_session_seed();
@@ -443,7 +474,6 @@ impl BrowserApp {
             pending_permission_prompts: VecDeque::new(),
             pending_script_dialogs: VecDeque::new(),
             next_prompt_id: 1,
-            last_download_started_at: None,
             last_popup_toast_at: None,
             pending_external_urls: Vec::new(),
             clipboard_clear_secret: None,
@@ -460,6 +490,8 @@ impl BrowserApp {
             is_secondary_window,
             start_private,
             closing_started: false,
+            engine_exited: false,
+            started_at: Instant::now(),
             memory_snapshot,
             last_mem_ceiling_sleep_at: None,
         };
@@ -484,6 +516,7 @@ impl BrowserApp {
         if let Some(p7) = &app.profile7 {
             refresh_extensions(p7, app.tx.clone());
         }
+        crate::webview::attach_browser_exit_handler(&app.env, app.tx.clone());
 
         if !app.is_secondary_window {
             let should_fetch = {

@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2_14};
@@ -6,7 +7,10 @@ use windows_core::Interface;
 
 use crate::adblock_engine::{compile_engine_off_thread, download_filter_lists};
 use crate::events::BgEvent;
-use crate::extensions::build_extension_info;
+use crate::extensions::{
+    build_extension_info, find_extension_updates, format_permission_list, read_extension_consent,
+    ExtensionUpdate,
+};
 use crate::importer::{
     detect_installed_browsers, import_from_detected_browser, BrowserEngineKind, DetectedBrowser,
 };
@@ -15,15 +19,16 @@ use crate::ipc::{
     RecentlyClosedTabItem, SavedPasswordItem, SiteCredentialSummary, SitePermissionItem,
     TabSummary,
 };
-use crate::security::build_privacy_shield_script;
+use crate::security::{build_privacy_shield_script, check_homograph_host};
 use crate::sync::sync_with_folder;
 use crate::urls::{internal_page_name, to_display_url, to_real_url, INTERNAL_PAGES};
 use crate::util::{extract_host, is_http_url, PERMISSION_KINDS};
 use crate::webview::{
-    add_document_created_script, allow_tab_internal_nav, apply_tab_security_settings,
+    add_browser_extension, add_document_created_script, allow_tab_internal_nav,
+    apply_tab_security_settings,
     build_find_in_page_script, clear_browsing_data, close_controller, execute_find_in_page,
-    execute_script, go_back, go_forward, hard_reload, move_focus_programmatic, navigate,
-    open_devtools, post_json, reload, remove_document_created_script, set_controller_visible,
+    execute_script, get_source_url, go_back, go_forward, hard_reload, move_focus_programmatic,
+    navigate, open_devtools, post_json, reload, remove_document_created_script, set_controller_visible,
     set_muted, set_zoom_factor, show_system_print_ui, stop, url_origin, TabScriptKind,
 };
 use crate::window::{clear_clipboard_if_matches, copy_text_to_clipboard};
@@ -98,7 +103,7 @@ impl BrowserApp {
             .unwrap_or_else(|e| e.into_inner());
         for t in &self.tabs {
             if let Some(wv) = &t.webview {
-                let origin = url_origin(&t.url);
+                let origin = url_origin(t.pending_nav_url.as_deref().unwrap_or(&t.url));
                 let js_enabled = if origin.is_empty() {
                     true
                 } else {
@@ -495,6 +500,9 @@ impl BrowserApp {
         let real = to_real_url(&display);
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == self.active_tab_id) {
             let tid = t.id;
+            t.spoof_warning =
+                check_homograph_host(&display).map(|s| (s.unicode_host, s.punycode_host));
+            t.user_nav_url = Some(display.clone());
             t.url = display;
             if let Some(wv) = &t.webview {
                 allow_tab_internal_nav(&self.security_state, tid, &real);
@@ -771,6 +779,116 @@ impl BrowserApp {
             self.find_bar_open = false;
             self.update_layout();
             self.mark_shell_dirty();
+        }
+    }
+
+    /// Asks for consent, then installs. `managed` folders are Ferox's own copy and are removed when
+    /// the user declines.
+    pub(super) fn confirm_and_add_extension(&mut self, dir: &Path, managed: bool) {
+        let consent = match read_extension_consent(dir) {
+            Ok(c) => c,
+            Err(err) => {
+                if managed {
+                    self.delete_managed_extension_dir(&dir.to_string_lossy());
+                }
+                self.send_toast(&err, "error");
+                return;
+            }
+        };
+        let list = format_permission_list(&consent.permissions, self.is_en());
+        let message = if self.is_en() {
+            format!("Install extension \"{}\"?\n\nIt can use:\n{}", consent.name, list)
+        } else {
+            format!("Cài extension \"{}\"?\n\nExtension này có quyền:\n{}", consent.name, list)
+        };
+        if !self.window.confirm("Ferox Browser", &message) {
+            if managed {
+                self.delete_managed_extension_dir(&dir.to_string_lossy());
+            }
+            return;
+        }
+        if let Some(p7) = &self.profile7 {
+            add_browser_extension(p7, dir, self.tx.clone());
+        }
+    }
+
+    /// Deletes an extension folder only if it is Ferox's own copy inside `extensions/`.
+    pub(super) fn delete_managed_extension_dir(&self, install_path: &str) {
+        if install_path.trim().is_empty() {
+            return;
+        }
+        let managed_root = self.data_dir.join("extensions");
+        if let (Ok(root), Ok(dir)) = (
+            std::fs::canonicalize(&managed_root),
+            std::fs::canonicalize(install_path),
+        ) {
+            if dir.starts_with(&root) && dir != root {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    pub(super) fn start_extension_update_check(&self) {
+        let installed: Vec<PathBuf> = self
+            .extensions_meta
+            .values()
+            .map(|m| PathBuf::from(&m.install_path))
+            .collect();
+        if self.is_secondary_window || installed.is_empty() {
+            return;
+        }
+        let root = self.data_dir.join("extensions");
+        let version = crate::webview::get_browser_version(&self.env);
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let updates = find_extension_updates(&installed, &root, version.as_deref());
+            if !updates.is_empty() {
+                tx.emit(BgEvent::ExtensionUpdatesFound(updates));
+            }
+        });
+    }
+
+    pub(super) fn on_extension_updates_found(&mut self, updates: Vec<ExtensionUpdate>) {
+        let root = self.data_dir.join("extensions");
+        let mut staged = 0usize;
+        for update in updates {
+            if !update.new_permissions.is_empty() {
+                let list = format_permission_list(&update.new_permissions, self.is_en());
+                let message = if self.is_en() {
+                    format!(
+                        "\"{}\" {} asks for new permissions:\n{}\n\nUpdate it?",
+                        update.name, update.version, list
+                    )
+                } else {
+                    format!(
+                        "\"{}\" {} yêu cầu thêm quyền:\n{}\n\nCập nhật?",
+                        update.name, update.version, list
+                    )
+                };
+                if self.is_locked {
+                    update.discard();
+                    continue;
+                }
+                if !self.window.confirm("Ferox Browser", &message) {
+                    update.decline(&root);
+                    continue;
+                }
+            }
+            match update.stage(&root) {
+                Ok(()) => staged += 1,
+                Err(err) => {
+                    eprintln!("Could not stage extension update: {}", err);
+                    update.discard();
+                }
+            }
+        }
+        if staged > 0 {
+            let message = if self.is_en() {
+                format!("{} extension update(s) will apply the next time Ferox starts", staged)
+            } else {
+                format!("{} bản cập nhật extension sẽ được áp dụng khi mở lại Ferox", staged)
+            };
+            self.send_toast(&message, "info");
         }
     }
 
@@ -1465,7 +1583,7 @@ impl BrowserApp {
         let Some(wv) = &tab.webview else {
             return;
         };
-        let origin = url_origin(&tab.url);
+        let origin = url_origin(&get_source_url(wv));
         if origin.is_empty() {
             return;
         }
